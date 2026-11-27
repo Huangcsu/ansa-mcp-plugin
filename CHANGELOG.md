@@ -1,5 +1,12 @@
 # 更新记录
 
+## 2026-11-27 原生 Batch Mesh 与壳特征规则（工作源码）
+
+- 新增命名 Session 创建、Session 参数配置、整 Part 壳网格和单 Feature Treatment 四个入口。工作源码注册 98 个工具。
+- Session 支持圆孔分档和 Washer、圆角行数、翻边宽度及局部控制、倒角 off 和 sharpen、冲压行数、锐边间距、Freeze 与边带。锐化需显式授权并回读拓扑变化。
+- 一般写入支持 NASTRAN、ABAQUS 和 LS-DYNA，保留生命周期见证及范围保护。整 Part Batch 已分别验证三个 deck，结构化特征规则的代表性验收使用 ABAQUS。
+- 使用范围及验收见 [Batch Mesh 契约](docs/reference/batch-mesh.md) 和 [验收记录](docs/acceptance.md#2026-11-27-倒角-sharpen)。
+
 ## 2026-11-18 Shell／Solid 原生 Feature 识别（工作源码）
 
 - 新增 `ansa_model_features_recognize`，提供只读识别计划、写前备份、原生识别、设置恢复及范围回读。

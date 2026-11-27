@@ -1,4 +1,4 @@
-"""LS-DYNA limited-write admission and claim gates."""
+"""General write admission and claim gates for the supported model decks."""
 
 import tempfile
 import threading
@@ -34,8 +34,9 @@ class LsdynaGateChecks(unittest.TestCase):
         self.current = None
         self.models = []
         self.windows = [object()]
+        self.deck = self.ansa.constants.LSDYNA
         self.ansa.base = types.SimpleNamespace(
-            CurrentDeck=lambda: self.ansa.constants.LSDYNA,
+            CurrentDeck=lambda: self.deck,
             DataBaseName=lambda: "same.key",
             GetCurrentAnsaModel=lambda: self.current,
             GetAllAnsaWindows=lambda: self.windows,
@@ -104,15 +105,17 @@ class LsdynaGateChecks(unittest.TestCase):
             tool, {}, operation_id, self.target, {"epoch": epoch},
         )
 
-    def test_limited_tools_are_admitted_and_claimed(self):
-        initial = self.state.probe()["model"]
-        self.assertFalse(initial["write_enabled"])
-        self.assertEqual(initial["write_tools"], sorted(LIMITED_WRITE_TOOLS))
-
-        for tool in sorted(LIMITED_WRITE_TOOLS):
-            with self.subTest(tool=tool):
+    def test_general_writes_are_admitted_and_claimed_in_all_supported_decks(self):
+        for name in ("NASTRAN", "ABAQUS", "LSDYNA"):
+            with self.subTest(deck=name):
+                self.deck = getattr(self.ansa.constants, name)
+                initial = self.state.probe()["model"]
+                self.assertTrue(initial["write_enabled"])
+                self.assertEqual(initial["write_tools"], [])
+                self.assertEqual(initial["detection"], "retained_model_lifetime")
+                tool = "batchmesh_run_apply"
                 scheduler = self.make_scheduler()
-                self.submit(scheduler, tool, initial["epoch"], f"op-{tool}")
+                self.submit(scheduler, tool, initial["epoch"], f"op-{name}")
                 scheduler.tasks.create.assert_called_once()
                 self.state.validate_task(self.make_task(tool, initial["epoch"]))
 
@@ -153,7 +156,7 @@ class LsdynaGateChecks(unittest.TestCase):
 
     def test_same_path_reopen_advances_epoch_and_rejects_old_claim(self):
         before = self.state.probe()["model"]
-        old_task = self.make_task("quality_repair", before["epoch"])
+        old_task = self.make_task("batchmesh_run_apply", before["epoch"])
 
         self.model.usable = False
         fresh = ModelProxy()
@@ -163,19 +166,19 @@ class LsdynaGateChecks(unittest.TestCase):
 
         self.assertEqual(after["database"], "same.key")
         self.assertGreater(after["epoch"], before["epoch"])
-        self.assertEqual(after["write_tools"], sorted(LIMITED_WRITE_TOOLS))
+        self.assertTrue(after["write_enabled"])
         scheduler = self.make_scheduler()
         with self.assertRaisesRegex(RuntimeError, "Model context is missing or stale"):
-            self.submit(scheduler, "quality_repair", before["epoch"], "op-stale")
+            self.submit(scheduler, "batchmesh_run_apply", before["epoch"], "op-stale")
         scheduler.tasks.create.assert_not_called()
         with self.assertRaisesRegex(RuntimeError, "model context is stale"):
             self.state.validate_task(old_task)
 
     def test_multiple_models_unknown_version_and_missing_witness_stay_closed(self):
         state, first = self.new_state(models=lambda model: [model, ModelProxy()])
-        self.assertEqual(state.probe()["model"]["write_tools"], [])
+        self.assertFalse(state.probe()["model"]["write_enabled"])
         self.models = [first]
-        self.assertEqual(state.probe()["model"]["write_tools"], [])
+        self.assertFalse(state.probe()["model"]["write_enabled"])
 
         unknown, _model = self.new_state(version="2026.2.0")
         unknown_model = unknown.probe()["model"]
@@ -183,11 +186,15 @@ class LsdynaGateChecks(unittest.TestCase):
         self.assertEqual(unknown_model["write_tools"], [])
 
         invalidated, model = self.new_state()
-        self.assertEqual(invalidated.probe()["model"]["write_tools"], sorted(LIMITED_WRITE_TOOLS))
+        self.assertTrue(invalidated.probe()["model"]["write_enabled"])
         model.usable = False
         unwitnessed_model = invalidated.probe()["model"]
         self.assertFalse(unwitnessed_model["write_enabled"])
         self.assertEqual(unwitnessed_model["write_tools"], [])
+
+        self.deck = 17
+        unsupported, _model = self.new_state()
+        self.assertFalse(unsupported.probe()["model"]["write_enabled"])
 
 
 if __name__ == "__main__":

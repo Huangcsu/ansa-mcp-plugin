@@ -102,3 +102,54 @@ def _inventory(base, deck, parts, handler):
         rows.append(row)
     entries.sort(key=lambda item: (item[0], item[1]["type"], item[1]["id"]))
     return rows, entries
+
+
+def _attached_shells(base, deck, part_id, members, max_members):
+    """Verify reported FE membership without promoting FE to CAD geometry."""
+    from ansa import mesh
+    direct = {ref["id"]: entity for entity, ref in members if ref["type"] == "FACE"}
+    if not direct:
+        raise ValueError("attached SHELL verification requires direct CAD FACE members")
+    macros = {}
+    for face in direct.values():
+        owner = base.GetEntityPart(face)
+        if owner is None or owner._id != part_id:
+            raise ValueError("direct CAD FACE belongs to a different Feature Part")
+        macro = base.GetFaceMacro(face)
+        ref = entity_catalog._entity_reference(base, deck, macro, "FACE")
+        macros[ref["id"]] = macro
+    attached, sources, covered = set(), [], set()
+    for ident, macro in sorted(macros.items()):
+        macro_faces = base.GetFacesOfMacros([macro])
+        if not isinstance(macro_faces, (list, tuple)) or not macro_faces or len(macro_faces) > 100:
+            raise ValueError("direct FACE macro membership is unreadable or over budget")
+        ids = [entity_catalog._entity_reference(base, deck, face, "FACE")["id"] for face in macro_faces]
+        if len(set(ids)) != len(ids) or ident not in ids or not set(ids) <= direct.keys():
+            raise ValueError("attached SHELL macro must be completely covered by direct Feature FACEs")
+        covered.update(ids)
+        shells = mesh.GetMacroShells([macro])
+        if type(shells) is int and shells == 0:
+            shells = []
+        if not isinstance(shells, (list, tuple)) or len(shells) > max_members:
+            raise ValueError("attached SHELL membership is unreadable or over budget")
+        refs = [entity_catalog._entity_reference(base, deck, shell, "SHELL") for shell in shells]
+        shell_ids = [ref["id"] for ref in refs]
+        if len(set(shell_ids)) != len(shell_ids):
+            raise ValueError("duplicate native macro SHELL membership")
+        attached.update(shell_ids)
+        if len(attached) > max_members:
+            raise ValueError("attached SHELL snapshot exceeds member budget")
+        sources.append({"macro_face_id": ident, "direct_face_ids": sorted(ids), "shell_ids": sorted(shell_ids)})
+    if covered != direct.keys():
+        raise ValueError("native macros do not cover the complete direct FACE membership")
+    reported = []
+    for entity, ref in members:
+        if ref["type"] != "SHELL":
+            continue
+        owner = base.GetEntityPart(entity)
+        if ref["id"] not in attached or owner is None or owner._id != part_id:
+            raise ValueError("reported SHELL is outside the direct CAD macro or Feature Part")
+        reported.append(ref)
+    return {"status": "verified_membership", "members": sorted(reported, key=lambda ref: ref["id"]),
+            "macro_sources": sources, "method": "GetFaceMacro + GetFacesOfMacros + GetMacroShells + GetEntityPart",
+            "scope": "reported SHELL references only; not FE coordinates, quality or engineering coverage"}

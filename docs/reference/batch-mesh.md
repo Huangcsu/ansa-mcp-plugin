@@ -1,0 +1,194 @@
+# 原生 Batch Mesh 与 Feature Treatment
+
+本文说明工作源码中的 Batch Mesh 接口。命名 Session 创建与 Part 分配、Session 参数配置及整 Part 初始壳网格共用 ANSA 原生 Batch 流程。`deck` 用于核对当前模型并适配实体回读。一般写入和整 Part Batch Mesh 的公开验收覆盖 NASTRAN、ABAQUS、LS-DYNA。标准圆孔和限定圆角的单特征规则另见本页对应契约。执行遵循[任务与恢复](tasks-api.md)及[架构约束](../architecture.md)。
+
+## 新建 Session 与分配 Part
+
+`ansa_batchmesh_session_create` 接收 `operation_id`、`expected_target`、`expected_model`、`deck`、`name` 和 1–1000 个唯一 `part_ids`。Part 为当前模型中的显式 `ANSAPART`。`apply` 要求当前模型已保存。名称长度为 1–128 字符，首尾空白和控制字符会被拒绝。按大小写无关比较拒绝已有 Session 名和原生保留名 `Default_Session`。
+
+1. `action="plan"` 只读核对目标、Session 与分组现状、Part 和完整模型范围，返回 `plan_sha256`。
+2. `action="apply"` 传入同一名称与 Part 集合、`expected_plan_sha256` 及新的绝对 `.ansa` 备份路径。Part 按 ID 顺序分配。工具备份后重验计划，调用一次 `GetNewSession`，逐项调用 `AddPartToSession`。
+3. 通过原生独立回读取得 `session_id`、`member_part_ids`、`group_id` 和 `companion_session_id`。ANSA 2026.1.0 同时产生一个原生分组和空的 `Default_Session`，其卡片和归属一并返回。之前的同一 Part 如已属于其他 Session，其原归属会核对保留。
+4. 使用返回的 `session_id` 调用 `ansa_batchmesh_session` 读取或修改参数。按单 Session 执行契约显式配置后，再用 `ansa_batchmesh_run` 执行。
+
+此操作只创建和分配。原生新 Session 继承其默认网格参数，工具不会隐式把 `Existing Features` 改成 `Keep`。自定义 Scenario 编辑、向既有 Session 追加成员、重分配和执行属于独立操作。若创建或分配中途失败，回执保留已尝试的分配、可观察到的新对象和真实成员。查询原任务和实际状态后再决定如何处理备份，避免换操作 ID 重试。
+
+## 已有 Session 参数
+
+`ansa_batchmesh_session` 操作一个显式 `session_id`，支持 `read`、`plan`、`apply`。Session 可以来自现有模型或 ANSA Batch Mesh Manager；本工具不创建 Session、不分配 Part、不运行网格。
+
+| action | 必要参数 | 行为 |
+| --- | --- | --- |
+| `read` | `deck`、`session_id`、`fields` | 读取指定参数，保留原生字符串/字符串列表形态 |
+| `plan` | `deck`、`session_id`，以及 `parameters` 或至少一项结构化 Treatment 设置 | 只读核对，返回计划 SHA、原生参数和成员 Part |
+| `apply` | 同一请求、`expected_plan_sha256`、新 `backup_path` | 备份并重验计划，更新后独立回读参数及CAD/FE保护 |
+
+公共任务还须提供 `operation_id`、`expected_target`、`expected_model`，查询原任务终态后再使用结果。`plan`的SHA只适用于相同上下文、Session和请求，不能跨模型重开或设置改变复用。
+
+原生参数白名单包含基础设置 `bm_features_handling`、`existing_mesh_treatment`、`element_type`、`target_element_length`、`macro_perimeters`、`orientation_definition`，以及 `recognize_holes_2d`、`stamps_apply_dm_representation`、六类处理开关 `treat_holes_2d`、`treat_fillets`、`treat_chamfers`、`treat_flanges_2d`、`treat_stamps`、`treat_special_perimeters`。成对规则的类别后缀为 `hole_2d`、`fillet`、`chamfer`、`flange_2d`、`stamp`、`special_perimeter`。
+
+规则和Treatment必须**成对**提交，各为非空 `list[str]`，包括只有一条时。普通参数为字符串，不从GUI隐式取值。字符串采用当前版本原生defaults格式，工具不代替ANSA解释工程策略。修改共享Treatment可能影响引用它的多条规则，应先读取完整组并保留正确引用及顺序。
+
+```json
+{
+  "action": "plan",
+  "deck": 1,
+  "session_id": 1,
+  "parameters": {
+    "rule_hole_2d": ["<刚读取的完整原生规则字符串>"],
+    "treatment_hole_2d": ["<显式修改后的完整原生Treatment字符串>"]
+  }
+}
+```
+
+上例是结构示意，尖括号内容必须替换成真实原生值。先用`read`读取两组内容，再修改需要的字段；不把任意示例的Treatment引用号写死到其他Session。`SetSessionParameters`返回0仍需独立回读：2026.1实测中，单独提交Treatment或给重复字段传裸字符串会出现返回0却没有更新的情况。回读不一致按失败报告，保留可能的部分效果。
+
+`Existing Features = Keep`保持已识别Part的Features，但对未识别Part仍可能启动原生识别；它不表示所有输入均不会识别。类型规则配置与单Feature独立规则分别管理。
+
+### Holes 2D 圆孔节点数和 Washer Zones
+
+`round_hole_nodes` 与 `round_hole_zone_widths` 对应命名 Session 的 `Holes 2D → Treatment`，作用范围为匹配 `Shape = Round` 的孔。`round_hole_nodes` 接受 `"auto"` 或最小为 `3` 的整数，使用原生 `circular segment` 分布。`round_hole_zone_widths` 按从孔边向外的顺序指定每道 Washer Zone 的径向宽度，使用模型长度单位。`[2, 3]` 表示内道宽 `2`、外道宽 `3`。
+
+```json
+{
+  "action": "plan",
+  "deck": 4,
+  "session_id": 1,
+  "round_hole_nodes": "auto",
+  "round_hole_zone_widths": [2, 3],
+  "parameters": {
+    "bm_features_handling": "Keep"
+  }
+}
+```
+
+应用时使用同样的配置请求，提供计划 SHA 和新备份路径。工具启用 `treat_holes_2d`，首次把 Round 规则插在表首，后续更新同一条规则。只提交一个结构化参数时，保留另一个参数的现有设置。原有规则及 Default 的相对顺序和参数保留，ANSA 可重新分配 Treatment 编号。计划与回执包含原生参数，可用 `read` 显式回读 `treat_holes_2d`、`rule_hole_2d` 和 `treatment_hole_2d`。结构化参数与原生 Hole 2D 规则对或 `treat_holes_2d="false"` 互斥。
+
+配置作用于之后运行的 Session。原生网格效果受模型和网格条件影响，执行后按实际孔周 FE 边界回读。标准圆孔夹具通过 20 节点验证，L 支架夹具中同一设置读回成功、实际仍为每孔 12 节点。[验收记录](../acceptance.md#2026-11-26-holes-2d-圆孔节点规则)
+
+`Nodes=auto`、`Zones=[2, 3]` 已在 ABAQUS 标准孔板验证为两道闭合四边形环带。每道 24 个单元，中间接口共用同一组节点和边。复杂孔周的实际宽度及连接由原生网格和局部几何决定，按实际 FE 回读。[Washer Zones 验收](../acceptance.md#2026-11-26-holes-2d-washer-zones)
+
+### 圆孔按直径分档
+
+`round_hole_diameter_rules` 接受有序列表，每档含 `min_diameter`、`max_diameter`、`nodes` 和可选 `zone_widths`。最小孔径可为零，最大孔径须大于最小孔径。长度用模型单位。工具将范围交给 ANSA 原生 `Diam./Size` 筛选，节点数和 Zones 语义与上节一致。省略 `zone_widths` 时，该档关闭 Zones。
+
+```json
+{
+  "action": "plan",
+  "deck": 4,
+  "session_id": 3,
+  "round_hole_diameter_rules": [
+    {"min_diameter": 7, "max_diameter": 9, "nodes": 12, "zone_widths": [1, 1.5]},
+    {"min_diameter": 11, "max_diameter": 13, "nodes": 20, "zone_widths": [2, 3]}
+  ]
+}
+```
+
+每次提交替换此参数管理的分档，按提交顺序放在规则表前面。原有手工规则、旧版不分档 Round 规则及 Default 的相对顺序和内容保留。未匹配任何其他规则的孔使用原 Default。分档与不分档的两个 Round 参数分次提交。可通过 `read` 读取成对的 `rule_hole_2d` 和 `treatment_hole_2d`。
+
+划分前应核对目标 Part 的 Session 归属。ABAQUS 对照中，同一 Part 同时属于两个 Session 时，显式运行其中一个 Session 后仍观测到旧的孔周离散。两档命中和 Default 回退均在 Part 只属于一个 Session 的副本上通过实际网格验证。[圆孔分档验收](../acceptance.md#2026-11-26-圆孔分档与圆角固定行数)
+
+### 圆角固定行数
+
+`fillet_rows` 接受正整数，在目标 Session 启用 Fillet Treatment，并将 Default 设为原生 `rows_option=specific` 的固定跨宽行数。已有筛选规则继续优先。Default 与其他规则共用 Treatment 时，工具为 Default 使用独立 Treatment，以保留筛选规则。结构化固定行数关闭 Default 的去特征和强制偶数行。`fillet_rows` 可与圆孔分档一同提交，与显式 `rule_fillet`／`treatment_fillet` 或 `treat_fillets="false"` 互斥。
+
+实际跨宽行数以生成后的 FE 网格为准。已在 ABAQUS 的圆柱圆角面验证 `fillet_rows=4`，两端各有 4 段跨宽边。[圆角固定行数验收](../acceptance.md#2026-11-26-圆孔分档与圆角固定行数)
+
+### 二维翻边按宽度配置
+
+`flange_2d_rules` 接受有序列表。每条使用模型单位的 `min_width`、`max_width` 匹配已识别的 Flanges 2D。每条选择一种控制：正整数 `rows` 指定跨宽行数，正数 `target_length` 指定局部目标尺寸。该列表替换本工具创建的宽度规则，保留原有规则和 Default。重新划分后以实际跨宽边数、局部边长和相邻面共边为准。
+
+```json
+{
+  "flange_2d_rules": [
+    {"min_width": 7, "max_width": 9, "rows": 5},
+    {"min_width": 10, "max_width": 14, "target_length": 2}
+  ]
+}
+```
+
+### 倒角和冲压
+
+`chamfer_off: true` 将 Chamfer Default 的原生 `defeaturing_option` 设为 `off`，已有筛选规则继续优先。Session 处理开关开启时，执行门禁识别原生 `off`。
+
+`stamp_rows` 将 Stamp Default 设为原生 `specific` 跨宽行数，关闭 Default 的去特征和强制偶数行，并关闭从 DM 库应用表示。Flat Top 的原生行数作用于周边圆滑过渡区，U-Top 的行数作用于整个冲压区域。以实际几何和 FE 跨宽行数验收。结构化选项与同类别原生规则对或关闭处理的请求互斥。
+
+### 倒角锐化
+
+在 `ansa_batchmesh_session` 中提交 `chamfer_sharpen: true`，工具启用 Chamfer Treatment 并将 Default 设为原生 `sharpen`。已有按宽度或角度筛选的规则保留并继续优先。该参数与 `chamfer_off: true`、原生倒角规则对和 `treat_chamfers="false"` 互斥。
+
+执行锐化时，在 `ansa_batchmesh_run` 的 `plan` 和 `apply` 中均传入 `allow_chamfer_sharpen=true` 和 `allow_target_topology_changes=true`。计划要求原生参数回读与 Session 导出均包含启用的 `sharpen`，并列出目标 Part 的候选 `CHAMFER` 及其 `FACE` ID。实际规则命中由 ANSA 决定。应用需要同一计划 SHA 和新备份路径。`split` 和无法明确解析的去特征仍由执行门禁拒绝。
+
+锐化可删除原倒角面并创建用于延伸邻接面的新面。运行回执包含目标拓扑变化及组外保护结果。对指定倒角的验收使用原始面、新锐边和两侧实际 FE 连接的独立回读。[锐化真机验收](../acceptance.md#2026-11-27-倒角-sharpen)
+
+### 锐边间距与边带
+
+`sharp_perimeter` 为已识别的 `Sharp` 类型 Special Perimeter 配置优先规则。`max_length` 写入 ANSA `max. target length`，实际间距还受网格调整和局部几何影响。`freeze_spacing: true` 使用已有周界离散，与 `max_length` 二选一。`zones` 可独立设置，也可与一种间距设置同时使用，按绝对 `first_height`、`growth_factor` 和整数 `layers` 生成各向异性四边形边带。结构化规则关闭周界合并和沿边带切面，原有规则及 Default 保留。重复设置时，未填写的间距或边带沿用这条锐边规则的已有值。
+
+```json
+{
+  "sharp_perimeter": {
+    "max_length": 2,
+    "zones": {"first_height": 0.5, "growth_factor": 1.5, "layers": 3}
+  }
+}
+```
+
+规则读取返回原生顺序和重复字段。写入时同一字段的所有原生副本保持一致，独立回读允许 ANSA 补写相同的重复项。发现重复项值冲突时停止使用该复合规则。调用本结构化参数时，同类别原生规则对和 `treat_special_perimeters="false"` 互斥。
+
+## 单 Feature 自定义规则
+
+`ansa_feature_treatment` 默认 `action="plan"`，显式 `apply` 需要计划 SHA 和新备份。以 `part_id + feature_type + feature_id` 定位，每次提供与类别对应的一项完整原生字符串。字符串须为非空单行，UTF-8 不超过 16 KiB。
+
+| 目标 | 参数与范围 |
+| --- | --- |
+| `HOLE 2D` | `treatment_hole_2d`。目标的 `Shape` 须为 `Round`，已验证可提交新规则覆盖既有规则。 |
+| `FILLET` | `treatment_fillet`。仅限一张未网格的完整 CAD FACE 宏，使用固定行数。 |
+
+圆角可从 `ansa_batchmesh_session` 读出一条完整的原生 `treatment_fillet` 串，保留原生编号及字段，设 `rows = true`、`rows_option = specific` 和正整数 `rows_number`。关闭去特征、长度控制、自定义畸变和强制偶数行，并保留这些关闭项的原生缺省子字段。启用 `Existing Features = Keep` 及圆角处理后，Batch 才能使用实例规则。最终分段需检查实际网格，原生 Batch 可能进一步调整离散。
+
+接口将对应字段原样交给运行时原生方法，以下以圆孔为例。
+
+```python
+handler.set_custom_treatment(
+    feature,
+    {"treatment_hole_2d": native_string},
+    apply_treatment=False,
+)
+```
+
+该方法已在本机 ANSA 2026.1.0 核实。工具只提交配置，计划绑定当前模型身份、可观察的 Feature 卡片、成员和完整 CAD/FE 范围。完整实例规则目前无法直接读回，恢复原规则依赖本次模型备份。
+
+ANSA 用户手册在 Features 窗口的圆孔右键菜单 `Mesh Treatment` 下列出 `Edit` 和 `Clear`。公开 MCP 暂未找到对应的完整参数读取与单实例清除入口。原生 setter 拒绝空字符串，`FeatureHandler.clear()` 的作用范围是 Part 下的几何 Features。
+
+成功回包中的含义如下：
+
+| 字段 | 含义 |
+| --- | --- |
+| `status="submitted_unverified"` | 原生调用已完成，可观察的范围保护通过 |
+| `binding_readback="unknown"` | 尚未找到可靠的原生实例规则参数getter |
+| `treatment_parameters_verified=false` | 不将提交的参数冒充独立回读值 |
+| `mesh_generated=false` | 此调用未生成网格 |
+| `post_batch_effect_verification_required=true` | 需要后续显式Batch运行核对实际效果 |
+
+因此外层任务成功或内部`ok=true`不等于Treatment参数已验证或网格质量通过。异常后继续尝试范围回读；`unknown`、失败或不确定效果须查询原任务，不换操作ID重放。配置恢复也不等于模型回滚。
+
+## 调用顺序与验收
+
+先读取已有Features和Session规则，配置基础网格及类型规则，再按需要对具体Feature提交独立Treatment，保存模型后执行明确的Session。单Feature规则影响之后的网格处理；执行范围仍是Session输入Part等范围，不能缩写成“只修改这个孔”。
+
+规则效果检查应对应其原生模式。例如孔周节点数要区分整孔/圆弧段分布，质量准则由用户或明确的配置提供。原生任务已运行、规则实际生效、质量达标和保存重开是不同结论。
+
+2026-11-17已有Session参数公开MCP验证通过7个任务（6成功、1次陈旧计划预期拒绝），覆盖成对规则更新、范围保护、保存重开和参数回读；单Feature双孔配置另通过8个公开任务。最终Batch执行证据与支持边界见[验收记录](../acceptance.md)。
+
+## 单 Session 执行
+
+常规初始壳网格使用本入口。直接重划已有壳网格见 [`ansa_mesh_surface(method="remesh_existing")`](surface-remesh.md)。当前公开执行使用命名 Session，适用范围如下。
+
+`ansa_batchmesh_run` 对一个已有 Session 提供 `plan/apply`。必填 `session_id`、与原生 Session 成员完全一致的 `part_ids` 及 `time_limit_minutes`（1–60）。`apply` 另需新备份和计划 SHA。目标为已识别、无 FE 且包含 CAD FACE 的整 Part。Existing Features 为 `Keep`，Existing Mesh 为 `Erase`，方向和已连接周界策略为 `Keep`。已有网格的重划使用独立入口。
+
+计划绑定完整 Session 网格参数和质量准则导出、当前模型范围、Part 成员及活动状态。临时导出保存在私有运行目录。执行调用一次 `RunSession`，之后回读实际 FE 归属、组外实体和配置恢复。`node_type` 和 `new_node_ids` 表示原生节点类型与回读的新增节点 ID。NASTRAN 还提供 `new_grid_ids`；LS-DYNA 从 `ELEMENT_SHELL` 的 `N1` 至 `N4` 等连接字段回读 `NODE`。返回码 1 表示原生已经运行。质量和工程用途按单独准则判断。中止或保护失败时保留 `partial` 及恢复标记。
+
+原生 Batch 可以调整输入 Part 内部的周界、Hot Point、Feature 和网格离散。`allow_target_topology_changes` 默认 `false`，严格检查目标原实体。显式设为 `true` 时记录目标内部原生变化和已观察到的 Part 表示更新，`target_geometry_verified=false`。组外实体、原有节点和 FE 及 Part 工程定义仍接受严格检查。实例 Treatment 效果需按目标 Feature 检查。ABAQUS 的公开整 Part 结果见[验收记录](../acceptance.md#2026-11-26-abaqus-整-part-初始壳网格公开-mcp-验收)。
+
+原生试验中，加入 Session 的单个 `FACE` 能从成员列表回读，但 `RunSession` 返回 1 后仍是零壳单元。同一 ABAQUS 夹具的整 Part Session 生成了壳网格，GUI 的 `Batch → Macros` 也通过了只划分选中 Macro 的回读。公开工具的适用范围以本节契约为准。[原生对照记录](../acceptance.md#2026-11-26-原生-batch-单-macro-与命名-session-对照)

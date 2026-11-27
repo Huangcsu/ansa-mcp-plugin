@@ -152,6 +152,18 @@ def execute(state, tool, params):
     if tool in {"model_features_recognize_plan", "model_features_recognize"}:
         from . import model_feature_recognition
         return model_feature_recognition.execute(state, tool, params)
+    if tool in {"batchmesh_session_read", "batchmesh_session_plan", "batchmesh_session_apply"}:
+        from . import batchmesh_session
+        return batchmesh_session.execute(state, tool, params)
+    if tool in {"batchmesh_session_create_plan", "batchmesh_session_create_apply"}:
+        from . import batchmesh_session_create
+        return batchmesh_session_create.execute(state, tool, params)
+    if tool in {"feature_treatment_plan", "feature_treatment_apply"}:
+        from . import feature_treatment
+        return feature_treatment.execute(state, tool, params)
+    if tool in {"batchmesh_run_plan", "batchmesh_run_apply"}:
+        from . import batchmesh_run
+        return batchmesh_run.execute(state, tool, params)
     if tool == "mesh_seed_edit":
         from . import perimeter_edit
         return perimeter_edit.execute(state, tool, params)

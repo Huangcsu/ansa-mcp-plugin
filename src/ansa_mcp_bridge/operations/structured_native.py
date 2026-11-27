@@ -417,7 +417,7 @@ def _scope_row(base, deck, entity, reference):
     label = f"{reference['type']} {reference['id']}"
     row = _card(base, deck, entity, reference, label)
     result = {"entity": reference, "card_fields": row["card_fields"], "fields": row["fields"]}
-    if reference["type"] in ("SHELL", "SOLID", "VOLUME"):
+    if reference["type"] in ("SHELL", "ELEMENT_SHELL", "SOLID", "VOLUME"):
         values = catalog._read_card(base, deck, entity, reference, ("__part__",))
         result["part_id"] = _assignment_id(values.get("__part__"), "ANSAPART", "__part__")
     if reference["type"] == "FACE":

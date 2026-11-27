@@ -43,9 +43,9 @@ MCP 握手与后端初始化分离。运行目录被旧版独占后端占用时�
 
 模型任务携带最近取得的 `expected_target`、`expected_model`。执行前核对实例、会话、目标代次、模型代次、deck 与实体前置条件。New/Open、目标切换或会话重启后，调用方需要重新取得上下文。
 
-当前写入保护限定 ANSA 2026.1.0 GUI、单窗口单模型和已支持的 deck。模型身份无法可靠确认或存在多模型时关闭写入。
+当前一般写入范围为 ANSA 2026.1.0 GUI 下的单窗口单模型及 NASTRAN、ABAQUS、LS-DYNA。三个 deck 优先使用保留的原生模型对象确认生命周期，NASTRAN 还支持既有的 GRID 见证。模型身份无法可靠确认或检测到多模型时关闭写入。
 
-`model.write_enabled` 表示通用写入能力；`model.write_tools` 是额外允许的操作列表。LS-DYNA 仅在保留的模型生命周期对象有效时允许质量定位／受控修复，其他写操作继续关闭。共享 `model_write_allowed` 在后端受理及 ANSA 主线程领取时执行相同校验；质量适配器另核实原生模板及 QUAD4／HEXA8 修复范围。
+`model.write_enabled` 表示桥接层的一般写入许可。`model.write_tools` 保留用于识别旧桥的有限质量写入快照。后端受理与 ANSA 主线程领取执行同一校验，各操作按自己的 deck、实体和参数契约执行。LS-DYNA 的质量适配仍按原生模板检查，受控修复限 QUAD4／HEXA8。
 
 ## 线程与写入
 

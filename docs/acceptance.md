@@ -676,3 +676,159 @@ i10 原执行包约 2.29 MB，超过 1 MiB TCP 帧限制，调用端出现 unkno
 显式选择 `modelling="Shell"`、`feature_types=["RIB 2D"]` 和 `input_kind="shell_mesh"`。双三角筋夹具含 258 个壳单元、278 个节点。识别得到 2 个 RIB 2D 和 15 条新 FE 周界。每个筋板特征含对应的 9 个壳单元和 3 条 FE 周界。新周界的相邻壳单元均属于目标 Part，识别设置恢复，单元连接、属性引用和节点坐标保持。通过公开 MCP 保存重开，独立原生回读确认特征成员和周界归属保持。
 
 本机回执保存在 `runtime/verification/stage-three-67c6b892cc924977939a290974ba0e0d/public-rib.json`。当前批次 10 类具有公开识别正例。正式安装包和工程网格质量各自验收。
+
+## 2026-11-17 原生 Batch Session 与单 Round 孔规则（工作源码）
+
+新增 `ansa_batchmesh_session`、`ansa_feature_treatment`、`ansa_batchmesh_run`。契约见[Batch Mesh](reference/batch-mesh.md)。本批限ANSA 2026.1.0、NASTRAN、已有显式Session与已识别CAD Part；单Feature绑定只覆盖HOLE 2D Round，不表示FILLET/CHAMFER实例Treatment、场景创建或任意既有网格返工已验收。
+
+| 验证 | 结果与范围 |
+| --- | --- |
+| 定向离线 | 三个新增模块共20项用例通过：参数类型/成对规则、原生成功但无效果拒绝、旧计划与备份期间范围变化、异常/中止后的部分效果、默认严格拓扑及显式变化策略、Part名称/组外保护、schema/路由。未运行全量回归 |
+| Session公开MCP | `public-session-pair-report.json` 7任务：6成功、1次陈旧计划预期拒绝；规则和Treatment列表成对更新，写后回读、组外保护及保存重开通过 |
+| 单Feature公开MCP | `public-feature-report-r2.json` 8任务成功：Part1/HOLE2D1与Part4/HOLE2D5分别提交8和12节点Treatment，固定不立即执行；保存重开后Feature身份/成员可读。实例完整Treatment getter未找到，回包保持submitted_unverified/参数回读未知 |
+| Batch公开MCP | `public-run-topology.json` 5任务成功：计划、备份、单次原生RunSession、保存重开及Features状态读取；生成2660 CTRIA3，组外保护、原GRID/FE、Session全配置和全局参数/质量设置恢复均通过 |
+| 规则实际效果与持久性 | `native_final_oracle.receipt.json`独立回读：两个圆孔分别8/12个孔边节点，覆盖Session默认16节点；保存重开后1444 GRID与2661总单元（含1个原保护单元）的坐标/连接指纹一致 |
+| 目标范围变化 | 最终运行显式allow_target_topology_changes=true：报告新增4、删除8、改变10个目标拓扑对象，两个Part的Representation由空值到Untitled单列。target_geometry_verified=false、geometry_status=not_verified；不宣称完整CAD形状精确保持 |
+| 证据边界 | 未配置本项目工程质量阈值；未作所属窗口画布或求解验收。功能规则生效不等于工业适用性或工程质量通过。未构建安装正式包、未提交或推送 |
+
+原生语义：`GetSessionParameters`单条规则可读为字符串，写入重复字段必须是非空字符串列表，且rule/treatment成对提交；孤立字符串或单独Treatment可能返回0但不生效。`SetSessionParameters`返回0成功，`RunSession`返回1仅表示已运行，不能统一按布尔值解释。单Feature使用本机运行时`FeatureHandler.set_custom_treatment(feature,{"treatment_hole_2d": native_string},apply_treatment=False)`，未收录于静态autocomplete；通过保存重开和Batch效果证明限定行为，不提供虚构getter。
+
+保护修复：Session计划加入完整CAD/FE范围摘要，备份期间发生变化会在setter前拒绝。Batch成功要求上下文、原生结果形状、范围和配置恢复均有效且无已知错误；Part名称和工程定义继续审计。默认不允许目标拓扑改变，原生会整理周界/Hot Point时须显式声明并报告变化。
+
+本机档案：`runtime/verification/stage-three-dfee96e0669c4682a979109558ff9f18/`；最终模型为`public-dual-mesh.ansa`。所属独立实例PID 17100已在保存重开核对后，复核启动时间、完整参数和唯一translator并停止，回执为`owned-cleanup.json`。目录保留初期标量/孤立Treatment未生效、原生分类未刷新导致的计划过期、快照路径过长、严格目标审计拒绝等原始记录。旧失败任务均先核对终态和实际模型；生成的部分结果先保存取证后，才从新的规则检查点进行定向复验，未换键重放未知任务。一次性探针、私有运行状态和模型不进入源码发行。
+
+## 2026-11-18 命名 Batch Mesh Session 创建与 Part 分配
+
+`ansa_batchmesh_session_create` 接入工作源码。验证使用独立 ANSA 2026.1.0、NASTRAN 及具备既有 Batch 会话的夹具副本。
+
+| 验证 | 实际结果 |
+| --- | --- |
+| 原生探针 | `GetNewSession(name)` 同时产生新分组及空的 `Default_Session`。 `AddPartToSession(part, session)` 返回 1 后另行回读成员。两次创建和共享 Part 的原有归属均经保存重开核对。 |
+| 定向离线 | 覆盖部分分配失败时回读真实成员、备份期间既有成员变化时拒绝创建并标记恢复、既有参数工具继续提交原任务名。工具注册与原生源码打包清单同步。 |
+| 公开 MCP | 7 项任务中 5 项成功，2 项按预期拒绝。计划保持模型，变更名称后复用旧计划在备份前被拒绝，创建后重复名称被拒绝。新 Session 5 含 Part 1 和 2，分组 3 含 Session 5 和配套的空 Session 6。原有 4 个 Session、2 个分组、模型范围及源文件核对通过。 |
+| 持久性 | 公开保存与重开后，独立原生查询确认 Session 名称、分组和成员均保持，原 `ansa_batchmesh_session` 可读取新 Session 参数。 |
+| 范围 | 本批覆盖命名 Session 的新建与明确 Part 分配。完整实例 Treatment 读取、场景树编辑、既有 Session 成员修改及其他 deck 待核实。Batch 实际网格与规则效果沿用 11 月 17 日的限定证据。正式安装包待构建和独立安装验证。 |
+
+本机记录位于 `runtime/verification/stage-three-8d8aa12c19f0448eb2474161dfd8b2c4/`。最终报告为 `public-create-accepted.json`，交付夹具为 `public-created.ansa`，实例清理回执为 `owned-cleanup.json`。首轮公开写入因实体引用比较缺少 deck 字段而误判失败。已据原任务终态与原生回读保存 `failed-apply-evidence.ansa`，修正后从独立夹具副本重新计划和验收。
+
+## 2026-11-18 单 Feature 规则覆盖与圆角固定行数
+
+范围为独立 ANSA 2026.1.0、NASTRAN 夹具。使用已有 `ansa_feature_treatment`。
+
+| 验证 | 实际结果 |
+| --- | --- |
+| Round 覆盖 | 从既有的双孔 8/12 节点规则开始，将目标孔改为 10。配置时两孔身份、成员、Session 参数及 CAD/FE 范围保持。保存重开后运行 Batch，实际为 10/12 节点。网格重开后节点 ID 与分段保持。 |
+| 实例读取与清除 | 当前公开 Python API 与实际 Feature 卡片未找到完整实例参数 getter。空字符串传给 setter 返回 `ValueError`。官方 GUI 手册在圆孔右键的 `Mesh Treatment` 菜单列有 `Edit/Clear`，而 Python `FeatureHandler.clear` 的文档范围为 Part 的几何 Features。 |
+| FILLET 原生对照 | 同一未网格夹具，Session 指定 2 行时两端各测得 3 个跨宽分段、目标面 24 个壳单元。对单圆角指定 4 行时两端各 4 个，目标面 32 个壳单元，保存重开保持。 |
+| FILLET 公开 MCP | 从 Session 读出原生规则串，公开 plan/apply 提交实例 4 行规则，配置及完整 CAD/FE 范围核对通过。保存重开后，有 VOLUME 的夹具被既有 Batch 计划门禁拒绝。独立副本移除没有实体网格的 VOLUME 后，记录了 Part 派生汇总及 FACE 的体关联计数变化。壳面副本通过原有执行门禁，公开 Batch 计划、执行、保存和重开四项任务成功。独立回读目标圆角两端各 4 段、32 个壳单元及组外保护通过。 |
+| 定向离线 | 覆盖旧圆孔请求、分类与字段配对、拒绝去特征和未验证的参数、已有宏网格时在备份前拒绝，以及现有不确定结果路径。 |
+
+本批新增范围为单张未网格完整 FACE 宏的圆角固定行数。运行允许目标拓扑变化，完整几何保持与工程质量待独立检查。倒角实例、长度规则、其他 deck 和配套安装包按各自批次处理。
+
+本机报告位于 `runtime/verification/stage-three-cbfc83c38ab74cd58f7fca26dfb9ad04/`。Round 结果见 `native_overwrite.receipt.json` 与 `native_blank.receipt.json`。圆角原生对照见 `fillet_default_readback.receipt.json` 与 `fillet_instance.receipt.json`。公开提交和壳面续验见 `public-fillet-report.json`、`native_shell_diff.receipt.json` 和 `public-fillet-resume.json`。最终夹具为 `p-shell-result.ansa`，已核验所属独立实例并停止。
+
+## 2026-11-26 原生 Batch 单 Macro 与命名 Session 对照
+
+独立 ANSA 2026.1.0 使用 ABAQUS deck。L 支架副本有同一 Part 下的三张未网格 CAD FACE，Macro 3 与 Macro 2 共用 CONS 11。三组均从零壳单元开始，设置目标长度 5 mm、Mixed。本次分别验证原生 GUI 操作和 Python Session 行为。
+
+| 原生路径 | 运行后的实际结果 |
+| --- | --- |
+| `Surface Mesh → Generate Mesh → Batch → Macros`，只选 Macro 3，启用 `Freeze → Selection Bounds` | FACE 1／2／3 分别为 0／0／194，全部是四节点四边形。组外 FACE 拓扑和共享 CONS 7、11 独立回读一致。已选侧沿 CONS 11 有 22 条单元边，选区内两条 CONS 更换了 ID。 |
+| 临时命名 Session 只绑定 Macro 3 | `AddPartToSession` 返回 1，`GetPartsFromSession` 回读唯一 `FACE 3`，`RunSession` 返回 1，三张面均为零壳单元。 |
+| 临时命名 Session 绑定整 `ANSAPART 1` | 同组 Session 参数下 `RunSession` 返回 1，FACE 1／2／3 分别为 268／44／217，共 525 个四边形和 4 个三角形。CONS 11 两侧各有 22 条共节点边。 |
+
+两组 Session 对照均采用新建 Session 的 `Clear`、`Erase`、`Fix`、`Reset` 设置，分别对应 Features、已有网格、方向和周界。GUI 保存重开后，逐面归属、单元节点及坐标、CONS 回读与保存前一致。持久化的命名 Session 与原模型中的清单及成员一致。已有源文件和备份的哈希保持一致。
+
+单 FACE 的成员回读和原生返回码不足以作为 Session 划分成功的依据，必须回读实际单元。原生 GUI 已验证 Macro 选区能力，公开 Python 等价调用仍待核实。整 Part 对照为后续 Batch 适配提供 ABAQUS 原生依据。通用网格契约按对象、参数和行为定义，验收矩阵记录已测试的 deck。试验未调用公开 MCP 网格工具，也未进行求解或工程网格质量验收。
+
+本机证据位于 `runtime/verification/abaqus-batch-macros-f2b037c58758/`。摘要为 `evidence.json`，GUI 保存结果为 `ABAQUS-Batch-Macros-result.ansa`。两组 Session 原生回执分别为 `macro-session-result.json` 和 `part-session-result.json`。隔离实例已核验归属并关闭。
+
+## 2026-11-26 ABAQUS 整 Part 初始壳网格公开 MCP 验收
+
+独立 ANSA 2026.1.0 读取 ABAQUS L 支架副本，整 Part 含三张已识别且未划分的 CAD FACE。通过 stdio MCP 确认三个入口的输入与输出 schema，创建并回读命名 Session，写入并回读 `5 mm`、`Mixed` 和 `Keep / Erase / Keep / Keep`，然后计划和运行整 Part。运行显式允许目标拓扑变化，写前备份已核验。
+
+| 项目 | 结果 |
+| --- | --- |
+| 原生执行和逐面回读 | `RunSession` 返回 `1`，公开任务成功。FACE 1、2、3 分别回读 268、44、217 个壳单元，共 525 个 `QUAD`、4 个 `TRIA`、595 个 `NODE`。全部单元归属均与三张目标 FACE 的合计一致。 |
+| 范围和配置 | 按 `FeatureHandler.get_features_of_part` 核对孔特征归属，记录选区内周界、Hot Point 和孔特征变化，以及目标 Part 的 `Representation` 从 `translated_cad` 变为 `Untitled`。组外实体及 Session 和全局配置检查通过。 |
+| 已有 FE 保护 | 对已生成壳网格的同一 Part 再提交 `apply`，返回 `ANSAPART 1 already contains FE elements`。拒绝路径未创建备份，拒绝前后单元连接和节点坐标的摘要一致。 |
+| 保存重开 | 单元 ID、节点 ID、单元连接、节点坐标、逐面归属、Session 参数和 Part 成员与保存前回读一致。源夹具和本轮写入所用的输入副本文件哈希保持一致。 |
+
+首次执行生成 529 个壳单元，范围审计将三个目标孔特征列为组外，并拒绝已导入 Part 的原生表示更新。保存诊断副本后，从写前备份恢复到零壳单元，修正审计并重新验收。相关离线检查 17 项通过，修正后的 Batch 执行模块 6 项通过。此次验收范围为 ABAQUS 整 Part 初始壳网格和已有 FE 拒绝。目标 CAD 形状为 `not_verified`，工程网格质量为 `not_evaluated`。
+
+本机证据位于 `runtime/verification/abaqus-public-batch-b670da74ccc4/`，包含 `public-evidence.json`、`retry-before-run.ansa` 和 `ABAQUS-public-Batch-Part-meshed.ansa`。独立 ANSA 实例已核验并关闭。
+
+## 2026-11-26 LS-DYNA 一般写入与整 Part Batch Mesh
+
+独立 ANSA 2026.1.0 在 LS-DYNA deck（`2`）打开三张未划分 CAD FACE 的 L 支架夹具。`ansa_model_snapshot` 返回 `write_enabled=true`，由保留的模型生命周期对象确认身份。公开 `ansa_model_save` 写出新副本，原文件哈希和当前模型位置一致。切换到另存并重开的模型后，旧模型代次的写请求在后端受理时被拒绝。
+
+通过公开 MCP 创建命名 Session、配置 `5 mm / Mixed`、计划并执行整 Part。`RunSession` 返回 `1`，三张 FACE 的原生 Macro 分别回读 268、44、217 个 `ELEMENT_SHELL`。共 525 个四边形、4 个三角形、595 个 `NODE`。保存重开后，单元连接、节点坐标、逐面归属和 Session 配置一致。已有 FE 的再次执行在创建备份前被拒绝，网格回读摘要一致。
+
+桥接门禁、Batch Mesh 和 LS-DYNA 质量约束的 13 项定向离线测试通过。离线覆盖三个 deck 的一般写入受理和领取，LS-DYNA 同路径重开使旧代次失效，缺少生命周期见证时继续关闭写入。此次真机覆盖一般模型另存、整 Part Batch 和两项拒绝路径；工程网格质量单独验收。
+
+本机证据位于 `runtime/verification/lsdyna-public-batch-5ac04e1b7720/`，包含 `public-evidence.json`、`LSDYNA-public-Batch-Part-meshed.ansa` 和公开另存的 `LSDYNA-general-write-copy.ansa`。独立实例已核验身份并关闭。
+
+## 2026-11-26 Holes 2D 圆孔节点规则
+
+`ansa_batchmesh_session` 增加 `round_hole_nodes`，把结构化整数编排成一对原生 Holes 2D 规则和 Treatment。首次真机配置发现新增孔规则时 ANSA 也重编号了圆角和倒角的 Treatment。复验按规则顺序、引用关系和参数内容核对，仍能识别未请求的真实参数变化。
+
+| 验收 | 结果 |
+| --- | --- |
+| 公共参数配置 | 在独立 ABAQUS 实例创建圆孔规则，更新 18→20，并验证仍为一条 Round 规则，原 Default 保留。关闭 Holes 2D Treatment 与结构化参数的冲突请求在任务受理前被拒绝。 |
+| 标准孔板 | 原有 Default 为 16，设置 Round 为 20。公开配置、保存重开、Batch 执行和独立回读通过。新生成 1330 个三角形，实际圆孔边界是 20 节点、20 边闭环，结果保存重开一致。 |
+| L 支架 | 目标长度 5、Mixed。Round-20 的原生写入、回读和网格执行均通过，四孔独立 FE 边界回读仍各为 12 节点。原生 Default-20 对照也未改变该夹具的孔周节点数。该模型的规则效果待定位。 |
+
+10 项相关离线测试通过，覆盖原生参数兼容、保护、重编号后真实规则变化拒绝。工作源码的结构化输入覆盖圆孔节点数。参数提交、划分效果和工程质量分别验证。未覆盖直径过滤和 Zones 的结构化设置。
+
+本机证据位于 `runtime/verification/abaqus-batch-holes-resume-1df9043a/plate-evidence.json`、`runtime/verification/abaqus-batch-holes-resume-1df9043a/ABAQUS-round-hole-meshed.ansa` 及 `runtime/verification/abaqus-batch-holes-31f6d84b/applied-diagnostics.json`。隔离实例已分别核验并关闭。
+
+## 2026-11-26 Holes 2D Washer Zones
+
+在独立 ANSA 2026.1.0 的 ABAQUS 圆孔板副本中，通过公开 `ansa_batchmesh_session` 配置 `round_hole_nodes="auto"` 和 `round_hole_zone_widths=[2, 3]`。原生回读为 `zones=true`、`zones_option=specific`、`specific_zones=width = 2.0,width = 3.0`。配置保存重开后，通过公开 `ansa_batchmesh_run` 按 Mixed 划分。
+
+孔口、圈间接口和最外圈的节点半径分别约为 6、8、11 mm。按实际单元连接确认两道均为闭合四边形环带，各有 24 个四边形。孔口有 24 节点，圈间接口共用 24 条完整边。组外实体和 Session 配置核对通过，网格保存重开后连接一致。11 项相关离线测试通过，新增用例验证只改 Zones 保留已有的固定节点数。
+
+本机证据位于 `runtime/verification/abaqus-batch-washer-07fa632c/plate-evidence.json`。模型为 `ABAQUS-holes-two-washer-zones.ansa`。独立实例已核验并关闭。验收覆盖标准孔板的环带拓扑和尺寸，工程网格质量单独评估。
+
+## 2026-11-26 圆孔分档与圆角固定行数
+
+独立 ANSA 2026.1.0 使用 ABAQUS deck。通过公开 `ansa_batchmesh_session` 计划、应用并保存参数，重开后通过公开 `ansa_batchmesh_run` 划分。分别独立回读原生 Session 参数、逐面单元和单元连接，保存重开后再次核对。
+
+| 夹具 | 指定参数 | 实际网格 |
+| --- | --- | --- |
+| 约 8 mm 圆孔 | 7–9 mm，12 节点，两道 Zones，宽 1 和 1.5 mm | 孔口 12 节点，两道闭合环带各 12 个四边形，圈间完整共边。 |
+| 约 12 mm 圆孔 | 11–13 mm，20 节点，两道 Zones，宽 2 和 3 mm | 孔口 20 节点，两道闭合环带各 20 个四边形，圈间完整共边。 |
+| 约 16 mm 圆孔 | 未匹配两档，原 Default 固定 16 节点且关闭 Zones | 孔口 16 节点，应用原 Default。 |
+| 圆柱圆角面 | `fillet_rows=4`，原 Default 固定 2 行 | 两个端部截面各 4 段跨宽边，圆角面共 32 个壳单元。 |
+
+首次孔板试验中，约 12 mm 圆孔所在 Part 同时属于两个 Session，虽然配置和执行回读通过，实际孔口仍为 16 节点。复验让三个目标 Part 仅属于同一个 Session，圆孔分档和 Default 回退均通过。结果适用于上述夹具及 Session 归属条件。13 项 Session 单元测试通过，覆盖分档更新保留其他规则，以及修改圆角 Default 时保留共享该 Treatment 的筛选规则。工程质量未评估。
+
+本机证据位于 `runtime/verification/abaqus-batch-tier-fillet-51ad28a7/`，包含 `batch-tier-fillet-evidence.json`、`holes-exclusive-result.ansa`、`fillet-result.ansa` 和首次试验结果 `holes-overlapping-session-result.ansa`。独立实例已核验并关闭。
+
+## 2026-11-26 二维翻边、倒角、冲压与特殊周界
+
+独立 ANSA 2026.1.0 使用 ABAQUS deck。目标均为已识别、无已有壳网格的 Part。通过公开 MCP 创建 Session，写入配置后保存重开，再运行原生 Batch。结果以原生逐面 FE 节点及单元连接回读为准。以下验收结果保存重开后再次核对，组外及 Session 配置保护通过。
+
+| 批次 | 夹具与设置 | 实际结果 |
+| --- | --- | --- |
+| 第二批，翻边固定行数 | 8 mm、16 mm 两个翻边，统一全局目标 5 mm。`7–9 mm` 规则设 `rows=5` | 8 mm 翻边两端各由 2 段变成 5 段，生成 60 个壳单元，与母面共用 12 条完整单元边。16 mm 翻边及其母面的单元几何连接与基准一致。 |
+| 第二批，翻边局部尺寸 | 同样几何和宽度筛选，在独立副本设 `target_length=2` | 8 mm 翻边外缘由 12 段变成 27 段，边长中位数由 5 mm 变为约 2.20 mm，与母面共用同一组 27 条边。16 mm 翻边及其母面的单元几何连接与基准一致。 |
+| 第三批，倒角 `off` | 同一几何上比较关闭 Chamfer Treatment 和启用 `off` | 倒角面均生成 27 个壳单元、24 个边界节点，与四个邻面共用相同边。单元几何连接一致，面网格节点的平面方程最大残差约 `5×10⁻⁸ mm`。 |
+| 第三批，平顶冲压 | 高 6 mm，底面至顶面为连续圆周过渡。全局目标 5 mm，对照 `stamp_rows=5` | 过渡的两条子午线各由 2 段变成 5 段，两个过渡半面共用 10 条完整跨宽边，各生成 60 个壳单元。节点高程范围保持在 0–6 mm。 |
+| 第四批，锐边局部间距 | 60 mm 公共锐边，全局目标 5 mm，设 `max_length=2` | 公共边由 12 段变成 21 段，实测边长约 2.52–3.20 mm。原生局部网格调整后的边长以 FE 为准。两面完整共边，夹具角点和壳面平面位置一致。 |
+| 第四批，锐边 Freeze | 同一锐边先设置 23 段，再设 `freeze_spacing=true` | 保留全部 23 段，每段约 2.609 mm，两面共用同一组边。 |
+| 第四批，锐边边带 | 绝对首层 `0.5 mm`，增长率 `1.5`，共 `3` 层 | 锐边两侧中段均有三层连续四边形带，实测层厚 0.5、0.75、1.125 mm。两面共用 35 条锐边单元边。每侧中段、每层回读 21 个跨相邻层界的四边形。 |
+
+翻边固定行数的原生字段为 `rows_option=number`，最初提交的 `specific` 被回读拦截。分片过渡冲压诊断中，ANSA 将 `Top` 从 `U` 重算为 `Flat`、`Size` 从 24.0 重算为 23.66。Feature ID、Part 归属、FACE 成员、高度和工程字段保持。Batch 仅在显式允许目标拓扑变化时接受目标冲压的这两项重算。特殊周界模板中的 `zones_number`、`separate_angle` 和 `connect_angle` 会重复，原生 setter 按首值更新并在回读或导出补写重复项。插件保留结构化更新内的重复项并拒绝冲突值。
+
+Session 参数和 Batch 执行的 23 项定向单元测试通过。倒角 `sharpen`、`split` 和冲压移除或应用 DM 表示继续受保护。工程网格质量另行评估。
+
+本机证据位于 `runtime/verification/abaqus-batch-feature-rules-c6d7a981/`，逐面结果见 `mesh-measurements.json`、各 `*-evidence.json` 和保存的 `*-result.ansa`。参数往返与冲压诊断另见 `native-roundtrip.json`、`flange-native-rows.json` 和 `stamp-native-diagnostic.json`。
+
+## 2026-11-27 倒角 sharpen
+
+在独立 ANSA 2026.1.0 的 ABAQUS 夹具中，对同一已识别且无 FE 的 Part 2 比较 `off` 和 `sharpen`。原生探针先验证成对 `rule_chamfer`／`treatment_chamfer` 写入后能回读 `defeaturing_option=sharpen`，并读取实际拓扑。公开 MCP 通过 `chamfer_sharpen=true` 更新 Default，保存重开后，省略 `allow_chamfer_sharpen` 的运行计划被拒绝。独立回读确认目标仍无 FE，尚未创建运行备份。随后显式传入两项许可，计划列出 `CHAMFER 1 → FACE 22`，应用使用原计划 SHA 和已验证的写前备份。
+
+`off` 的 FACE 22 有 27 个壳单元。`sharpen` 运行后 FACE 22 及旧倒角特征消失，新 FACE 24、25 分别延伸原侧面 14、20，共用 CAD CONS 99。每张原侧面及其延伸面回读的是同一组壳单元 ID，整件合计 1134 个唯一壳单元。独立回读确认两侧沿预期交线 `x=18 mm, y=-5 mm` 共用 10 个节点、9 条单元边，覆盖 `z≈-3–3 mm`。所有新壳单元归属、组外保护、Session 与全局配置回读通过，参数、CAD 范围、单元连接及节点坐标保存重开一致。工程网格质量另行评估。
+
+25 项 Batch Session 与运行模块单元测试通过，覆盖共享 Treatment 的保留、显式锐化授权和 `split` 保护。两台独立实例均已核验并关闭。验收副本、前后对照图和回执位于 `runtime/verification/abaqus-chamfer-sharpen-6d2941ef/`，主要证据为 `chamfer-sharpen-evidence.json`、`sharpen-mesh-comparison.json` 和 `chamfer-sharpen-result.ansa`。

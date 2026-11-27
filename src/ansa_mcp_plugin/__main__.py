@@ -159,6 +159,12 @@ def create_server(service):
     register(server, service, submit)
     from .mcp.model_features import register as register_model_features
     register_model_features(server, submit)
+    from .mcp.batchmesh_session import register as register_batchmesh_session
+    register_batchmesh_session(server, submit)
+    from .mcp.feature_treatment import register as register_feature_treatment
+    register_feature_treatment(server, submit)
+    from .mcp.batchmesh_run import register as register_batchmesh_run
+    register_batchmesh_run(server, submit)
     from .mcp.organization import register as register_organization
     register_organization(server, submit)
     from .mcp.meshing import register as register_meshing
