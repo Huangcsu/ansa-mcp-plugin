@@ -46,6 +46,7 @@ class _DaemonState:
         self.endpoint = endpoint
         self.token = service.token
         self.admission_lock = threading.RLock()
+        self.active_queries = 0
         self.accepting = True
         self.shutdown_requested = threading.Event()
 
@@ -62,6 +63,8 @@ class _DaemonState:
             with self.admission_lock:
                 if not self.accepting:
                     raise BackendUnavailableError("BUSY", "Backend shutdown is already in progress")
+                if self.active_queries:
+                    raise BackendUnavailableError("BUSY", "Backend has active task queries and cannot stop safely")
                 pending = self.service.tasks.pending()
                 if pending:
                     raise BackendUnavailableError("BUSY", "Backend has pending tasks and cannot stop safely")
@@ -70,6 +73,17 @@ class _DaemonState:
 
         if method not in _RPC_METHODS:
             raise ValueError("Unsupported shared backend method")
+        if method == "query_task":
+            # A bounded query wait must not hold the backend admission lock.
+            with self.admission_lock:
+                if not self.accepting:
+                    raise BackendUnavailableError("BUSY", "Backend shutdown is in progress")
+                self.active_queries += 1
+            try:
+                return self.service.query_task(*args, **kwargs)
+            finally:
+                with self.admission_lock:
+                    self.active_queries -= 1
         with self.admission_lock:
             if not self.accepting:
                 raise BackendUnavailableError("BUSY", "Backend shutdown is in progress")
@@ -78,7 +92,6 @@ class _DaemonState:
                 "model_snapshot": self.service.model_snapshot,
                 "panel_show": self.service.panel_show,
                 "submit_task": self.service.submit_task,
-                "query_task": self.service.query_task,
                 "cancel_task": self.service.cancel_task,
                 "tasks.history_page": self.service.tasks.history_page,
                 "memory.read": self.service.memory.read,

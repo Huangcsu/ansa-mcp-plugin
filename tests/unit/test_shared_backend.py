@@ -56,6 +56,48 @@ class SharedRpcTests(unittest.TestCase):
                 self.service.status.side_effect = error
                 self.request()
 
+    def test_task_query_wait_does_not_hold_admission_lock(self):
+        entered = threading.Event()
+        release = threading.Event()
+        record = {'task_id': 'waiting', 'operation_id': 'operation-waiting',
+                  'state': 'queued', 'dispatch': 'not_sent', 'cancel_pending': False,
+                  'acked': False, 'result': None, 'error': None,
+                  'task': {'target': {'instance_id': 'ansa'}, 'model': {'epoch': 1}}}
+
+        def slow_query(**kwargs):
+            entered.set()
+            if not release.wait(2):
+                raise RuntimeError('query wait was not released')
+            return record
+
+        self.service.query_task.side_effect = slow_query
+        result, errors = [], []
+
+        def query():
+            try:
+                result.append(self.request('query_task', kwargs={
+                    'task_id': 'waiting', 'wait_ms': 1_000,
+                }))
+            except Exception as exc:
+                errors.append(exc)
+
+        thread = threading.Thread(target=query, daemon=True)
+        thread.start()
+        try:
+            self.assertTrue(entered.wait(1))
+            with self.assertRaisesRegex(client.BackendUnavailableError, "active task queries"):
+                self.request('daemon.shutdown')
+            self.assertEqual(self.request('status'), {'backend_id': 'shared'})
+        finally:
+            release.set()
+            thread.join(2)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(errors, [])
+        self.assertEqual(result, [record])
+        self.service.query_task.assert_called_once_with(task_id='waiting', wait_ms=1_000)
+        self.service.submit_task.assert_not_called()
+        self.assertEqual(self.state.active_queries, 0)
+
     def test_sent_operation_with_lost_reply_is_not_replayed(self):
         target = {'backend_id': 'shared', 'instance_id': 'ansa', 'session_id': 'session', 'generation': 1}
         model = {'epoch': 1}
@@ -117,6 +159,28 @@ class SharedRpcTests(unittest.TestCase):
         self.assertEqual((len(data['tasks']), data['has_more'], data['next_before_sequence']), (30, True, 71))
         self.assertEqual(data['tasks'][0]['tool'], 'script_execute')
 
+    def test_task_query_forwards_wait_and_zero_keeps_legacy_rpc(self):
+        target = {'backend_id': 'shared', 'instance_id': 'ansa',
+                  'session_id': 'session', 'generation': 1}
+        model = {'epoch': 1}
+        record = {'task_id': 'task', 'operation_id': 'operation', 'state': 'queued',
+                  'dispatch': 'not_sent', 'cancel_pending': False, 'acked': False,
+                  'result': None, 'error': None,
+                  'task': {'target': target, 'model': model}}
+        self.service.query_task.return_value = record
+        server = self.frontend()
+
+        asyncio.run(server.call_tool('ansa_task_query', {'operation_id': 'operation'}))
+        self.service.query_task.assert_called_once_with(
+            task_id=None, operation_id='operation')
+        self.service.query_task.reset_mock()
+
+        asyncio.run(server.call_tool('ansa_task_query', {
+            'operation_id': 'operation', 'wait_ms': 250,
+        }))
+        self.service.query_task.assert_called_once_with(
+            task_id=None, operation_id='operation', wait_ms=250)
+
     def test_shutdown_rejects_pending_tasks_and_lost_reply_still_stops(self):
         self.service.tasks.pending.return_value = [{'task_id': 'pending'}]
         with self.assertRaises(client.BackendUnavailableError):
@@ -133,7 +197,20 @@ class SharedRpcTests(unittest.TestCase):
         self.service.status.assert_not_called()
 
 
+
 class SharedFrontendTests(unittest.TestCase):
+    def test_task_query_wait_is_validated_and_forwarded_before_rpc(self):
+        service = object.__new__(client.SharedService)
+        service._call = Mock(return_value={'state': 'running'})
+        self.assertEqual(service.query_task('task', None, 250), {'state': 'running'})
+        service._call.assert_called_once_with(
+            'query_task', task_id='task', operation_id=None, wait_ms=250)
+
+        service._call.reset_mock()
+        with self.assertRaises(ValueError):
+            service.query_task('task', None, -1)
+        service._call.assert_not_called()
+
     def test_unsent_input_or_connect_failure_is_not_an_unknown_outcome(self):
         with patch.object(client.socket, 'create_connection') as connect:
             for args in ((float('nan'),), (object(),), ('x' * client._MAX_FRAME_BYTES,)):

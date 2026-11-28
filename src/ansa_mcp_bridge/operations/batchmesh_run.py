@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import stat
+import time
 import uuid
 from pathlib import Path
 from typing import Any
@@ -438,17 +439,9 @@ def _model_snapshot(base: Any, mesh: Any, deck: int, part_ids: list[int]) -> dic
     }
 
 
-def _validate_preconditions(
-    clean: dict,
-    session: dict,
-    model: dict,
-) -> dict:
-    if session["member_part_ids"] != clean["part_ids"]:
-        raise ValueError(
-            "part_ids must exactly match batchmesh.GetPartsFromSession"
-        )
-    part_rows, part_details = [], []
-    for part_id in clean["part_ids"]:
+def _validate_part_scope(part_ids: list[int], model: dict) -> dict:
+    part_rows = []
+    for part_id in part_ids:
         part_key = ("ANSAPART", part_id)
         row = model["rows"].get(part_key)
         if row is None:
@@ -486,15 +479,25 @@ def _validate_preconditions(
                 "features_status": status,
             }
         )
-        part_details.append(part_key)
-
     if model["shared_members"] or model["parts"]["shared_features"]:
         raise ValueError(
             "selected Part entities or Features are shared with an outside Part"
         )
     if model["face_shells"]:
         raise ValueError("selected Part FACE macros already have FE SHELL members")
+    return {"parts": part_rows, "part_count": len(part_rows), "existing_mesh": "absent"}
 
+
+def _validate_preconditions(
+    clean: dict,
+    session: dict,
+    model: dict,
+) -> dict:
+    if session["member_part_ids"] != clean["part_ids"]:
+        raise ValueError(
+            "part_ids must exactly match batchmesh.GetPartsFromSession"
+        )
+    scope = _validate_part_scope(clean["part_ids"], model)
     parameters = session["parameters"]
     required = {
         "bm_features_handling": "keep",
@@ -528,14 +531,12 @@ def _validate_preconditions(
         name for name in _FEATURE_FLAGS if _flag(parameters.get(name), name)
     ]
     return {
-        "parts": part_rows,
-        "part_count": len(part_rows),
+        **scope,
         "enabled_feature_treatments": enabled_treatments,
         "chamfer_sharpen_candidates": candidates,
         "allow_target_topology_changes": clean[
             "allow_target_topology_changes"
         ],
-        "existing_mesh": "absent",
         "features_handling": "Keep",
         "mesh_treatment": "Erase",
     }
@@ -1029,6 +1030,361 @@ def _element_type_counts(keys: list[tuple[str, int]], rows: dict) -> dict:
     return dict(sorted(counts.items()))
 
 
+def _face_coverage(before: dict, after: dict, audit: dict) -> dict:
+    owned = set(audit["owned_element_keys"])
+    face_shell_owners = after.get(
+        "face_shell_owners",
+        {shell_id: [face_id] for shell_id, face_id in after["face_shells"].items()},
+    )
+    owned_by_face = {}
+    unmapped = []
+    for key in sorted(owned):
+        face_ids = face_shell_owners.get(key[1], [])
+        if key[0] not in _SHELL_TYPES or len(face_ids) != 1:
+            unmapped.append(key)
+            continue
+        owned_by_face.setdefault(face_ids[0], []).append(key)
+    rows = []
+    covered = 0
+    for part_key in sorted(before["selected_part_keys"]):
+        part_id = part_key[1]
+        face_ids = sorted(
+            key[1]
+            for key in after["parts"]["contents_by_part"].get(part_key, set())
+            if key[0] == "FACE"
+        )
+        for face_id in face_ids:
+            keys = owned_by_face.get(face_id, [])
+            row = {
+                "part_id": part_id,
+                "face_id": face_id,
+                "new_element_count": len(keys),
+                "element_type_counts": _element_type_counts(keys, after["rows"]),
+                "covered": bool(keys),
+            }
+            rows.append(row)
+            covered += int(row["covered"])
+    return {
+        "complete": bool(rows) and covered == len(rows) and not unmapped,
+        "face_count": len(rows),
+        "covered_face_count": covered,
+        "unmapped_element_count": len(unmapped),
+        "unmapped_element_ids": [ident for _kind, ident in unmapped[:200]],
+        "faces": rows,
+    }
+
+
+def _apply_prepared(
+    state: Any,
+    base: Any,
+    mesh: Any,
+    batchmesh: Any,
+    constants: Any,
+    prepared: dict,
+    clean: dict,
+    params: dict,
+    *,
+    prepared_verified: bool = False,
+    backup_receipt: dict | None = None,
+    timings: dict | None = None,
+) -> dict:
+    """Run one prepared Session, optionally using a shared verified backup."""
+    started = time.monotonic()
+    workspace = prepared["workspace"]
+    result = {
+        "ok": False,
+        "mode": "apply",
+        "status": "failed",
+        "partial": False,
+        "failed_stage": None,
+        "read_only": False,
+        "deck": prepared["deck"],
+        "session_id": clean["session_id"],
+        "part_ids": clean["part_ids"],
+        "time_limit_minutes": clean["time_limit_minutes"],
+        "allow_target_topology_changes": clean[
+            "allow_target_topology_changes"
+        ],
+        "allow_chamfer_sharpen": clean["allow_chamfer_sharpen"],
+        "chamfer_sharpen_candidates": prepared["preconditions"]["chamfer_sharpen_candidates"],
+        "plan_sha256": prepared["plan_sha256"],
+        "api_called": False,
+        "possible_effects": False,
+        "recovery_required": False,
+        "retry_safe": False,
+        "native_return": None,
+        "forcing_mesh_ids": [],
+        "mesh_generated": False,
+        "new_element_count": 0,
+        "new_node_count": 0,
+        "coverage_complete": False,
+        "face_coverage": {
+            "complete": False,
+            "face_count": 0,
+            "covered_face_count": 0,
+            "unmapped_element_count": 0,
+            "unmapped_element_ids": [],
+            "faces": [],
+        },
+        "target_geometry_verified": False,
+        "geometry_status": "not_evaluated",
+        "scope_verified": False,
+        "configuration_verified": False,
+        "quality_status": "not_evaluated",
+        "engineering_validation": "not_evaluated",
+        "errors": [],
+    }
+    if timings is not None:
+        result["timings_ms"] = timings
+    backup_path = params.get("backup_path")
+    obsolete_workspaces = []
+    try:
+        volume._same_context(state, clean["deck"], prepared["context"])
+        if prepared_verified:
+            if backup_receipt is None:
+                raise ValueError("shared verified backup evidence is incomplete")
+            result["backup"] = backup_receipt
+        else:
+            backup_started = time.monotonic()
+            try:
+                backup_path, current_path, fingerprint = native._backup_preflight(base, params)
+                volume._same_context(state, clean["deck"], prepared["context"])
+                result["backup"] = native._verify_backup(
+                    base, constants, backup_path, current_path, fingerprint
+                )
+                volume._same_context(state, clean["deck"], prepared["context"])
+                after_backup = _capture_plan(state, base, mesh, batchmesh, clean)
+                if after_backup["plan_sha256"] != prepared["plan_sha256"]:
+                    _cleanup_workspace(after_backup["workspace"])
+                    raise RuntimeError(
+                        "Batch Mesh run plan changed after backup; native call not made"
+                    )
+                obsolete_workspaces.append(workspace)
+                prepared = after_backup
+                workspace = after_backup["workspace"]
+            finally:
+                if timings is not None:
+                    timings["backup"] = round(
+                        (time.monotonic() - backup_started) * 1000.0, 3
+                    )
+        if prepared["session"]["active"] is not True:
+            raise ValueError(
+                "Batch Mesh Session became inactive; RunSession was not called"
+            )
+        result["api_called"] = True
+        result["possible_effects"] = True
+        native_started = time.monotonic()
+        try:
+            native_result = batchmesh.RunSession(
+                prepared["session"]["session"],
+                time_limit=clean["time_limit_minutes"],
+                ret_ents=True,
+            )
+            if type(native_result) is not dict:
+                raise RuntimeError(
+                    "batchmesh.RunSession(ret_ents=True) did not return an object"
+                )
+            if set(native_result) != {"return", "forcing_mesh_ids"}:
+                raise RuntimeError(
+                    "batchmesh.RunSession returned an unexpected result shape"
+                )
+            result["native_return"] = native_result["return"]
+            forcing = native_result["forcing_mesh_ids"]
+            if type(forcing) is not list or any(
+                type(item) is not int or item <= 0 for item in forcing
+            ):
+                raise RuntimeError(
+                    "batchmesh.RunSession forcing_mesh_ids is not an ID list"
+                )
+            result["forcing_mesh_ids"] = forcing
+        except Exception as exc:
+            result["run_error"] = native._error_text(exc)
+            result["errors"].append("RunSession call: " + result["run_error"])
+        finally:
+            if timings is not None:
+                timings["native_run_session"] = round(
+                    (time.monotonic() - native_started) * 1000.0, 3
+                )
+
+        readback_started = time.monotonic()
+        try:
+            volume._same_context(state, clean["deck"], prepared["context"])
+            result["context_verified"] = True
+        except Exception as exc:
+            result["context_verified"] = False
+            result["context_readback_error"] = native._error_text(exc)
+            result["errors"].append(
+                "post-run context: " + result["context_readback_error"]
+            )
+
+        try:
+            after = _model_snapshot(base, mesh, clean["deck"], clean["part_ids"])
+            node_type = "GRID" if clean["deck"] == constants.NASTRAN else "NODE"
+            audit = _scope_audit(
+                prepared["model"],
+                after,
+                node_type=node_type,
+                allow_target_topology_changes=clean[
+                    "allow_target_topology_changes"
+                ],
+            )
+            coverage = _face_coverage(prepared["model"], after, audit)
+            result["errors"].extend(audit["errors"])
+            new_node_ids = [ident for _kind, ident in audit["new_node_keys"]][:2000]
+            result.update(
+                {
+                    "scope_verified": not audit["errors"],
+                    "new_element_ids": [
+                        ident for _kind, ident in audit["owned_element_keys"]
+                    ][:2000],
+                    "new_element_count": len(audit["owned_element_keys"]),
+                    "node_type": node_type,
+                    "new_node_ids": new_node_ids,
+                    "new_node_count": len(audit["new_node_keys"]),
+                    "new_grid_ids": new_node_ids if node_type == "GRID" else [],
+                    "element_type_counts": _element_type_counts(
+                        audit["owned_element_keys"], after["rows"]
+                    ),
+                    "unexpected_new_entity_count": len(
+                        audit["unexpected_new_keys"]
+                    ),
+                    "outside_scope_verified": audit["outside_unchanged"],
+                    "target_geometry_verified": audit[
+                        "target_geometry_unchanged"
+                    ] and not clean["allow_target_topology_changes"],
+                    "geometry_status": (
+                        "not_verified"
+                        if clean["allow_target_topology_changes"]
+                        or not audit["target_geometry_unchanged"]
+                        else "verified"
+                    ),
+                    "target_topology_changed": audit[
+                        "target_topology_changed"
+                    ],
+                    "target_topology_changes": audit[
+                        "target_topology_changes"
+                    ],
+                    "mesh_generated": bool(audit["owned_element_keys"]),
+                    "face_coverage": coverage,
+                    "coverage_complete": coverage["complete"],
+                }
+            )
+        except Exception as exc:
+            result["model_readback_error"] = native._error_text(exc)
+            result["errors"].append(
+                "post-run model readback: " + result["model_readback_error"]
+            )
+
+        try:
+            readback = _session_readback(
+                state, base, clean["deck"], batchmesh, prepared, workspace
+            )
+            result["session_readback"] = readback
+            result["errors"].extend(readback["errors"])
+        except Exception as exc:
+            result["session_readback_error"] = native._error_text(exc)
+            result["errors"].append(
+                "post-run Session readback: " + result["session_readback_error"]
+            )
+        if timings is not None:
+            timings["readback"] = round(
+                (time.monotonic() - readback_started) * 1000.0, 3
+            )
+    except Exception as exc:
+        result["failed_stage"] = "pre_run"
+        result["errors"].append(native._error_text(exc))
+    finally:
+        restore_started = time.monotonic()
+        try:
+            result["configuration_restore"] = _restore_global(
+                state,
+                base,
+                mesh,
+                workspace,
+                prepared["globals"],
+            )
+        except Exception as exc:
+            result["configuration_restore"] = {
+                "verified": False,
+                "errors": [native._error_text(exc)],
+            }
+        if timings is not None:
+            timings["restore"] = round(
+                (time.monotonic() - restore_started) * 1000.0, 3
+            )
+        try:
+            _cleanup_workspace(workspace)
+            result["artifacts_cleaned"] = True
+        except Exception as exc:
+            result["artifacts_cleaned"] = False
+            result["artifact_cleanup_error"] = native._error_text(exc)
+        for obsolete in obsolete_workspaces:
+            try:
+                _cleanup_workspace(obsolete)
+            except Exception as exc:
+                result["artifacts_cleaned"] = False
+                result.setdefault("obsolete_artifact_cleanup_errors", []).append(
+                    native._error_text(exc)
+                )
+
+    restore_ok = bool(result.get("configuration_restore", {}).get("verified"))
+    configuration_ok = bool(
+        result.get("session_readback", {}).get("full_configuration_unchanged")
+    )
+    result["configuration_verified"] = restore_ok and configuration_ok
+    return_code = result["native_return"]
+    success_return = type(return_code) is int and return_code == 1
+    protection_ok = result["scope_verified"] and configuration_ok and restore_ok
+    clean_success = (
+        success_return
+        and result["mesh_generated"]
+        and protection_ok
+        and result.get("context_verified") is True
+        and "run_error" not in result
+        and not result["errors"]
+    )
+
+    if clean_success:
+        result["ok"] = True
+        result["status"] = "succeeded"
+    elif result["mesh_generated"]:
+        result["status"] = "partial"
+        result["partial"] = True
+    if type(return_code) is not int:
+        result["errors"].append(
+            "batchmesh.RunSession did not return an integer status"
+        )
+    elif return_code in {0, 2, -1}:
+        meanings = {
+            0: "Session is not active",
+            2: "Session did not run",
+            -1: "Run was halted or aborted",
+        }
+        result["errors"].insert(0, meanings[return_code])
+    elif return_code != 1:
+        result["errors"].append(
+            f"RunSession returned unsupported status {return_code!r}"
+        )
+    if not result["mesh_generated"]:
+        result["errors"].append("run did not create proven target FE")
+    if not protection_ok:
+        result["errors"].append("run scope or configuration protection failed")
+
+    result["possible_effects"] = result["api_called"] or bool(
+        result["mesh_generated"]
+    )
+    result["recovery_required"] = bool(
+        result["partial"]
+        or not result["ok"]
+        or not protection_ok
+        or not restore_ok
+    )
+    result["error"] = "; ".join(dict.fromkeys(result["errors"]))[:4096] or None
+    if timings is not None:
+        timings["total"] = round((time.monotonic() - started) * 1000.0, 3)
+    return result
+
+
 def execute(state: Any, tool: str, params: dict) -> dict:
     """执行 Batch Mesh run 的只读计划或受控单 Session 应用。"""
     state.assert_main()
@@ -1084,246 +1440,17 @@ def execute(state: Any, tool: str, params: dict) -> dict:
         _cleanup_workspace(prepared["workspace"])
         raise ValueError("Batch Mesh Session is inactive; RunSession was not called")
 
-    workspace = prepared["workspace"]
-    result = {
-        "ok": False,
-        "mode": "apply",
-        "status": "failed",
-        "partial": False,
-        "read_only": False,
-        "deck": prepared["deck"],
-        "session_id": clean["session_id"],
-        "part_ids": clean["part_ids"],
-        "time_limit_minutes": clean["time_limit_minutes"],
-        "allow_target_topology_changes": clean[
-            "allow_target_topology_changes"
-        ],
-        "allow_chamfer_sharpen": clean["allow_chamfer_sharpen"],
-        "chamfer_sharpen_candidates": prepared["preconditions"]["chamfer_sharpen_candidates"],
-        "plan_sha256": prepared["plan_sha256"],
-        "api_called": False,
-        "possible_effects": False,
-        "recovery_required": False,
-        "retry_safe": False,
-        "native_return": None,
-        "forcing_mesh_ids": [],
-        "mesh_generated": False,
-        "target_geometry_verified": False,
-        "geometry_status": "not_evaluated",
-        "scope_verified": False,
-        "configuration_verified": False,
-        "quality_status": "not_evaluated",
-        "engineering_validation": "not_evaluated",
-        "errors": [],
-    }
-    native_result = None
-    obsolete_workspaces = []
-    try:
-        backup_path, current_path, fingerprint = native._backup_preflight(base, params)
-        volume._same_context(state, clean["deck"], prepared["context"])
-        result["backup"] = native._verify_backup(
-            base, constants, backup_path, current_path, fingerprint
-        )
-        volume._same_context(state, clean["deck"], prepared["context"])
-        after_backup = _capture_plan(state, base, mesh, batchmesh, clean)
-        if after_backup["plan_sha256"] != prepared["plan_sha256"]:
-            _cleanup_workspace(after_backup["workspace"])
-            raise RuntimeError(
-                "Batch Mesh run plan changed after backup; native call not made"
-            )
-        obsolete_workspaces.append(workspace)
-        prepared = after_backup
-        workspace = after_backup["workspace"]
-        if prepared["session"]["active"] is not True:
-            raise ValueError(
-                "Batch Mesh Session became inactive; RunSession was not called"
-            )
-        result["api_called"] = True
-        result["possible_effects"] = True
-        try:
-            native_result = batchmesh.RunSession(
-                prepared["session"]["session"],
-                time_limit=clean["time_limit_minutes"],
-                ret_ents=True,
-            )
-            if type(native_result) is not dict:
-                raise RuntimeError(
-                    "batchmesh.RunSession(ret_ents=True) did not return an object"
-                )
-            if set(native_result) != {"return", "forcing_mesh_ids"}:
-                raise RuntimeError(
-                    "batchmesh.RunSession returned an unexpected result shape"
-                )
-            result["native_return"] = native_result["return"]
-            forcing = native_result["forcing_mesh_ids"]
-            if type(forcing) is not list or any(
-                type(item) is not int or item <= 0 for item in forcing
-            ):
-                raise RuntimeError(
-                    "batchmesh.RunSession forcing_mesh_ids is not an ID list"
-                )
-            result["forcing_mesh_ids"] = forcing
-        except Exception as exc:
-            result["run_error"] = native._error_text(exc)
-            result["errors"].append("RunSession call: " + result["run_error"])
-
-        # An exception after native dispatch is not proof of no model change.
-        try:
-            volume._same_context(state, clean["deck"], prepared["context"])
-            result["context_verified"] = True
-        except Exception as exc:
-            result["context_verified"] = False
-            result["context_readback_error"] = native._error_text(exc)
-            result["errors"].append("post-run context: " + result["context_readback_error"])
-
-        after = None
-        try:
-            after = _model_snapshot(base, mesh, clean["deck"], clean["part_ids"])
-            node_type = "GRID" if clean["deck"] == constants.NASTRAN else "NODE"
-            audit = _scope_audit(
-                prepared["model"],
-                after,
-                node_type=node_type,
-                allow_target_topology_changes=clean[
-                    "allow_target_topology_changes"
-                ],
-            )
-            result["errors"].extend(audit["errors"])
-            new_node_ids = [ident for _kind, ident in audit["new_node_keys"]][:2000]
-            result.update(
-                {
-                    "scope_verified": not audit["errors"],
-                    "new_element_ids": [
-                        ident for _kind, ident in audit["owned_element_keys"]
-                    ][:2000],
-                    "node_type": node_type,
-                    "new_node_ids": new_node_ids,
-                    "new_grid_ids": new_node_ids if node_type == "GRID" else [],
-                    "element_type_counts": _element_type_counts(
-                        audit["owned_element_keys"], after["rows"]
-                    ),
-                    "unexpected_new_entity_count": len(
-                        audit["unexpected_new_keys"]
-                    ),
-                    "outside_scope_verified": audit["outside_unchanged"],
-                    "target_geometry_verified": audit[
-                        "target_geometry_unchanged"
-                    ] and not clean["allow_target_topology_changes"],
-                    "geometry_status": (
-                        "not_verified"
-                        if clean["allow_target_topology_changes"]
-                        or not audit["target_geometry_unchanged"]
-                        else "verified"
-                    ),
-                    "target_topology_changed": audit[
-                        "target_topology_changed"
-                    ],
-                    "target_topology_changes": audit[
-                        "target_topology_changes"
-                    ],
-                    "mesh_generated": bool(audit["owned_element_keys"]),
-                }
-            )
-        except Exception as exc:
-            result["model_readback_error"] = native._error_text(exc)
-            result["errors"].append(
-                "post-run model readback: " + result["model_readback_error"]
-            )
-
-        try:
-            readback = _session_readback(
-                state, base, clean["deck"], batchmesh, prepared, workspace
-            )
-            result["session_readback"] = readback
-            result["errors"].extend(readback["errors"])
-        except Exception as exc:
-            result["session_readback_error"] = native._error_text(exc)
-            result["errors"].append(
-                "post-run Session readback: " + result["session_readback_error"]
-            )
-    except Exception as exc:
-        result["errors"].append(native._error_text(exc))
-    finally:
-        try:
-            result["configuration_restore"] = _restore_global(
-                state,
-                base,
-                mesh,
-                workspace,
-                prepared["globals"],
-            )
-        except Exception as exc:
-            result["configuration_restore"] = {
-                "verified": False,
-                "errors": [native._error_text(exc)],
-            }
-        try:
-            _cleanup_workspace(workspace)
-            result["artifacts_cleaned"] = True
-        except Exception as exc:
-            result["artifacts_cleaned"] = False
-            result["artifact_cleanup_error"] = native._error_text(exc)
-        for obsolete in obsolete_workspaces:
-            try:
-                _cleanup_workspace(obsolete)
-            except Exception as exc:
-                result["artifacts_cleaned"] = False
-                result.setdefault("obsolete_artifact_cleanup_errors", []).append(
-                    native._error_text(exc)
-                )
-
-    restore_ok = bool(result.get("configuration_restore", {}).get("verified"))
-    configuration_ok = bool(
-        result.get("session_readback", {}).get("full_configuration_unchanged")
+    return _apply_prepared(
+        state,
+        base,
+        mesh,
+        batchmesh,
+        constants,
+        prepared,
+        clean,
+        params,
+        timings={},
     )
-    result["configuration_verified"] = restore_ok and configuration_ok
-    return_code = result["native_return"]
-    success_return = type(return_code) is int and return_code == 1
-    protection_ok = result["scope_verified"] and configuration_ok and restore_ok
-    clean_success = (
-        success_return
-        and result["mesh_generated"]
-        and protection_ok
-        and result.get("context_verified") is True
-        and "run_error" not in result
-        and not result["errors"]
-    )
-
-    if clean_success:
-        result["ok"] = True
-        result["status"] = "succeeded"
-    elif result["mesh_generated"]:
-        result["status"] = "partial"
-        result["partial"] = True
-    if type(return_code) is not int:
-        result["errors"].append(
-            "batchmesh.RunSession did not return an integer status"
-        )
-    elif return_code in {0, 2, -1}:
-        meanings = {
-            0: "Session is not active",
-            2: "Session did not run",
-            -1: "Run was halted or aborted",
-        }
-        result["errors"].insert(0, meanings[return_code])
-    elif return_code != 1:
-        result["errors"].append(f"RunSession returned unsupported status {return_code!r}")
-    if not result["mesh_generated"]:
-        result["errors"].append("run did not create proven target FE")
-    if not protection_ok:
-        result["errors"].append("run scope or configuration protection failed")
-
-    result["possible_effects"] = result["api_called"] or bool(
-        result["mesh_generated"]
-    )
-    result["recovery_required"] = bool(
-        result["partial"]
-        or not result["ok"]
-        or not protection_ok
-        or not restore_ok
-    )
-    result["error"] = "; ".join(dict.fromkeys(result["errors"]))[:4096] or None
-    return result
 
 
 __all__ = ["execute"]

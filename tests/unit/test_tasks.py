@@ -1,10 +1,13 @@
 """Durability and state-transition checks for the backend task queue."""
 
+import json
+import sqlite3
 import tempfile
 import threading
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from ansa_mcp_plugin.backend.tasks import TaskStore
 
@@ -195,6 +198,87 @@ class TaskStoreChecks(unittest.TestCase):
         self.assertEqual(self.store.get(task_id=expiring["task_id"])["state"], "expired")
         self.assertEqual(self.store.get(task_id=sent["task_id"])["state"], "queued")
         self.assertEqual(self.store.get(task_id=sent["task_id"])["dispatch"], "sent")
+
+    def test_backend_timing_tracks_acceptance_dispatch_and_completion(self):
+        with patch("ansa_mcp_plugin.backend.tasks._now_ms",
+                   side_effect=(1_000, 1_250, 1_500)):
+            record = self.create()
+            self.assertEqual(record["timing"], {
+                "accepted_at_ms": 1_000,
+                "dispatched_at_ms": None,
+                "completed_at_ms": None,
+                "accept_to_dispatch_ms": None,
+                "accept_to_complete_ms": None,
+            })
+            dispatched = self.store.dispatch(record["task_id"])
+            self.assertEqual(dispatched["timing"], {
+                "accepted_at_ms": 1_000,
+                "dispatched_at_ms": 1_250,
+                "completed_at_ms": None,
+                "accept_to_dispatch_ms": 250,
+                "accept_to_complete_ms": None,
+            })
+            completed = self.store.merge({
+                "task_id": record["task_id"], "state": "succeeded",
+                "result": {"created": 1},
+            })
+            self.assertEqual(completed["timing"], {
+                "accepted_at_ms": 1_000,
+                "dispatched_at_ms": 1_250,
+                "completed_at_ms": 1_500,
+                "accept_to_dispatch_ms": 250,
+                "accept_to_complete_ms": 500,
+            })
+
+    def test_existing_task_database_gets_null_timing_without_losing_history(self):
+        legacy_path = Path(self.temp.name) / "legacy.sqlite3"
+        task = {
+            "task_id": "legacy-task", "operation_id": "legacy-operation",
+            "tool": "ansa_node_create", "params": {"name": "node"},
+            "target": {"instance_id": "ansa-a"}, "model": {"epoch": 1},
+            "identity": self.identity(), "expires_at": None,
+        }
+        connection = sqlite3.connect(legacy_path)
+        try:
+            connection.executescript("""
+                CREATE TABLE tasks (
+                    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                    task_id TEXT NOT NULL UNIQUE,
+                    operation_id TEXT NOT NULL UNIQUE,
+                    request_json TEXT NOT NULL,
+                    task_json TEXT NOT NULL,
+                    state TEXT NOT NULL,
+                    dispatch TEXT NOT NULL,
+                    cancel_pending INTEGER NOT NULL DEFAULT 0,
+                    result_json TEXT,
+                    error_json TEXT,
+                    acked INTEGER NOT NULL DEFAULT 0,
+                    expires_at REAL
+                );
+            """)
+            connection.execute(
+                "INSERT INTO tasks(task_id,operation_id,request_json,task_json,"
+                "state,dispatch) VALUES (?,?,?,?,'queued','not_sent')",
+                (task["task_id"], task["operation_id"], "{}",
+                 json.dumps(task)),
+            )
+            connection.commit()
+        finally:
+            connection.close()
+
+        store = TaskStore(legacy_path)
+        try:
+            record = store.get(task_id=task["task_id"])
+            self.assertEqual(record["task"]["operation_id"], task["operation_id"])
+            self.assertEqual(record["timing"], {
+                "accepted_at_ms": None,
+                "dispatched_at_ms": None,
+                "completed_at_ms": None,
+                "accept_to_dispatch_ms": None,
+                "accept_to_complete_ms": None,
+            })
+        finally:
+            store.close()
 
     def test_json_rejects_nan_before_persisting(self):
         request = self.request(params={"value": float("nan")})

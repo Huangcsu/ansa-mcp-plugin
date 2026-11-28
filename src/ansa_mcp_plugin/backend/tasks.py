@@ -13,6 +13,7 @@ _TERMINAL = frozenset(("succeeded", "failed", "cancelled", "expired"))
 _ALL_STATES = _NONTERMINAL | _TERMINAL
 _REQUEST_FIELDS = frozenset(("tool", "params", "target", "model", "ttl_seconds"))
 _TASK_STATES = frozenset(("queued", "running", "succeeded", "failed", "cancelled", "expired", "unknown"))
+_TIMING_COLUMNS = ("accepted_at_ms", "dispatched_at_ms", "completed_at_ms")
 
 
 def _json(value):
@@ -25,11 +26,36 @@ def _decode(value):
     return json.loads(value) if value is not None else None
 
 
+def _now_ms():
+    return time.time_ns() // 1_000_000
+
+
+def _duration_ms(start, end):
+    if start is None or end is None:
+        return None
+    return max(0, end - start)
+
+
+def task_result_persisted(record):
+    """Whether a task result needs no executor synchronization."""
+    return bool(
+        record
+        and record.get("state") in _TERMINAL
+        and (record.get("dispatch") != "sent" or record.get("acked") is True)
+    )
+
+
+def task_query_wait_complete(record):
+    """Whether a bounded task query wait should return the current record."""
+    return bool(record and (record.get("state") == "unknown" or task_result_persisted(record)))
+
+
 class TaskStore:
     """SQLite-backed FIFO task queue sharing the backend state database."""
 
     def __init__(self, path):
         self._lock = threading.RLock()
+        self._condition = threading.Condition(self._lock)
         self._db = sqlite3.connect(path, check_same_thread=False,
                                    isolation_level=None)
         try:
@@ -51,7 +77,10 @@ class TaskStore:
                     result_json TEXT,
                     error_json TEXT,
                     acked INTEGER NOT NULL DEFAULT 0 CHECK (acked IN (0, 1)),
-                    expires_at REAL
+                    expires_at REAL,
+                    accepted_at_ms INTEGER,
+                    dispatched_at_ms INTEGER,
+                    completed_at_ms INTEGER
                 );
                 CREATE INDEX IF NOT EXISTS tasks_fifo ON tasks(seq);
                 CREATE TABLE IF NOT EXISTS operation_keys (
@@ -60,6 +89,12 @@ class TaskStore:
                     task_id TEXT NOT NULL UNIQUE REFERENCES tasks(task_id)
                 );
             """)
+            columns = {
+                row[1] for row in self._db.execute("PRAGMA table_info(tasks)").fetchall()
+            }
+            for column in _TIMING_COLUMNS:
+                if column not in columns:
+                    self._db.execute("ALTER TABLE tasks ADD COLUMN " + column + " INTEGER")
         except Exception:
             self._db.close()
             raise
@@ -97,7 +132,8 @@ class TaskStore:
         if row is None:
             return None
         (task_id, operation_id, state, dispatch, cancel_pending, task_json,
-         result_json, error_json, acked) = row
+         result_json, error_json, acked, accepted_at_ms, dispatched_at_ms,
+         completed_at_ms) = row
         return {
             "task_id": task_id,
             "operation_id": operation_id,
@@ -108,12 +144,23 @@ class TaskStore:
             "result": _decode(result_json),
             "error": _decode(error_json),
             "acked": bool(acked),
+            "timing": {
+                "accepted_at_ms": accepted_at_ms,
+                "dispatched_at_ms": dispatched_at_ms,
+                "completed_at_ms": completed_at_ms,
+                "accept_to_dispatch_ms": _duration_ms(accepted_at_ms, dispatched_at_ms),
+                "accept_to_complete_ms": _duration_ms(accepted_at_ms, completed_at_ms),
+            },
         }
 
     @staticmethod
     def _select_sql():
         return ("SELECT task_id,operation_id,state,dispatch,cancel_pending,"
-                "task_json,result_json,error_json,acked FROM tasks ")
+                "task_json,result_json,error_json,acked,accepted_at_ms,"
+                "dispatched_at_ms,completed_at_ms FROM tasks ")
+
+    def _notify_locked(self):
+        self._condition.notify_all()
 
     def _get_locked(self, task_id=None, operation_id=None):
         if task_id is not None:
@@ -168,6 +215,7 @@ class TaskStore:
             raise ValueError("ttl_seconds must match the immutable request")
         identity_copy = self._identity(identity)
         expires_at = time.time() + ttl if ttl is not None else None
+        accepted_at_ms = _now_ms()
 
         with self._lock:
             self._db.execute("BEGIN IMMEDIATE")
@@ -200,8 +248,10 @@ class TaskStore:
                 task_json = _json(task)
                 self._db.execute(
                     "INSERT INTO tasks(task_id,operation_id,request_json,task_json,"
-                    "state,dispatch,expires_at) VALUES (?,?,?,?, 'queued','not_sent',?)",
-                    (task_id, operation_id, request_json, task_json, expires_at),
+                    "state,dispatch,expires_at,accepted_at_ms) "
+                    "VALUES (?,?,?,?, 'queued','not_sent',?,?)",
+                    (task_id, operation_id, request_json, task_json, expires_at,
+                     accepted_at_ms),
                 )
                 self._db.execute(
                     "INSERT INTO operation_keys(operation_id,request_json,task_id) VALUES (?,?,?)",
@@ -209,6 +259,7 @@ class TaskStore:
                 )
                 record = self._get_locked(task_id=task_id)
                 self._db.execute("COMMIT")
+                self._notify_locked()
                 return record
             except Exception:
                 self._db.execute("ROLLBACK")
@@ -217,6 +268,26 @@ class TaskStore:
     def get(self, task_id=None, operation_id=None):
         with self._lock:
             return self._get_locked(task_id, operation_id)
+
+    def wait_for_query_result(self, task_id, timeout_seconds):
+        """Wait for a settled query result without holding the scheduling lock."""
+        if isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, (int, float)):
+            raise TypeError("timeout_seconds must be a number")
+        timeout_seconds = float(timeout_seconds)
+        if not math.isfinite(timeout_seconds) or timeout_seconds < 0:
+            raise ValueError("timeout_seconds must be finite and non-negative")
+        deadline = time.monotonic() + timeout_seconds
+        with self._condition:
+            while True:
+                if self._db is None:
+                    return None
+                record = self._get_locked(task_id=task_id)
+                if record is None or task_query_wait_complete(record):
+                    return record
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return record
+                self._condition.wait(remaining)
 
     def pending(self):
         """Return live tasks and sent terminal results awaiting acknowledgement."""
@@ -260,7 +331,8 @@ class TaskStore:
         with self._lock:
             rows = self._db.execute(
                 "SELECT seq,task_id,operation_id,state,dispatch,cancel_pending,"
-                "task_json,result_json,error_json,acked FROM tasks " +
+                "task_json,result_json,error_json,acked,accepted_at_ms,"
+                "dispatched_at_ms,completed_at_ms FROM tasks " +
                 where + "ORDER BY seq DESC LIMIT ?",
                 (*parameters, limit + 1),
             ).fetchall()
@@ -305,19 +377,26 @@ class TaskStore:
                     self._db.execute("COMMIT")
                     return None
                 state, dispatch, expires_at = row
+                changed = False
                 if state == "queued" and dispatch == "not_sent":
+                    now_ms = _now_ms()
                     if expires_at is not None and expires_at <= time.time():
                         self._db.execute(
-                            "UPDATE tasks SET state='expired' WHERE task_id=?",
-                            (task_id,),
+                            "UPDATE tasks SET state='expired',"
+                            "completed_at_ms=COALESCE(completed_at_ms,?) WHERE task_id=?",
+                            (now_ms, task_id),
                         )
                     else:
                         self._db.execute(
-                            "UPDATE tasks SET dispatch='sent' WHERE task_id=?",
-                            (task_id,),
+                            "UPDATE tasks SET dispatch='sent',"
+                            "dispatched_at_ms=COALESCE(dispatched_at_ms,?) WHERE task_id=?",
+                            (now_ms, task_id),
                         )
+                    changed = True
                 record = self._get_locked(task_id=task_id)
                 self._db.execute("COMMIT")
+                if changed:
+                    self._notify_locked()
                 return record
             except Exception:
                 self._db.execute("ROLLBACK")
@@ -335,20 +414,25 @@ class TaskStore:
                     self._db.execute("COMMIT")
                     return None
                 state, dispatch = row
+                changed = False
                 if state == "queued" and dispatch == "not_sent":
                     self._db.execute(
-                        "UPDATE tasks SET state='cancelled' WHERE task_id=?",
-                        (task_id,),
+                        "UPDATE tasks SET state='cancelled',completed_at_ms=? WHERE task_id=?",
+                        (_now_ms(), task_id),
                     )
+                    changed = True
                 elif state in ("queued", "unknown") and dispatch == "sent":
                     self._db.execute(
                         "UPDATE tasks SET cancel_pending=1 WHERE task_id=?",
                         (task_id,),
                     )
+                    changed = True
                 elif state == "running":
                     raise ValueError("a task already claimed by the executor cannot be cancelled")
                 record = self._get_locked(task_id=task_id)
                 self._db.execute("COMMIT")
+                if changed:
+                    self._notify_locked()
                 return record
             except Exception:
                 self._db.execute("ROLLBACK")
@@ -367,12 +451,16 @@ class TaskStore:
                     "AND dispatch='not_sent' AND expires_at IS NOT NULL AND expires_at<=? "
                     "ORDER BY seq", (now,),
                 ).fetchall()]
+                completed_at_ms = _now_ms()
                 self._db.executemany(
-                    "UPDATE tasks SET state='expired' WHERE task_id=? AND state='queued' AND dispatch='not_sent'",
-                    ((task_id,) for task_id in ids),
+                    "UPDATE tasks SET state='expired',completed_at_ms=? "
+                    "WHERE task_id=? AND state='queued' AND dispatch='not_sent'",
+                    ((completed_at_ms, task_id) for task_id in ids),
                 )
                 records = [self._get_locked(task_id=task_id) for task_id in ids]
                 self._db.execute("COMMIT")
+                if ids:
+                    self._notify_locked()
                 return records
             except Exception:
                 self._db.execute("ROLLBACK")
@@ -384,7 +472,7 @@ class TaskStore:
         with self._lock:
             self._db.execute("BEGIN IMMEDIATE")
             try:
-                self._db.execute(
+                cursor = self._db.execute(
                     "UPDATE tasks SET state='unknown',error_json=? "
                     "WHERE task_id=? AND dispatch='sent' "
                     "AND state IN ('queued','running','unknown')",
@@ -392,6 +480,8 @@ class TaskStore:
                 )
                 record = self._get_locked(task_id=task_id)
                 self._db.execute("COMMIT")
+                if cursor.rowcount:
+                    self._notify_locked()
                 return record
             except Exception:
                 self._db.execute("ROLLBACK")
@@ -425,13 +515,23 @@ class TaskStore:
                     or (current == "unknown" and (state == "running" or state in _TERMINAL))
                 )
                 if allowed:
-                    self._db.execute(
-                        "UPDATE tasks SET state=?,result_json=?,error_json=?,cancel_pending=0 "
-                        "WHERE task_id=?",
-                        (state, result_json, error_json, task_id),
-                    )
+                    if state in _TERMINAL:
+                        self._db.execute(
+                            "UPDATE tasks SET state=?,result_json=?,error_json=?,"
+                            "cancel_pending=0,completed_at_ms=COALESCE(completed_at_ms,?) "
+                            "WHERE task_id=?",
+                            (state, result_json, error_json, _now_ms(), task_id),
+                        )
+                    else:
+                        self._db.execute(
+                            "UPDATE tasks SET state=?,result_json=?,error_json=?,"
+                            "cancel_pending=0 WHERE task_id=?",
+                            (state, result_json, error_json, task_id),
+                        )
                 record = self._get_locked(task_id=task_id)
                 self._db.execute("COMMIT")
+                if allowed:
+                    self._notify_locked()
                 return record
             except Exception:
                 self._db.execute("ROLLBACK")
@@ -453,11 +553,14 @@ class TaskStore:
                 current, dispatch = row
                 if current in ("queued", "unknown") and dispatch == "sent":
                     self._db.execute(
-                        "UPDATE tasks SET state=?,cancel_pending=0,error_json=NULL "
-                        "WHERE task_id=?", (state, task_id),
+                        "UPDATE tasks SET state=?,cancel_pending=0,error_json=NULL,"
+                        "completed_at_ms=COALESCE(completed_at_ms,?) WHERE task_id=?",
+                        (state, _now_ms(), task_id),
                     )
                 record = self._get_locked(task_id=task_id)
                 self._db.execute("COMMIT")
+                if current in ("queued", "unknown") and dispatch == "sent":
+                    self._notify_locked()
                 return record
             except Exception:
                 self._db.execute("ROLLBACK")
@@ -472,13 +575,16 @@ class TaskStore:
                 )
                 record = self._get_locked(task_id=task_id) if cursor.rowcount else None
                 self._db.execute("COMMIT")
+                if cursor.rowcount:
+                    self._notify_locked()
                 return record
             except Exception:
                 self._db.execute("ROLLBACK")
                 raise
 
     def close(self):
-        with self._lock:
+        with self._condition:
             if self._db is not None:
                 self._db.close()
                 self._db = None
+            self._condition.notify_all()

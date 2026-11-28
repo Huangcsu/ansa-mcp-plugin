@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import time
 from decimal import Decimal
 
 from . import _params, entity_catalog as catalog, structured_evidence as evidence
@@ -21,6 +22,8 @@ PARAMETER_NAMES = (
     "orientation_definition",
     "recognize_holes_2d",
     "treat_holes_2d",
+    "recognize_holes_3d",
+    "treat_holes_3d",
     "treat_fillets",
     "treat_chamfers",
     "treat_flanges_2d",
@@ -639,6 +642,126 @@ def _audit(prepared, after, requested, *, structured_rules=False):
     }
 
 
+def _apply_prepared(
+    state,
+    base,
+    deck,
+    batchmesh,
+    constants,
+    prepared,
+    requested,
+    clean,
+    params,
+    *,
+    structured_rules=False,
+    prepared_verified=False,
+    backup_receipt=None,
+    timings=None,
+):
+    """Apply one Session parameter plan with optional shared backup evidence."""
+    started = time.monotonic()
+    result = {
+        "ok": False,
+        "mode": "apply",
+        "read_only": False,
+        "api_called": False,
+        "possible_effects": False,
+        "recovery_required": False,
+        "parameters_verified": False,
+        "scope_verified": False,
+        "context_verified": False,
+        "plan_sha256": prepared["plan_sha256"],
+        "session_id": clean["session_id"],
+        "requested_parameters": requested,
+        "original_parameters": prepared["parameters"],
+        "member_part_ids_before": prepared["member_part_ids"],
+        "native_return": None,
+        "errors": [],
+        "mesh_generated": False,
+        "engineering_validation": "not_evaluated",
+    }
+    if timings is not None:
+        result["timings_ms"] = timings
+    backup_path = params.get("backup_path")
+    try:
+        volume._same_context(state, deck, prepared["context"])
+        if prepared_verified:
+            if backup_receipt is None:
+                raise ValueError("shared verified backup evidence is incomplete")
+            result["backup"] = backup_receipt
+        else:
+            backup_started = time.monotonic()
+            try:
+                backup_path, current_path, fingerprint = native._backup_preflight(base, params)
+                result["backup"] = native._verify_backup(
+                    base, constants, backup_path, current_path, fingerprint
+                )
+            finally:
+                if timings is not None:
+                    timings["backup"] = round((time.monotonic() - backup_started) * 1000.0, 3)
+            result["possible_effects"] = True
+            after_backup = _prepare(state, base, batchmesh, clean)
+            if after_backup["plan_sha256"] != prepared["plan_sha256"]:
+                raise RuntimeError("Batch Mesh Session preconditions changed after backup")
+            prepared = after_backup
+            volume._same_context(state, deck, prepared["context"])
+        result["api_called"] = True
+        result["possible_effects"] = True
+        result["native_return"] = batchmesh.SetSessionParameters(
+            prepared["session"], requested
+        )
+        if type(result["native_return"]) is not int:
+            raise RuntimeError("SetSessionParameters returned a non-integer status")
+        if result["native_return"] != 0:
+            raise RuntimeError(
+                f"SetSessionParameters returned {result['native_return']!r}"
+            )
+    except Exception as exc:
+        result["errors"].append(native._error_text(exc))
+        if "backup" not in result:
+            result["backup"] = native._unconfirmed_backup(backup_path)
+            result["possible_effects"] = True
+
+    try:
+        after = _session_observation(
+            base, deck, batchmesh, clean["session_id"]
+        )
+        after["guard"] = _guard_snapshot(base, deck)
+        audit = _audit(prepared, after, requested, structured_rules=structured_rules)
+        result.update({
+            "parameters_after": after["parameters"],
+            "parameters_verified": not any(
+                message.endswith("requested value") for message in audit["errors"]
+            ),
+            "scope_verified": audit["outside_session_unchanged"],
+            **{key: value for key, value in audit.items() if key != "errors"},
+        })
+        result["errors"].extend(audit["errors"])
+    except Exception as exc:
+        result["errors"].append("post-update readback: " + native._error_text(exc))
+
+    try:
+        volume._same_context(state, deck, prepared["context"])
+        result["context_verified"] = True
+    except Exception as exc:
+        result["errors"].append("post-update context: " + native._error_text(exc))
+
+    result["ok"] = (
+        result["native_return"] == 0
+        and not result["errors"]
+        and result["parameters_verified"]
+        and result["scope_verified"]
+        and result["context_verified"]
+    )
+    result["possible_effects"] = not result["ok"]
+    result["recovery_required"] = result["possible_effects"]
+    result["error"] = "; ".join(result["errors"])[:4096] or None
+    if timings is not None:
+        timings["session_config"] = round((time.monotonic() - started) * 1000.0, 3)
+        timings["readback"] = round((time.monotonic() - started) * 1000.0, 3)
+    return _bounded_operation_result(state, deck, result)
+
+
 def execute(state, tool, params):
     state.assert_main()
     if tool not in {
@@ -754,89 +877,18 @@ def execute(state, tool, params):
     if prepared["plan_sha256"] != params["expected_plan_sha256"]:
         raise ValueError("Batch Mesh Session plan is stale or request/model/session changed")
 
-    backup_path, current_path, fingerprint = native._backup_preflight(base, params)
-    result = {
-        "ok": False,
-        "mode": "apply",
-        "read_only": False,
-        "api_called": False,
-        "possible_effects": False,
-        "recovery_required": False,
-        "parameters_verified": False,
-        "scope_verified": False,
-        "context_verified": False,
-        "plan_sha256": prepared["plan_sha256"],
-        "session_id": clean["session_id"],
-        "requested_parameters": requested,
-        "original_parameters": prepared["parameters"],
-        "member_part_ids_before": prepared["member_part_ids"],
-        "native_return": None,
-        "errors": [],
-        "mesh_generated": False,
-        "engineering_validation": "not_evaluated",
-    }
-    try:
-        volume._same_context(state, clean["deck"], prepared["context"])
-        result["backup"] = native._verify_backup(
-            base, constants, backup_path, current_path, fingerprint
-        )
-        result["possible_effects"] = True
-        after_backup = _prepare(state, base, batchmesh, clean)
-        if after_backup["plan_sha256"] != prepared["plan_sha256"]:
-            raise RuntimeError("Batch Mesh Session preconditions changed after backup")
-        volume._same_context(state, clean["deck"], prepared["context"])
-        result["api_called"] = True
-        result["possible_effects"] = True
-        result["native_return"] = batchmesh.SetSessionParameters(
-            prepared["session"], requested
-        )
-        if type(result["native_return"]) is not int:
-            raise RuntimeError("SetSessionParameters returned a non-integer status")
-        if result["native_return"] != 0:
-            raise RuntimeError(
-                f"SetSessionParameters returned {result['native_return']!r}"
-            )
-    except Exception as exc:
-        result["errors"].append(native._error_text(exc))
-        if "backup" not in result:
-            result["backup"] = native._unconfirmed_backup(backup_path)
-            result["possible_effects"] = True
-
-    try:
-        after = _session_observation(
-            base, clean["deck"], batchmesh, clean["session_id"]
-        )
-        after["guard"] = _guard_snapshot(base, clean["deck"])
-        audit = _audit(prepared, after, requested, structured_rules=structured_rules)
-        result.update({
-            "parameters_after": after["parameters"],
-            "parameters_verified": not any(
-                message.endswith("requested value") for message in audit["errors"]
-            ),
-            "scope_verified": audit["outside_session_unchanged"],
-            **{key: value for key, value in audit.items() if key != "errors"},
-        })
-        result["errors"].extend(audit["errors"])
-    except Exception as exc:
-        result["errors"].append("post-update readback: " + native._error_text(exc))
-
-    try:
-        volume._same_context(state, clean["deck"], prepared["context"])
-        result["context_verified"] = True
-    except Exception as exc:
-        result["errors"].append("post-update context: " + native._error_text(exc))
-
-    result["ok"] = (
-        result["native_return"] == 0
-        and not result["errors"]
-        and result["parameters_verified"]
-        and result["scope_verified"]
-        and result["context_verified"]
+    return _apply_prepared(
+        state,
+        base,
+        clean["deck"],
+        batchmesh,
+        constants,
+        prepared,
+        requested,
+        clean,
+        params,
+        structured_rules=structured_rules,
     )
-    result["possible_effects"] = not result["ok"]
-    result["recovery_required"] = result["possible_effects"]
-    result["error"] = "; ".join(result["errors"])[:4096] or None
-    return _bounded_operation_result(state, clean["deck"], result)
 
 
 __all__ = [

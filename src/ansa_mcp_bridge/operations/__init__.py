@@ -164,6 +164,9 @@ def execute(state, tool, params):
     if tool in {"batchmesh_run_plan", "batchmesh_run_apply"}:
         from . import batchmesh_run
         return batchmesh_run.execute(state, tool, params)
+    if tool in {"batchmesh_shell_plan", "batchmesh_shell_apply"}:
+        from . import batchmesh_shell
+        return batchmesh_shell.execute(state, tool, params)
     if tool == "mesh_seed_edit":
         from . import perimeter_edit
         return perimeter_edit.execute(state, tool, params)

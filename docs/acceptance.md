@@ -832,3 +832,20 @@ Session 参数和 Batch 执行的 23 项定向单元测试通过。倒角 `sharp
 `off` 的 FACE 22 有 27 个壳单元。`sharpen` 运行后 FACE 22 及旧倒角特征消失，新 FACE 24、25 分别延伸原侧面 14、20，共用 CAD CONS 99。每张原侧面及其延伸面回读的是同一组壳单元 ID，整件合计 1134 个唯一壳单元。独立回读确认两侧沿预期交线 `x=18 mm, y=-5 mm` 共用 10 个节点、9 条单元边，覆盖 `z≈-3–3 mm`。所有新壳单元归属、组外保护、Session 与全局配置回读通过，参数、CAD 范围、单元连接及节点坐标保存重开一致。工程网格质量另行评估。
 
 25 项 Batch Session 与运行模块单元测试通过，覆盖共享 Treatment 的保留、显式锐化授权和 `split` 保护。两台独立实例均已核验并关闭。验收副本、前后对照图和回执位于 `runtime/verification/abaqus-chamfer-sharpen-6d2941ef/`，主要证据为 `chamfer-sharpen-evidence.json`、`sharpen-mesh-comparison.json` 和 `chamfer-sharpen-result.ansa`。
+
+## 2026-11-28 整 Part 初始壳网格流程计时
+
+开发工作区使用同一 L 支架的未划分备份，在同一个独立 ANSA 2026.1.0 / NASTRAN 窗口通过共享 MCP 对照。每轮从夹具副本重新加载，使用 5 个模型长度单位的一阶 Mixed 网格。计时从首个模型任务提交到可见性回读结束。窗口启动、夹具重开、额外独立回读和保存重开在计时区间外。
+
+| 流程 | 模型任务 | 状态查询 | 端到端 |
+| --- | ---: | ---: | ---: |
+| 原分段流程，含附加预检及质量查询 | 19 | 28 | 29.30 秒 |
+| 精简分段流程 | 11 | 16 | 17.61 秒 |
+| 合并入口，短间隔轮询 | 3 | 13 | 5.15 秒 |
+| 合并入口，有界等待 | 3 | 3 | 5.47 秒 |
+
+有界等待这一轮的桥接应用耗时约 809 ms，包含备份约 98 ms、原生 `RunSession` 约 377 ms 和运行后回读约 119 ms。复合应用只使用一份经验证的写前备份，原生运行一次，原有 `L-Bracket Comparison` Session 及其 Part 归属通过回读。两种入口均生成 529 个壳单元（525 个 CQUAD4、4 个 CTRIA3）、595 个节点，三个 CAD 面分别覆盖 268、44、217 个单元。最终网格保存重开后回读一致。项目质量准则缺失时，全量质量结果仍为待判定。以上为小夹具单次对照。
+
+原分段与精简分段计时见 `runtime/verification/verify-dev/shell-speed-20261128/run-8403cbfa7cd54d9a8753244d2db3e9e1/report.json`。合并入口计时、独立回读及重开记录见同槽位的 `run-94e67072ba7540dc9775a976692e2d0a/report.json`，最终保存模型为该轮的 `L-bracket-shell-5.ansa`。
+
+最终源码在另一独立窗口复验有界等待，3 个模型任务、3 次查询共 5.26 秒。原生运行次数为 1，既有 Session 归属保护及 529 个壳单元的独立回读通过。回执见 `runtime/verification/verify-dev/shell-speed-final-20261128/run-fe5f2bf5fcb74f09a199b49d5f3a7656/report.json`。

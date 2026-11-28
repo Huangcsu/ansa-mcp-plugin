@@ -2,6 +2,20 @@
 
 本文说明工作源码中的 Batch Mesh 接口。命名 Session 创建与 Part 分配、Session 参数配置及整 Part 初始壳网格共用 ANSA 原生 Batch 流程。`deck` 用于核对当前模型并适配实体回读。一般写入和整 Part Batch Mesh 的公开验收覆盖 NASTRAN、ABAQUS、LS-DYNA。标准圆孔和限定圆角的单特征规则另见本页对应契约。执行遵循[任务与恢复](tasks-api.md)及[架构约束](../architecture.md)。
 
+## 整 Part 初始壳网格
+
+已识别且没有既有 FE 的整 Part 可用 `ansa_batchmesh_shell`。请求显式提供已绑定的目标与模型代次、`deck`、`name`、`part_ids`、模型单位下的正数 `target_length`、`element_type`（`mixed`、`quad` 或 `tria`）和 `time_limit_minutes`。先用 `action="plan"` 核对范围和条件，再用 `action="apply"` 提交同一设置、计划 SHA 和新的绝对 `.ansa` 备份路径。需要允许原生 Batch 调整目标周界时，计划和应用均须显式提供 `allow_target_topology_changes=true`。
+
+执行在一个 ANSA 主线程任务内创建命名 Session、配置并回读参数、调用原生 Batch Mesh、核对实际壳网格及其 CAD 面归属。原生执行仅针对新建的 Session，并核对既有 Session 和 Part 归属。基础设置保留已有 Features、方向和已连接周界，关闭额外的 Feature Treatment。任务回执区分执行阶段、备份和实际 FE 结果。任务超时、部分完成或断线时，用原操作 ID 查询并回读现场。
+
+复合应用使用首个写入前的同一份经验证备份。回执的 `face_coverage` 汇总各目标面的新增壳单元，`timings_ms` 分别记录预检、备份、创建、配置、原生 `RunSession`、回读和配置恢复，用于定位流程耗时。回读指标用于核对网格结果，工程质量按项目准则执行。
+
+现有 Session 或需要单独配置 Feature Treatment 时，使用下文的分段入口。常规初划可按以下顺序调用。
+
+1. 查询当前目标。用模型摘要和 Part 清单确认范围及已有 FE，在 ANSA 中检查 Features 状态。
+2. 提交 Session 创建、配置和执行各自的 `plan/apply`。配置计划已包含原参数，只有单独审计现有设置时才调用 `action="read"`。
+3. 用逐面壳单元和可见性回读确认交付。工程验收按[项目质量准则](mesh-quality.md#模板与准则来源)检查目标壳单元。
+
 ## 新建 Session 与分配 Part
 
 `ansa_batchmesh_session_create` 接收 `operation_id`、`expected_target`、`expected_model`、`deck`、`name` 和 1–1000 个唯一 `part_ids`。Part 为当前模型中的显式 `ANSAPART`。`apply` 要求当前模型已保存。名称长度为 1–128 字符，首尾空白和控制字符会被拒绝。按大小写无关比较拒绝已有 Session 名和原生保留名 `Default_Session`。

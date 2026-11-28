@@ -17,6 +17,7 @@ from .mcp.schemas import ExpectedTarget, ExpectedModel, ToolError, ToolResult, _
 
 OperationId = Annotated[str, Field(min_length=1, max_length=128)]
 TaskQueryId = Annotated[str, Field(strict=True, min_length=1, max_length=128)]
+TaskWaitMs = Annotated[int, Field(strict=True, ge=0, le=10_000)]
 Vector = tuple[FiniteFloat, FiniteFloat, FiniteFloat]
 TTL = Annotated[int, Field(ge=0, le=86400)]
 
@@ -74,7 +75,8 @@ def create_server(service):
         message = record.get("error")
         return ToolResult(ok=state not in {"failed", "expired", "unknown", "cancelled"}, status=state,
                           data={"result": record["result"], "dispatch": record["dispatch"],
-                                "cancel_pending": record["cancel_pending"], "acked": record["acked"]},
+                                "cancel_pending": record["cancel_pending"], "acked": record["acked"],
+                                "timing": record.get("timing")},
                           operation_id=record["operation_id"], task_id=record["task_id"],
                           target=task["target"], model=task["model"],
                           error=ToolError(code="TASK_" + state.upper(), message=str(message or state)) if state in {"failed", "expired", "unknown", "cancelled"} else None,
@@ -127,8 +129,14 @@ def create_server(service):
 
     @server.tool(name="ansa_task_query", structured_output=True)
     def ansa_task_query(task_id: TaskQueryId | None = None,
-                        operation_id: TaskQueryId | None = None) -> Annotated[CallToolResult, ToolResult]:
-        """Query the original task across disconnects, model changes and target switches. A client timeout does not cancel it."""
+                        operation_id: TaskQueryId | None = None,
+                        wait_ms: TaskWaitMs = 0) -> Annotated[CallToolResult, ToolResult]:
+        """Query the original task. wait_ms=0 keeps one reconciliation attempt.
+
+        A positive wait observes scheduler-driven persisted progress for at most
+        wait_ms. It returns an existing unknown state without another RPC, and a
+        timeout does not cancel the task.
+        """
         if task_id is None and operation_id is None:
             return ToolResult(ok=False, status="failed", task_id=task_id, operation_id=operation_id,
                               error=ToolError(code="QUERY_REJECTED", message="Provide task_id or operation_id")).as_mcp()
@@ -137,7 +145,9 @@ def create_server(service):
             return ToolResult(ok=False, status="failed", task_id=task_id, operation_id=operation_id,
                               error=ToolError(code="QUERY_REJECTED", message="Task identifiers must be strings of length 1 to 128")).as_mcp()
         try:
-            return task_result(service.query_task(task_id, operation_id))
+            record = (service.query_task(task_id, operation_id, wait_ms)
+                      if wait_ms else service.query_task(task_id, operation_id))
+            return task_result(record)
         except TaskNotFoundError as exc:
             return ToolResult(ok=False, status="failed", task_id=task_id, operation_id=operation_id,
                               error=ToolError(code="TASK_NOT_FOUND", message=str(exc))).as_mcp()

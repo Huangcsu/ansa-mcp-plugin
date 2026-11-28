@@ -178,6 +178,8 @@ class FakeBatchMesh:
             "orientation_definition": "Keep",
             "recognize_holes_2d": "true",
             "treat_holes_2d": "true",
+            "recognize_holes_3d": "false",
+            "treat_holes_3d": "false",
             "treat_fillets": "false",
             "treat_chamfers": "false",
             "rule_hole_2d": ["shape=round"],

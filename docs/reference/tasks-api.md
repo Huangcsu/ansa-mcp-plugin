@@ -49,7 +49,11 @@
 | `expired` | 尚未发送且超过排队寿命，或目标/后端身份变化导致不能投递 |
 | `unknown` | 已发送但原执行会话不可用、持久化失败或结果无法确认；不是成功，也不是可安全重放的失败 |
 
-`ansa_task_query(task_id=..., operation_id=...)` 接受任一 ID 或一致的双键。缺少键为 `QUERY_REJECTED`，任务不存在或双键不匹配为 `TASK_NOT_FOUND`，存储或查询故障为 `QUERY_UNAVAILABLE`。查询已发送任务会尝试同步原执行器 Journal；查询本身不执行模型操作。
+`ansa_task_query(task_id=..., operation_id=..., wait_ms=0)` 接受任一 ID 或一致的双键。缺少键为 `QUERY_REJECTED`，任务不存在或双键不匹配为 `TASK_NOT_FOUND`，存储或查询故障为 `QUERY_UNAVAILABLE`。默认立即查询，必要时同步原执行器 Journal。已持久化且确认的终态直接从后端任务库返回。
+
+`wait_ms` 为 0–10000 的整数。短任务提交后可用 `ansa_task_query(task_id=..., wait_ms=5000)` 等待后台同步的结果。到期时返回任务的当前状态。收到 `unknown` 时，用默认查询按原 ID 核对，保留原任务与写入现场。等待和超时均不取消任务。
+
+新任务回执的 `data.timing` 提供后端受理、派发和记录终态的时间戳及可计算的毫秒耗时，历史任务或尚未到达的阶段可返回空值。后端耗时包含调度与结果同步，原生网格划分耗时见 Batch 运行回执。
 
 `ansa_task_cancel(task_id=...)` 对未发送的 `queued` 任务立即取消；对已发送的 `queued/unknown` 任务写入 `cancel_pending`，等待执行器确认。`running` 任务明确拒绝取消。待取消不等于已取消。
 

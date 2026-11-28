@@ -4,9 +4,11 @@ import json
 import sqlite3
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 from ansa_mcp_plugin.backend.scheduler import TaskNotFoundError, TaskScheduler
 from ansa_mcp_plugin.backend.tasks import TaskStore
@@ -54,7 +56,7 @@ class TaskHistoryStoreChecks(unittest.TestCase):
                 self.assertEqual([item["task_id"] for item in page["tasks"]], [record["task_id"]])
                 self.assertEqual(set(page["tasks"][0]), {
                     "task_id", "operation_id", "state", "dispatch", "cancel_pending",
-                    "task", "result", "error", "acked",
+                    "task", "result", "error", "acked", "timing",
                 })
                 self.assertIn("params", page["tasks"][0]["task"])
 
@@ -98,6 +100,122 @@ class TaskHistoryStoreChecks(unittest.TestCase):
         for cursor in (True, False, 0, -1, 1.0, "1", 2**63):
             with self.subTest(cursor=cursor), self.assertRaises(ValueError):
                 self.store.history_page(before_sequence=cursor)
+
+
+class TaskQueryWaitChecks(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent)
+        self.addCleanup(self.temp.cleanup)
+        self.store = TaskStore(Path(self.temp.name) / "state.sqlite3")
+        self.addCleanup(self.store.close)
+
+    @staticmethod
+    def request():
+        return {
+            "tool": "script_execute",
+            "params": {"script": "print('task')"},
+            "target": {"backend_id": "backend-a", "instance_id": "ansa-a",
+                       "session_id": "session-a", "generation": 1},
+            "model": {"epoch": 1},
+            "ttl_seconds": None,
+        }
+
+    def create(self, operation_id):
+        return self.store.create(
+            operation_id, self.request(),
+            {"pid": 1234, "process_start": "start", "instance_id": "ansa-a",
+             "session_id": "session-a"},
+            None,
+        )
+
+    def scheduler(self):
+        scheduler = object.__new__(TaskScheduler)
+        scheduler._lock = threading.RLock()
+        scheduler.tasks = self.store
+        return scheduler
+
+    def test_terminal_ack_reads_store_and_unknown_still_reconciles(self):
+        scheduler = self.scheduler()
+        scheduler._sync_task = Mock()
+        terminal = self.create("terminal")
+        self.store.dispatch(terminal["task_id"])
+        self.store.merge({"task_id": terminal["task_id"], "state": "succeeded",
+                          "result": {"value": 1}})
+        self.store.ack(terminal["task_id"])
+
+        result = scheduler.query_task(terminal["task_id"])
+        self.assertEqual(result["state"], "succeeded")
+        waited_terminal = scheduler.query_task(terminal["task_id"], wait_ms=10_000)
+        self.assertEqual(waited_terminal["state"], "succeeded")
+        scheduler._sync_task.assert_not_called()
+
+        unknown = self.create("unknown")
+        self.store.dispatch(unknown["task_id"])
+        self.store.unknown(unknown["task_id"], "journal unavailable")
+        waited = scheduler.query_task(unknown["task_id"], wait_ms=250)
+        self.assertEqual(waited["state"], "unknown")
+        scheduler._sync_task.assert_not_called()
+
+        reconciled = scheduler.query_task(unknown["task_id"])
+        self.assertEqual(reconciled["state"], "unknown")
+        scheduler._sync_task.assert_called_once()
+        self.assertEqual(scheduler._sync_task.call_args.args[0]["task_id"],
+                         unknown["task_id"])
+
+    def test_wait_releases_scheduler_lock_and_wakes_on_ack(self):
+        scheduler = self.scheduler()
+        scheduler._sync_task = Mock()
+        record = self.create("waiting")
+        self.store.dispatch(record["task_id"])
+        self.store.merge({"task_id": record["task_id"], "state": "running"})
+        entered = threading.Event()
+        original_wait = self.store.wait_for_query_result
+
+        def mark_wait(task_id, timeout_seconds):
+            entered.set()
+            return original_wait(task_id, timeout_seconds)
+
+        self.store.wait_for_query_result = mark_wait
+        result = []
+        errors = []
+
+        def query():
+            try:
+                result.append(scheduler.query_task(record["task_id"], wait_ms=2_000))
+            except Exception as exc:
+                errors.append(exc)
+
+        thread = threading.Thread(target=query, daemon=True)
+        thread.start()
+        self.assertTrue(entered.wait(1))
+        acquired = scheduler._lock.acquire(timeout=1)
+        self.assertTrue(acquired)
+        if acquired:
+            scheduler._lock.release()
+
+        self.store.merge({"task_id": record["task_id"], "state": "succeeded",
+                          "result": {"value": 1}})
+        self.store.ack(record["task_id"])
+        thread.join(2)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(errors, [])
+        self.assertEqual(result[0]["state"], "succeeded")
+        scheduler._sync_task.assert_not_called()
+
+    def test_wait_timeout_returns_snapshot_without_cancelling_or_reconciling(self):
+        scheduler = self.scheduler()
+        scheduler._sync_task = Mock()
+        record = self.create("wait-timeout")
+        self.store.dispatch(record["task_id"])
+        self.store.merge({"task_id": record["task_id"], "state": "running"})
+
+        started = time.monotonic()
+        result = scheduler.query_task(record["task_id"], wait_ms=40)
+        self.assertGreaterEqual(time.monotonic() - started, 0.02)
+        self.assertEqual(result["state"], "running")
+        self.assertEqual(result["dispatch"], "sent")
+        self.assertFalse(result["cancel_pending"])
+        scheduler._sync_task.assert_not_called()
 
 
 class TaskHistoryMcpChecks(unittest.IsolatedAsyncioTestCase):
@@ -154,6 +272,9 @@ class TaskHistoryMcpChecks(unittest.IsolatedAsyncioTestCase):
         }))
         self.assertTrue(found["ok"])
         self.assertEqual(found["task_id"], first["task_id"])
+        self.assertIs(type(found["data"]["timing"]["accepted_at_ms"]), int)
+        self.assertEqual(found["data"]["timing"]["dispatched_at_ms"], None)
+        self.assertEqual(found["data"]["timing"]["completed_at_ms"], None)
 
         for literal_id in ("null", "true", "123"):
             literal_record = self.create(literal_id)
@@ -194,6 +315,34 @@ class TaskHistoryMcpChecks(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(TaskNotFoundError):
             scheduler.query_task("missing", None)
 
+    async def test_query_wait_is_strict_and_zero_keeps_legacy_call(self):
+        from mcp.server.fastmcp.exceptions import ToolError
+
+        record = self.create("operation-wait")
+        query = Mock(return_value=record)
+        service = SimpleNamespace(tasks=self.store, query_task=query)
+        from ansa_mcp_plugin.__main__ import create_server
+        server = create_server(service)
+
+        zero = self.structured(await server.call_tool("ansa_task_query", {
+            "task_id": record["task_id"],
+        }))
+        self.assertEqual(zero["status"], "queued")
+        query.assert_called_once_with(record["task_id"], None)
+
+        query.reset_mock()
+        bounded = self.structured(await server.call_tool("ansa_task_query", {
+            "task_id": record["task_id"], "wait_ms": 250,
+        }))
+        self.assertEqual(bounded["status"], "queued")
+        query.assert_called_once_with(record["task_id"], None, 250)
+
+        for wait_ms in (True, -1, 10_001, 1.5, "1"):
+            with self.subTest(wait_ms=wait_ms), self.assertRaises(ToolError):
+                await server.call_tool("ansa_task_query", {
+                    "task_id": record["task_id"], "wait_ms": wait_ms,
+                })
+
     async def test_task_list_filters_shape_privacy_strict_schema_and_tool_count(self):
         from mcp.server.fastmcp.exceptions import ToolError
 
@@ -212,6 +361,14 @@ class TaskHistoryMcpChecks(unittest.IsolatedAsyncioTestCase):
             self.assertIs(tool.inputSchema.get("additionalProperties"), False)
         list_schema = next(item for item in tools if item.name == "ansa_task_list").inputSchema
         self.assertTrue({"limit", "state", "before_sequence"}.issubset(list_schema["properties"]))
+        query_schema = next(item for item in tools if item.name == "ansa_task_query").inputSchema
+        self.assertEqual(
+            {key: query_schema["properties"]["wait_ms"][key]
+             for key in ("type", "minimum", "maximum")},
+            {"type": "integer", "minimum": 0, "maximum": 10_000},
+        )
+        self.assertEqual(query_schema["properties"]["wait_ms"]["default"], 0)
+        self.assertNotIn("wait_ms", query_schema.get("required", []))
 
         response = self.structured(await server.call_tool("ansa_task_list", {
             "limit": 10, "state": "queued", "before_sequence": 2**63 - 1,
@@ -244,6 +401,7 @@ class TaskHistoryMcpChecks(unittest.IsolatedAsyncioTestCase):
             ("ansa_task_list", {"before_sequence": "null"}),
             ("ansa_task_list", {"state": "null"}),
             ("ansa_task_query", {"unexpected": 1}),
+            ("ansa_task_query", {"task_id": "missing", "wait_ms": 10_001}),
         ):
             with self.subTest(name=name, args=args), self.assertRaises(ToolError):
                 await server.call_tool(name, args)

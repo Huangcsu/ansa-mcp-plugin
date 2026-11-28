@@ -1,6 +1,7 @@
 """Guarded creation of one native Batch Mesh Session and its Part membership."""
 
 from pathlib import Path
+import time
 
 from . import _params
 from . import batchmesh_session as existing
@@ -148,6 +149,122 @@ def _audit_inventory(before, sessions, groups, session_id, request, result):
         result["errors"].append("new Session name or native group/companion readback differs")
 
 
+def _apply(
+    state,
+    base,
+    deck,
+    batchmesh,
+    constants,
+    before,
+    request,
+    params,
+    *,
+    prepared_verified=False,
+    backup_receipt=None,
+    current_path=None,
+    fingerprint=None,
+    timings=None,
+):
+    """Apply one creation plan, optionally sharing an already verified backup."""
+    started = time.monotonic()
+    plan = {
+        **request,
+        "plan_sha256": before["plan_sha256"],
+        "mesh_generated": False,
+    }
+    result = {
+        **plan, "ok": False, "mode": "apply", "read_only": False,
+        "session_id": None, "assignments": [], "errors": [],
+        "creation_attempted": False, "membership_verified": False,
+        "scope_verified": False, "context_verified": False, "source_file_verified": False,
+    }
+    if timings is not None:
+        result["timings_ms"] = timings
+    errors = result["errors"]
+    backup_path = params.get("backup_path")
+    try:
+        volume._same_context(state, deck, before["context"])
+        if prepared_verified:
+            if backup_receipt is None or current_path is None or fingerprint is None:
+                raise ValueError("shared verified backup evidence is incomplete")
+            result["backup"] = backup_receipt
+        else:
+            backup_started = time.monotonic()
+            try:
+                backup_path, current_path, fingerprint = native._backup_preflight(base, params)
+                result["backup"] = native._verify_backup(
+                    base, constants, backup_path, current_path, fingerprint
+                )
+            finally:
+                if timings is not None:
+                    timings["backup"] = round((time.monotonic() - backup_started) * 1000.0, 3)
+            volume._same_context(state, deck, before["context"])
+            after_backup = _capture(state, base, deck, batchmesh, request)
+            if after_backup["plan_sha256"] != before["plan_sha256"]:
+                raise RuntimeError("Batch Mesh Session creation preconditions changed after backup")
+            before = after_backup
+            volume._same_context(state, deck, before["context"])
+        result["creation_attempted"] = True
+        session = batchmesh.GetNewSession(request["name"])
+        ref = catalog._entity_reference(base, deck, session, existing.SESSION_TYPE)
+        if ref["id"] in before["sessions"]:
+            raise RuntimeError("GetNewSession returned an existing Session")
+        result["session_id"] = ref["id"]
+        session, _ = catalog._get_entity(base, deck, existing.SESSION_TYPE, ref["id"])
+        card = volume._read_full_card(
+            base, deck, session, ref, "new Batch Mesh Session", required_fields=("Name",)
+        )
+        if card["fields"]["Name"] != request["name"]:
+            raise RuntimeError("GetNewSession returned a Session with an unexpected name")
+        if existing._member_part_ids(base, deck, session, batchmesh):
+            raise RuntimeError("new Batch Mesh Session already has members")
+        for part_id, part in zip(request["part_ids"], before["parts"], strict=True):
+            assignment = {"part_id": part_id, "native_return": None}
+            result["assignments"].append(assignment)
+            status = batchmesh.AddPartToSession(part, session)
+            if type(status) is not int:
+                raise RuntimeError(f"AddPartToSession for Part {part_id} returned a non-integer status")
+            assignment["native_return"] = status
+            if status != 1:
+                raise RuntimeError(f"AddPartToSession for Part {part_id} returned {status}")
+    except Exception as exc:
+        errors.append(native._error_text(exc))
+        if "backup" not in result:
+            result["backup"] = native._unconfirmed_backup(backup_path)
+
+    readback_started = time.monotonic()
+    try:
+        volume._same_context(state, deck, before["context"])
+        result["context_verified"] = True
+        sessions, groups = _inventory(base, deck, batchmesh)
+        _audit_inventory(before, sessions, groups, result["session_id"], request, result)
+        result["scope_verified"] = native._capture_scope(base, deck) == before["scope"]
+        if not result["scope_verified"]:
+            errors.append("CAD/FE or other non-Batch model entities changed")
+        result["source_file_verified"] = (
+            model_files._same_path(current_path, volume._database_name(base))
+            and catalog._strict_equal(fingerprint, model_files._fingerprint(Path(current_path)))
+        )
+        if not result["source_file_verified"]:
+            errors.append("current database path or source file changed")
+    except Exception as exc:
+        errors.append("post-operation readback: " + native._error_text(exc))
+    finally:
+        if timings is not None:
+            timings["session_create"] = round((time.monotonic() - started) * 1000.0, 3)
+            timings["readback"] = round((time.monotonic() - readback_started) * 1000.0, 3)
+
+    result["ok"] = not errors and result["membership_verified"]
+    result["possible_effects"] = not result["ok"] and (
+        result["creation_attempted"]
+        or result.get("batch_inventory_changed") is not False
+        or not (result["scope_verified"] and result["context_verified"] and result["source_file_verified"])
+    )
+    result["recovery_required"] = result["possible_effects"]
+    result["error"] = "; ".join(errors)[:4096] or None
+    return _bounded_operation_result(state, deck, result)
+
+
 def execute(state, tool, params):
     state.assert_main()
     from ansa import base, batchmesh, constants
@@ -178,74 +295,6 @@ def execute(state, tool, params):
 
     if plan["plan_sha256"] != params["expected_plan_sha256"]:
         raise ValueError("Batch Mesh Session creation plan is stale or request/model changed")
-    backup_path, current_path, fingerprint = native._backup_preflight(base, params)
-    result = {
-        **plan, "ok": False, "mode": "apply", "read_only": False,
-        "session_id": None, "assignments": [], "errors": [],
-        "creation_attempted": False, "membership_verified": False,
-        "scope_verified": False, "context_verified": False, "source_file_verified": False,
-    }
-    errors = result["errors"]
-    try:
-        volume._same_context(state, deck, before["context"])
-        result["backup"] = native._verify_backup(
-            base, constants, backup_path, current_path, fingerprint
-        )
-        after_backup = _capture(state, base, deck, batchmesh, request)
-        if after_backup["plan_sha256"] != before["plan_sha256"]:
-            raise RuntimeError("Batch Mesh Session creation preconditions changed after backup")
-        volume._same_context(state, deck, before["context"])
-        result["creation_attempted"] = True
-        session = batchmesh.GetNewSession(request["name"])
-        ref = catalog._entity_reference(base, deck, session, existing.SESSION_TYPE)
-        if ref["id"] in before["sessions"]:
-            raise RuntimeError("GetNewSession returned an existing Session")
-        result["session_id"] = ref["id"]
-        session, _ = catalog._get_entity(base, deck, existing.SESSION_TYPE, ref["id"])
-        card = volume._read_full_card(
-            base, deck, session, ref, "new Batch Mesh Session", required_fields=("Name",)
-        )
-        if card["fields"]["Name"] != request["name"]:
-            raise RuntimeError("GetNewSession returned a Session with an unexpected name")
-        if existing._member_part_ids(base, deck, session, batchmesh):
-            raise RuntimeError("new Batch Mesh Session already has members")
-        for part_id, part in zip(request["part_ids"], after_backup["parts"], strict=True):
-            assignment = {"part_id": part_id, "native_return": None}
-            result["assignments"].append(assignment)
-            status = batchmesh.AddPartToSession(part, session)
-            if type(status) is not int:
-                raise RuntimeError(f"AddPartToSession for Part {part_id} returned a non-integer status")
-            assignment["native_return"] = status
-            if status != 1:
-                raise RuntimeError(f"AddPartToSession for Part {part_id} returned {status}")
-    except Exception as exc:
-        errors.append(native._error_text(exc))
-        if "backup" not in result:
-            result["backup"] = native._unconfirmed_backup(backup_path)
-
-    try:
-        volume._same_context(state, deck, before["context"])
-        result["context_verified"] = True
-        sessions, groups = _inventory(base, deck, batchmesh)
-        _audit_inventory(before, sessions, groups, result["session_id"], request, result)
-        result["scope_verified"] = native._capture_scope(base, deck) == before["scope"]
-        if not result["scope_verified"]:
-            errors.append("CAD/FE or other non-Batch model entities changed")
-        result["source_file_verified"] = (
-            model_files._same_path(current_path, volume._database_name(base))
-            and catalog._strict_equal(fingerprint, model_files._fingerprint(Path(current_path)))
-        )
-        if not result["source_file_verified"]:
-            errors.append("current database path or source file changed")
-    except Exception as exc:
-        errors.append("post-operation readback: " + native._error_text(exc))
-
-    result["ok"] = not errors and result["membership_verified"]
-    result["possible_effects"] = not result["ok"] and (
-        result["creation_attempted"]
-        or result.get("batch_inventory_changed") is not False
-        or not (result["scope_verified"] and result["context_verified"] and result["source_file_verified"])
+    return _apply(
+        state, base, deck, batchmesh, constants, before, request, params,
     )
-    result["recovery_required"] = result["possible_effects"]
-    result["error"] = "; ".join(errors)[:4096] or None
-    return _bounded_operation_result(state, deck, result)

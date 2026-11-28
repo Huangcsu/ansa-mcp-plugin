@@ -21,7 +21,7 @@ from typing import Any
 from ansa_mcp_shared.identity import process_start_filetime, same_process_alive
 
 from .memory import MemoryConflictError
-from .scheduler import ContextMismatchError, TaskNotFoundError
+from .scheduler import ContextMismatchError, TaskNotFoundError, validate_wait_ms
 
 
 _PROTOCOL = "ansa-mcp-plugin-rpc/1"
@@ -716,8 +716,12 @@ class SharedService:
                           expected_target=expected_target, expected_model=expected_model,
                           ttl_seconds=ttl_seconds)
 
-    def query_task(self, task_id=None, operation_id=None):
-        return self._call("query_task", task_id=task_id, operation_id=operation_id)
+    def query_task(self, task_id=None, operation_id=None, wait_ms=0):
+        validate_wait_ms(wait_ms)
+        kwargs = {"task_id": task_id, "operation_id": operation_id}
+        if wait_ms:
+            kwargs["wait_ms"] = wait_ms
+        return self._call("query_task", **kwargs)
 
     def cancel_task(self, task_id):
         return self._call("cancel_task", task_id=task_id)
