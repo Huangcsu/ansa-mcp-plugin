@@ -2,6 +2,21 @@
 
 当前工作源码注册 100 个 MCP 工具。结构化网格、几何特征、受控 CONS 辅助曲线转换、原始 CONS 分段设置、有限六面 CAD Map、孔环源面准备及 MapBlock caps 设置的验收范围见[验收记录](acceptance.md)，尚未完成发行集成。工具的实际输入与输出 schema 由服务返回；下表提供能力入口，具体范围见对应参考。
 
+## 工具组配置
+
+使用启动参数 `--tool-profile` 选择当前 MCP 前端公开的工具。重新连接相应前端后，客户端会看到该配置的工具清单。
+
+| 工具组 | 参数值 | 专用能力 |
+| --- | --- | --- |
+| Geometry | `geometry` | CAD 导入、FACE 筛选与删除准备、填孔、边界辅助曲线和平面切分 |
+| Surface Mesh | `surface-mesh` | 整 Part 壳网格、Batch Mesh Session 与特征规则、已有壳网格重划、锐边和穿透检查 |
+| Volume Mesh | `volume-mesh` | TETRA RAPID、CAD Map、MapBlock 准备与填充、直线扫掠与接口审计 |
+| 完整配置 | `full` | 默认公开全部工具，适合跨领域任务 |
+
+三个专用组共用连接和模型状态、任务查询与取消、打开与保存、实体查找、特征与几何读取、证据分页和质量工具。质量报告、分页、定位和修复只在公共清单定义一次。两个网格组还共用 FACE 网格读取、分段、冻结、自由节点和相交检查。每个工具在同一前端只公布一次。质量检查和修改仍要求各自契约指定的 deck、实体范围和前置条件。
+
+功能注册表提供 `ansa_model_features_status` 或 `ansa_model_features_list` 时，各专用组会公开已注册的查询。Surface Mesh 在注册了 `ansa_mesh_surface_remesh` 时公开该入口，其余版本使用 `ansa_mesh_surface`。
+
 ## 当前入口
 
 | 分组 | 工具 |

@@ -14,6 +14,7 @@ from .backend.shared_client import SharedService, BackendUnavailableError, Backe
 from .backend.scheduler import TaskNotFoundError
 from pydantic import Field, FiniteFloat
 from .mcp.schemas import ExpectedTarget, ExpectedModel, ToolError, ToolResult, _forbid_extra_arguments
+from .mcp.tool_profiles import TOOL_PROFILES, apply_tool_profile
 
 OperationId = Annotated[str, Field(min_length=1, max_length=128)]
 TaskQueryId = Annotated[str, Field(strict=True, min_length=1, max_length=128)]
@@ -22,7 +23,7 @@ Vector = tuple[FiniteFloat, FiniteFloat, FiniteFloat]
 TTL = Annotated[int, Field(ge=0, le=86400)]
 
 
-def create_server(service):
+def create_server(service, *, tool_profile="full"):
     server = FastMCP("ANSA MCP Plugin")
 
     @server.tool(name="ansa_connection_status", structured_output=True)
@@ -227,12 +228,15 @@ def create_server(service):
     register_structured_meshing(server, submit)
     from .mcp.logs import register as register_logs
     register_logs(server, service)
+    apply_tool_profile(server, tool_profile)
     return server
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runtime-home", default=os.environ.get("ANSA_MCP_PLUGIN_HOME"))
+    parser.add_argument("--tool-profile", choices=TOOL_PROFILES, default="full",
+                        help="Select the MCP frontend tool set (default: full)")
     parser.add_argument("--direct-backend", action="store_true",
                         help="Use the legacy process-owned backend for isolated tests")
     args = parser.parse_args(argv)
@@ -241,7 +245,7 @@ def main(argv=None):
     service = None
     try:
         service = RecoverableService(args.runtime_home) if args.direct_backend else SharedService(args.runtime_home)
-        create_server(service).run(transport="stdio")
+        create_server(service, tool_profile=args.tool_profile).run(transport="stdio")
         return 0
     except Exception as exc:
         print("ANSA MCP backend: " + str(exc), file=sys.stderr)

@@ -117,6 +117,8 @@ py -3.12 -m venv .venv
 
 Windows 路径可使用 `/` 或转义后的 `\\`；占位符不会自动展开。各客户端的配置位置与格式不同，按客户端要求保存并重新加载 MCP 服务。
 
+如需缩小前端的工具范围，可在 `args` 中追加 `"--tool-profile", "surface-mesh"`。还可选 `geometry`、`volume-mesh` 和默认的 `full`。各配置共用同一个运行目录和模型任务后端。见[工具组说明](docs/tools.md#工具组配置)。
+
 ### 4. 连接目标模型
 
 1. 启动已配置的 MCP 服务。
