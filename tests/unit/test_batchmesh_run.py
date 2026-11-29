@@ -184,6 +184,9 @@ class FakeBatchMesh:
             "treat_chamfers": "false",
             "rule_hole_2d": ["shape=round"],
             "treatment_hole_2d": ["rows||2"],
+            "rule_hole_3d": ["default = true || active = true || treatment = 8"],
+            "treatment_hole_3d": ["8 || defeaturing = false || zones = false"],
+            "create_perims_on_zones": "false",
             "rule_fillet": ["radius<3"],
             "treatment_fillet": ["rows||2", "defeaturing=true"],
             "rule_chamfer": ["width<2"],
@@ -277,6 +280,20 @@ class FakeBatchMesh:
             removed = self.base.entities.pop(("HOT POINT", 201))
             self.base.part_members[("ANSAPART", 1)].remove(removed)
             self.base.feature_contents[("HOLE 2D", 101)].remove(removed)
+        if self.mode in {"chamfer_split", "chamfer_split_outside", "chamfer_split_shared_existing"}:
+            target_members = self.base.part_members[("ANSAPART", 1)]
+            original_face = self.base.entities[("FACE", 11)]
+            original_face.fields["Name"] = "first split face"
+            new_face = self.base.add("FACE", 12, Name="second split face")
+            target_members.extend((new_face, self.base.add("CONS", 112, Name="split edge")))
+            feature = self.base.entities.pop(("CHAMFER", 5))
+            self.base.features_by_part[("ANSAPART", 1)].remove(feature)
+            self.base.feature_contents.pop(("CHAMFER", 5))
+            self.base.face_shells[12] = self.base.face_shells[11]
+            if self.mode == "chamfer_split_outside":
+                self.base.part_members[("ANSAPART", 2)].append(new_face)
+            if self.mode == "chamfer_split_shared_existing":
+                target_members.append(self.base.entities[("FACE", 21)])
         self._add_mesh()
         if self.mode == "raise_with_fe":
             raise RuntimeError("native run raised after creating FE")
@@ -404,7 +421,7 @@ class BatchMeshRunChecks(unittest.TestCase):
         self.base.feature_contents[("CHAMFER", 5)] = [self.base.entities[("FACE", 11)]]
         self.batchmesh.parameters.update({
             "treat_chamfers": "true",
-            "rule_chamfer": ["default = true || treatment = 4"],
+            "rule_chamfer": ["default = true || active = true || treatment = 4"],
             "treatment_chamfer": ["4 || defeaturing = true || defeaturing_option = sharpen"],
         })
         with self.assertRaisesRegex(ValueError, "enabled chamfer"):
@@ -423,6 +440,133 @@ class BatchMeshRunChecks(unittest.TestCase):
         self.assertTrue(result["ok"], result["error"])
         self.assertEqual(result["chamfer_sharpen_candidates"], target)
         self.assertTrue(result["outside_scope_verified"])
+
+    def prepare_chamfer_split(self):
+        feature = self.base.add("CHAMFER", 5, Id=5)
+        self.base.features_by_part[("ANSAPART", 1)].append(feature)
+        self.base.feature_contents[("CHAMFER", 5)] = [self.base.entities[("FACE", 11)]]
+        self.batchmesh.parameters.update({
+            "treat_chamfers": "true",
+            "rule_chamfer": ["default = true || active = true || treatment = 4"],
+            "treatment_chamfer": ["4 || defeaturing = true || defeaturing_option = split"],
+        })
+        self.common["allow_chamfer_split"] = True
+
+    def test_chamfer_split_requires_its_own_authorization_in_plan_and_apply(self):
+        self.prepare_chamfer_split()
+        with self.assertRaisesRegex(ValueError, "allow_target_topology_changes=true"):
+            self.plan()
+
+        self.common["allow_target_topology_changes"] = True
+        plan = self.plan()
+        target = [{"part_id": 1, "feature_id": 5, "face_ids": [11]}]
+        self.assertEqual(plan["preconditions"]["chamfer_split_candidates"], target)
+        self.assertEqual(plan["preconditions"]["chamfer_sharpen_candidates"], [])
+
+        self.common["allow_chamfer_split"] = False
+        self.common["allow_chamfer_sharpen"] = True
+        with self.assertRaisesRegex(ValueError, "enabled chamfer"):
+            self.apply(plan)
+        self.assertEqual(self.batchmesh.run_calls, [])
+        self.assertEqual(self.base.save_calls, [])
+
+        self.common["allow_chamfer_sharpen"] = False
+        self.common["allow_chamfer_split"] = True
+        self.batchmesh.mode = "chamfer_split"
+        result = self.apply(plan)
+        self.assertTrue(result["ok"], result["error"])
+        self.assertEqual(result["chamfer_split_candidates"], target)
+        self.assertTrue(result["outside_scope_verified"])
+        self.assertEqual(result["new_element_ids"], [501])
+        changes = result["target_topology_changes"]
+        self.assertIn({"type": "FACE", "id": 11}, changes["changed"])
+        self.assertIn({"type": "FACE", "id": 12}, changes["added"])
+        self.assertIn({"type": "CHAMFER", "id": 5}, changes["deleted"])
+
+    def test_chamfer_split_rejects_ambiguous_or_unreferenced_native_treatment(self):
+        self.prepare_chamfer_split()
+        self.common["allow_target_topology_changes"] = True
+        parameters = deepcopy(self.batchmesh.parameters)
+        rule = parameters["rule_chamfer"][0]
+        treatment = parameters["treatment_chamfer"][0]
+        for extra, message in (
+            ({"treatment_chamfer": [treatment, treatment]}, "unreadable native chamfer Treatment ID"),
+            ({"rule_chamfer": [rule.replace("= 4", "= 999")]}, "unresolved native chamfer rule"),
+            ({"rule_chamfer": [rule.replace("active = true", "active = false")]}, "requires an active native rule"),
+        ):
+            with self.subTest(extra=extra):
+                self.batchmesh.parameters = {**parameters, **extra}
+                with self.assertRaisesRegex(ValueError, message):
+                    self.plan()
+
+        self.batchmesh.parameters = parameters
+        self.batchmesh.export_stable = "stable\nrule_chamfer = invalid"
+        with self.assertRaisesRegex(ValueError, "unreadable native Batch Mesh compound field"):
+            self.plan()
+
+        self.batchmesh.export_stable = "stable"
+        self.assertEqual(self.batchmesh.run_calls, [])
+        self.assertEqual(self.base.save_calls, [])
+
+    def test_chamfer_split_rejects_output_shared_with_outside_part(self):
+        for mode, reason in (
+            ("chamfer_split_outside", "entity membership changed outside target: ANSAPART 2"),
+            ("chamfer_split_shared_existing", "target entities are now shared with an outside Part: FACE 21"),
+        ):
+            with self.subTest(mode=mode):
+                self.setUp()
+                self.prepare_chamfer_split()
+                outside_face = self.base.add("FACE", 21, Name="outside face")
+                self.base.part_members[("ANSAPART", 2)].append(outside_face)
+                self.base.face_shells[21] = []
+                self.common["allow_target_topology_changes"] = True
+                plan = self.plan()
+                self.batchmesh.mode = mode
+                result = self.apply(plan)
+                self.assertFalse(result["ok"])
+                self.assertFalse(result["scope_verified"])
+                self.assertFalse(result["outside_scope_verified"])
+                self.assertIn(reason, result["errors"])
+
+    def test_hole_3d_run_checks_opening_tier_priority_and_existing_protections(self):
+        parameters = self.batchmesh.parameters
+        parameters["treat_holes_3d"] = "true"
+        parameters["rule_hole_3d"].insert(0, run.session_params._compound_line({
+            **run.session_params.STRAIGHT_THROUGH_HOLE_FILTER, "diameter": "7.0-9.0", "treatment": "9",
+        }))
+        treatment = "9 || defeaturing = false || zones = true"
+        parameters["treatment_hole_3d"].append(treatment.replace("false", "true"))
+        feature = self.base.add("HOLE 3D", 301, Straight="YES", Blind="NO", **{"Diameter 1": 8.0, "Diameter 2": 8.0})
+        self.base.features_by_part[("ANSAPART", 1)].append(feature)
+        self.base.feature_contents[("HOLE 3D", 301)] = [self.base.entities[("FACE", 11)]]
+
+        with self.assertRaisesRegex(ValueError, "enabled hole_3d"):
+            self.plan()
+        parameters["treatment_hole_3d"][-1] = treatment
+        parameters["create_perims_on_zones"] = "true"
+        with self.assertRaisesRegex(ValueError, "create_perims_on_zones=false"):
+            self.plan()
+        parameters["create_perims_on_zones"] = "false"
+        with self.assertRaisesRegex(ValueError, "require allow_target_topology_changes=true"):
+            self.plan()
+        self.common["allow_target_topology_changes"] = True
+        feature.fields["Diameter 1"] = 12.0
+        with self.assertRaisesRegex(ValueError, "same first diameter tier"):
+            self.plan()
+        common_tier = run.session_params._compound_line({
+            **run.session_params.STRAIGHT_THROUGH_HOLE_FILTER, "diameter": "7.0-13.0", "treatment": "10",
+        })
+        parameters["treatment_hole_3d"].append("10 || defeaturing = false || zones = true")
+        parameters["rule_hole_3d"].insert(1, common_tier)
+        with self.assertRaisesRegex(ValueError, "same first diameter tier"):
+            self.plan()
+        parameters["rule_hole_3d"].remove(common_tier)
+        parameters["rule_hole_3d"].insert(0, common_tier)
+        self.assertIn("treat_holes_3d", self.plan()["preconditions"]["enabled_feature_treatments"])
+        feature.fields["Diameter 1"] = 8.0
+        self.assertIn("treat_holes_3d", self.plan()["preconditions"]["enabled_feature_treatments"])
+        self.assertEqual(self.batchmesh.run_calls, [])
+        self.assertEqual(self.base.save_calls, [])
 
     def test_plan_apply_success_uses_capture_part_id_and_macro_shell_ownership(self):
         plan = self.plan()
@@ -477,6 +621,7 @@ class BatchMeshRunChecks(unittest.TestCase):
         self.assertTrue(
             submitted[0][1]["allow_target_topology_changes"]
         )
+        self.assertNotIn("allow_chamfer_split", submitted[0][1])
         model = server._tool_manager.get_tool("ansa_batchmesh_run").fn_metadata.arg_model
         with self.assertRaises(ValidationError):
             model.model_validate({

@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import math
 import time
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 
 from . import _params, entity_catalog as catalog, structured_evidence as evidence
 from . import structured_native as native, volume_meshing as volume
@@ -32,6 +32,8 @@ PARAMETER_NAMES = (
     "treat_special_perimeters",
     "rule_hole_2d",
     "treatment_hole_2d",
+    "rule_hole_3d",
+    "treatment_hole_3d",
     "rule_fillet",
     "treatment_fillet",
     "rule_chamfer",
@@ -44,11 +46,12 @@ PARAMETER_NAMES = (
     "treatment_special_perimeter",
 )
 PARAMETER_NAME_SET = frozenset(PARAMETER_NAMES)
-PARAMETER_FAMILIES = ("hole_2d", "fillet", "chamfer", "flange_2d", "stamp", "special_perimeter")
+PARAMETER_FAMILIES = ("hole_2d", "hole_3d", "fillet", "chamfer", "flange_2d", "stamp", "special_perimeter")
 REPEATED_PARAMETERS = frozenset(
     name for name in PARAMETER_NAMES if name.startswith(("rule_", "treatment_"))
 )
 MAX_PARAMETER_ITEMS = 128
+MAX_HOLE_3D_DIAMETER_RULES = MAX_PARAMETER_ITEMS - 1
 HOLE_RULE = "rule_hole_2d"
 HOLE_TREATMENT = "treatment_hole_2d"
 # Keep the stored name so a Session configured by older clients can be updated.
@@ -58,12 +61,20 @@ FLANGE_TREATMENT_PREFIX = "mcp_flange_2d_width_"
 SHARP_TREATMENT_NAME = "mcp_sharp_perimeter"
 SPECIAL_PERIMETER_REPEATS = frozenset({"zones_number", "separate_angle", "connect_angle"})
 ROUND_HOLE_OPTIONS = ("round_hole_nodes", "round_hole_zone_widths", "round_hole_diameter_rules")
-CHAMFER_OPTIONS = ("chamfer_off", "chamfer_sharpen")
-STRUCTURED_OPTIONS = (*ROUND_HOLE_OPTIONS, "fillet_rows", "flange_2d_rules", *CHAMFER_OPTIONS, "stamp_rows", "sharp_perimeter")
+CHAMFER_OPTIONS = ("chamfer_off", "chamfer_sharpen", "chamfer_split")
+STRUCTURED_OPTIONS = (
+    *ROUND_HOLE_OPTIONS, "hole_3d_diameter_rules", "fillet_rows", "flange_2d_rules",
+    *CHAMFER_OPTIONS, "stamp_rows", "sharp_perimeter",
+)
 ROUND_FILTER = {
     "default": "false", "active": "true", "name": "none", "shape": "round",
     "diam_or_size": "none", "size_2": "none", "ratio": "none",
     "eq_diameter": "none", "proximity": "-", "connection": "-",
+}
+# A custom rule name prevented diameter matches in the ANSA 2026.1 fixture.
+STRAIGHT_THROUGH_HOLE_FILTER = {
+    "default": "false", "active": "true", "name": "none", "diameter": "none",
+    "height": "none", "straight": "true", "blind": "false", "connection": "-",
 }
 
 
@@ -107,8 +118,9 @@ def _parameters(value):
             + ", ".join(unpaired)
         )
     clean = {name: _parameter_value(name, value[name]) for name in PARAMETER_NAMES if name in value}
-    if "rule_special_perimeter" in clean:
-        _rule_group(clean, "special_perimeter")
+    for family in ("hole_3d", "special_perimeter"):
+        if f"rule_{family}" in clean:
+            _rule_group(clean, family)
     return clean
 
 
@@ -315,6 +327,77 @@ def _diameter_parameters(parameters, tiers):
     return {HOLE_RULE: rule_rows, HOLE_TREATMENT: treatment_rows}
 
 
+def _hole_3d_range(value):
+    bounds = value.split("-")
+    if len(bounds) != 2:
+        return None
+    try:
+        lower, upper = (Decimal(bound.strip()) for bound in bounds)
+    except InvalidOperation:
+        return None
+    if lower.is_finite() and upper.is_finite() and 0 <= lower < upper:
+        return lower, upper
+    return None
+
+
+def _hole_3d_straight_through_range(fields):
+    if any(fields.get(key) != value for key, value in STRAIGHT_THROUGH_HOLE_FILTER.items() if key != "diameter"):
+        return None
+    return _hole_3d_range(fields.get("diameter", ""))
+
+
+def _hole_3d_parameters(parameters, tiers):
+    rules, treatments = _rule_group(parameters, "hole_3d")
+    if sum(fields.get("default") == "true" for _ref, fields, _row in rules) != 1:
+        raise ValueError("Holes 3D requires one readable native Default rule")
+    requested_ranges = [
+        (Decimal(str(tier["min_diameter"])), Decimal(str(tier["max_diameter"])))
+        for tier in tiers
+    ]
+    requested_range_set = set(requested_ranges)
+    if len(requested_range_set) != len(requested_ranges):
+        raise ValueError("hole_3d_diameter_rules must not repeat a diameter range")
+
+    retained_rules = []
+    replaced = {}
+    for reference, fields, row in rules:
+        bounds = _hole_3d_straight_through_range(fields)
+        if bounds not in requested_range_set:
+            retained_rules.append((reference, row))
+            continue
+        if bounds in replaced:
+            raise ValueError("multiple existing Holes 3D rules have the same diameter range")
+        replaced[bounds] = reference
+
+    retained_refs = {reference for reference, _row in retained_rules}
+    discard = set(replaced.values()) - retained_refs
+    retained_treatment_rows = [row for ref, (_, row) in treatments.items() if ref not in discard]
+    if len(tiers) + max(len(retained_rules), len(retained_treatment_rows)) > MAX_PARAMETER_ITEMS:
+        raise ValueError("Holes 3D diameter tiers exceed the capacity remaining after retained native rules and Treatments")
+    next_reference = max(int(reference) for reference in treatments) + 1
+    rule_rows, treatment_rows = [], []
+    for offset, (tier, (lower, upper)) in enumerate(zip(tiers, requested_ranges)):
+        reference = str(next_reference + offset)
+        rule_rows.append(_compound_line({
+            **STRAIGHT_THROUGH_HOLE_FILTER,
+            "diameter": f"{lower:f}-{upper:f}",
+            "treatment": reference,
+        }))
+        fields = {
+            "defeaturing": "false", "defeaturing_option": "fill",
+            "length_flag": "false", "length_value": "none",
+            "nodes_number": "true", "number_value": str(tier["nodes"]),
+            "zones": "false", "zones_option": "specific", "specific_zones": "none",
+        }
+        if tier.get("zone_widths"):
+            fields.update(zones="true", specific_zones=",".join(f"width = {w}" for w in tier["zone_widths"]))
+        treatment_rows.append(f"{reference} || {_compound_line(fields)}")
+
+    rule_rows.extend(row for _ref, row in retained_rules)
+    treatment_rows.extend(retained_treatment_rows)
+    return {"rule_hole_3d": rule_rows, "treatment_hole_3d": treatment_rows}
+
+
 def _default_rule_parameters(parameters, family, updates):
     rules, treatments = _rule_group(parameters, family)
     defaults = [index for index, (_, fields, _) in enumerate(rules) if fields.get("default") == "true"]
@@ -455,14 +538,17 @@ def _prepare(state, base, batchmesh, clean):
         requested.update(_round_hole_parameters(
             observed["parameters"], clean.get("round_hole_nodes"), clean.get("round_hole_zone_widths"),
         ), treat_holes_2d="true")
+    if "hole_3d_diameter_rules" in clean:
+        requested.update(_hole_3d_parameters(observed["parameters"], clean["hole_3d_diameter_rules"]),
+                         recognize_holes_3d="false", treat_holes_3d="true")
     if "fillet_rows" in clean:
         requested.update(_fixed_rows_parameters(observed["parameters"], "fillet", clean["fillet_rows"]), treat_fillets="true")
     if "flange_2d_rules" in clean:
         requested.update(_flange_parameters(observed["parameters"], clean["flange_2d_rules"]), treat_flanges_2d="true")
-    if "chamfer_off" in clean or "chamfer_sharpen" in clean:
-        option = "sharpen" if "chamfer_sharpen" in clean else "off"
+    chamfer_option = next((key for key in CHAMFER_OPTIONS if key in clean), None)
+    if chamfer_option is not None:
         requested.update(_default_rule_parameters(observed["parameters"], "chamfer", {
-            "defeaturing": "true", "defeaturing_option": option,
+            "defeaturing": "true", "defeaturing_option": chamfer_option.removeprefix("chamfer_"),
         }), treat_chamfers="true")
     if "stamp_rows" in clean:
         requested.update(_fixed_rows_parameters(observed["parameters"], "stamp", clean["stamp_rows"]),
@@ -522,9 +608,9 @@ def _zone_widths(widths):
     return [float(width) for width in widths]
 
 
-def _diameter_rules(value):
-    if type(value) is not list or not 1 <= len(value) <= MAX_PARAMETER_ITEMS:
-        raise ValueError("round_hole_diameter_rules must contain 1–128 ordered rules")
+def _diameter_rules(value, label="round_hole_diameter_rules", *, max_items=MAX_PARAMETER_ITEMS):
+    if type(value) is not list or not 1 <= len(value) <= max_items:
+        raise ValueError(f"{label} must contain 1–{max_items} ordered rules")
     result = []
     for rule in value:
         _params(rule, ("min_diameter", "max_diameter", "nodes"), ("zone_widths",))
@@ -592,8 +678,8 @@ def _sharp_perimeter_request(value):
 def _audit(prepared, after, requested, *, structured_rules=False):
     errors = []
     requested_readback = {}
-    families = PARAMETER_FAMILIES if structured_rules else (
-        ("special_perimeter",) if "rule_special_perimeter" in requested else ()
+    families = PARAMETER_FAMILIES if structured_rules else tuple(
+        family for family in ("hole_3d", "special_perimeter") if f"rule_{family}" in requested
     )
     compound_names = {f"{kind}_{family}" for family in families for kind in ("rule", "treatment")}
     for name, expected in requested.items():
@@ -815,6 +901,16 @@ def execute(state, tool, params):
             raise ValueError("set diameter rules and the unrestricted Round rule in separate requests")
         clean["round_hole_diameter_rules"] = _diameter_rules(params["round_hole_diameter_rules"])
     supplied = clean["parameters"]
+    if "hole_3d_diameter_rules" in params:
+        if (
+            {"rule_hole_3d", "treatment_hole_3d"} & supplied.keys()
+            or supplied.get("treat_holes_3d", "true").casefold() != "true"
+            or supplied.get("recognize_holes_3d", "false").casefold() != "false"
+        ):
+            raise ValueError("hole_3d_diameter_rules require recognized holes and conflict with explicit Holes 3D rules or disabled treatment")
+        clean["hole_3d_diameter_rules"] = _diameter_rules(
+            params["hole_3d_diameter_rules"], "hole_3d_diameter_rules", max_items=MAX_HOLE_3D_DIAMETER_RULES,
+        )
     if round_hole_rule:
         if {HOLE_RULE, HOLE_TREATMENT} & supplied.keys() or supplied.get("treat_holes_2d", "true").casefold() != "true":
             raise ValueError("structured round-hole options conflict with explicit Holes 2D rules or disabled treatment")
@@ -826,6 +922,7 @@ def execute(state, tool, params):
         ("flange_2d_rules", "flange_2d", "treat_flanges_2d"),
         ("chamfer_off", "chamfer", "treat_chamfers"),
         ("chamfer_sharpen", "chamfer", "treat_chamfers"),
+        ("chamfer_split", "chamfer", "treat_chamfers"),
         ("stamp_rows", "stamp", "treat_stamps"),
         ("sharp_perimeter", "special_perimeter", "treat_special_perimeters"),
     ):
@@ -838,7 +935,7 @@ def execute(state, tool, params):
         clean["flange_2d_rules"] = _flange_rules(params["flange_2d_rules"])
     chamfer_options = [option for option in CHAMFER_OPTIONS if option in params]
     if len(chamfer_options) > 1:
-        raise ValueError("chamfer_off and chamfer_sharpen are mutually exclusive")
+        raise ValueError(f"{', '.join(chamfer_options)} are mutually exclusive")
     for option in chamfer_options:
         if params[option] is not True:
             raise ValueError(f"{option} must be true; omit it to leave the setting alone")

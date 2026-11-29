@@ -1,5 +1,10 @@
 # 更新记录
 
+## 2026-11-27 倒角切分与三维通孔规则（工作源码）
+
+- Batch Mesh 增加倒角 `split` 的 Session 配置和运行授权。
+- 三维通孔规则支持等径通孔、同档锥通孔和限定台阶通孔的周向节点与孔口环带。验收范围见[契约](docs/reference/batch-mesh.md#三维通孔按孔径分档)。
+
 ## 2026-11-27 原生 Batch Mesh 与壳特征规则（工作源码）
 
 - 新增命名 Session 创建、Session 参数配置、整 Part 壳网格和单 Feature Treatment 四个入口。工作源码注册 98 个工具。

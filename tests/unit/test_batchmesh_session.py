@@ -102,6 +102,8 @@ class BatchMeshSessionChecks(unittest.TestCase):
             "treat_chamfers": "false",
             "rule_hole_2d": ["shape=round", "diameter<20"],
             "treatment_hole_2d": ["nodes||16"],
+            "rule_hole_3d": ["default = true || active = true || treatment = 8"],
+            "treatment_hole_3d": ["8 || defeaturing = false || nodes_number = true || number_value = 16"],
             "rule_fillet": ["radius<3"],
             "treatment_fillet": ["rows||2"],
             "rule_chamfer": ["width<2"],
@@ -340,26 +342,78 @@ class BatchMeshSessionChecks(unittest.TestCase):
         self.assertIn("rows_option = specific", treatments[1])
         self.assertIn("rows_number = 4", treatments[1])
 
-    def test_chamfer_sharpen_updates_default_and_preserves_a_shared_filtered_treatment(self):
+    def test_chamfer_defeaturing_updates_default_and_preserves_a_shared_filtered_treatment(self):
         filtered_rule = "default = false || active = true || width = 1-2 || treatment = 4"
         old_treatment = "4 || name = manual || defeaturing = true || defeaturing_option = off"
-        self.batchmesh.parameters.update({
-            "rule_chamfer": [filtered_rule, "default = true || active = true || treatment = 4"],
-            "treatment_chamfer": old_treatment,
-        })
-        request = {**self.common, "chamfer_sharpen": True}
-        plan = self.run_operation("batchmesh_session_plan", request)
-        actual = self.run_operation("batchmesh_session_apply", {
-            **request, "expected_plan_sha256": plan["plan_sha256"],
-            "backup_path": str(self.root / "sharpen-backup.ansa"),
-        })
-        self.assertTrue(actual["ok"], actual["error"])
-        after = actual["parameters_after"]
-        self.assertEqual(after["treat_chamfers"], "true")
-        self.assertEqual(after["rule_chamfer"], [filtered_rule, "default = true || active = true || treatment = 5"])
-        self.assertEqual(after["treatment_chamfer"], [old_treatment, old_treatment.replace("4 ||", "5 ||").replace("off", "sharpen")])
+        for mode in ("sharpen", "split"):
+            with self.subTest(mode=mode):
+                self.batchmesh.parameters.update({
+                    "rule_chamfer": [filtered_rule, "default = true || active = true || treatment = 4"],
+                    "treatment_chamfer": old_treatment,
+                })
+                request = {**self.common, f"chamfer_{mode}": True}
+                plan = self.run_operation("batchmesh_session_plan", request)
+                actual = self.run_operation("batchmesh_session_apply", {
+                    **request, "expected_plan_sha256": plan["plan_sha256"],
+                    "backup_path": str(self.root / f"{mode}-backup.ansa"),
+                })
+                self.assertTrue(actual["ok"], actual["error"])
+                after = actual["parameters_after"]
+                self.assertEqual(after["treat_chamfers"], "true")
+                self.assertEqual(after["rule_chamfer"], [filtered_rule, "default = true || active = true || treatment = 5"])
+                new_treatment = old_treatment.replace("4 ||", "5 ||").replace("off", mode)
+                self.assertEqual(after["treatment_chamfer"], [old_treatment, new_treatment])
+                with self.assertRaisesRegex(ValueError, "mutually exclusive"):
+                    self.run_operation("batchmesh_session_plan", {**request, "chamfer_off": True})
         with self.assertRaisesRegex(ValueError, "mutually exclusive"):
-            self.run_operation("batchmesh_session_plan", {**request, "chamfer_off": True})
+            self.run_operation("batchmesh_session_plan", {**self.common, "chamfer_sharpen": True, "chamfer_split": True})
+
+    def test_hole_3d_updates_only_equivalent_range_and_preserves_shared_native_treatment(self):
+        original = session._compound_line({
+            **session.STRAIGHT_THROUGH_HOLE_FILTER, "diameter": "7.-9.", "treatment": "8",
+        })
+        other = "default = false || active = true || diameter = 11.-13. || treatment = 8"
+        self.batchmesh.parameters["rule_hole_3d"][:0] = [original, other]
+        request = {
+            **self.common,
+            "hole_3d_diameter_rules": [{
+                "min_diameter": 7, "max_diameter": 9, "nodes": 12, "zone_widths": [1.0, 1.5],
+            }],
+        }
+        plan = self.run_operation("batchmesh_session_plan", request)
+        result = self.run_operation("batchmesh_session_apply", {
+            **request, "expected_plan_sha256": plan["plan_sha256"],
+            "backup_path": str(self.root / "hole-3d-backup.ansa"),
+        })
+        self.assertTrue(result["ok"], result["error"])
+        after = result["parameters_after"]
+        rules, treatments = session._rule_group(after, "hole_3d")
+        self.assertEqual(len(rules), 3)
+        self.assertEqual(rules[1][2], other)
+        self.assertEqual(rules[2][0], "8")
+        self.assertEqual(treatments["8"][0]["number_value"], "16")
+        self.assertEqual(rules[0][1]["name"], "none")
+        self.assertEqual(rules[0][1]["straight"], "true")
+        self.assertEqual(rules[0][1]["blind"], "false")
+        fields = treatments[rules[0][0]][0]
+        self.assertEqual(fields["number_value"], "12")
+        self.assertEqual(fields["specific_zones"], "width = 1.0,width = 1.5")
+        self.assertEqual(after["treat_holes_3d"], "true")
+        self.assertEqual(after["recognize_holes_3d"], "false")
+
+    def test_hole_3d_diameter_rules_respect_remaining_session_capacity(self):
+        self.batchmesh.parameters["rule_hole_3d"].insert(
+            0, "default = false || active = true || name = original || treatment = 8",
+        )
+        tiers = [
+            {"min_diameter": 2 * index, "max_diameter": 2 * index + 1, "nodes": 12}
+            for index in range(127)
+        ]
+        request = {**self.common, "hole_3d_diameter_rules": tiers}
+        with self.assertRaisesRegex(ValueError, "capacity remaining"):
+            self.run_operation("batchmesh_session_plan", request)
+        plan = self.run_operation("batchmesh_session_plan", {**request, "hole_3d_diameter_rules": tiers[:-1]})
+        self.assertEqual(len(plan["requested_parameters"]["rule_hole_3d"]), 128)
 
     def test_flange_width_rules_build_exclusive_controls_and_preserve_default(self):
         self.batchmesh.parameters.update({

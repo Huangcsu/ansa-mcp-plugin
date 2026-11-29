@@ -93,6 +93,7 @@ def register(server, submit):
         time_limit_minutes: Annotated[int, Field(strict=True, ge=1, le=60)],
         allow_target_topology_changes: Annotated[bool, Field(strict=True)] = False,
         allow_chamfer_sharpen: Annotated[bool, Field(strict=True)] = False,
+        allow_chamfer_split: Annotated[bool, Field(strict=True)] = False,
         expected_plan_sha256: ExpectedPlanSha256 | None = None,
         backup_path: BackupPath | None = None,
         ttl_seconds: TTL = 300,
@@ -108,8 +109,11 @@ def register(server, submit):
         true 是已核实 Batch 内部拓扑行为的显式许可，将返回新增/删除/改变的目标
         entity refs，但组外、原 GRID/FE、Part Name/工程定义仍严格保护，且
         target_geometry_verified=false、geometry_status=not_verified。
-        执行已配置的倒角 sharpen 还需 allow_chamfer_sharpen=true，两项许可均须
-        用于 plan 和 apply。计划列出目标 Part 的候选倒角与其 FACE ID。
+        执行已配置的倒角 sharpen 或 split 分别还需 allow_chamfer_sharpen=true
+        或 allow_chamfer_split=true；两个请求标志可同时出现，后端按各自实际配置
+        检查授权。任一倒角授权为 true 时还须 allow_target_topology_changes=true，
+        所有许可均须用于 plan 和 apply。计划列出目标 Part 的候选倒角与其 FACE ID。
+        allow_chamfer_split=false 时不写入请求，以保持旧请求身份。
         """
         if allow_chamfer_sharpen and not allow_target_topology_changes:
             return reject(
@@ -118,6 +122,23 @@ def register(server, submit):
                 expected_target,
                 expected_model,
             )
+        if allow_chamfer_split and not allow_target_topology_changes:
+            return reject(
+                "allow_chamfer_split requires allow_target_topology_changes=true",
+                operation_id,
+                expected_target,
+                expected_model,
+            )
+        common = {
+            "deck": deck,
+            "session_id": session_id,
+            "part_ids": part_ids,
+            "time_limit_minutes": time_limit_minutes,
+            "allow_target_topology_changes": allow_target_topology_changes,
+            "allow_chamfer_sharpen": allow_chamfer_sharpen,
+        }
+        if allow_chamfer_split:
+            common["allow_chamfer_split"] = True
         if action == "plan":
             if expected_plan_sha256 is not None or backup_path is not None:
                 return reject(
@@ -128,14 +149,7 @@ def register(server, submit):
                 )
             return submit(
                 "batchmesh_run_plan",
-                {
-                    "deck": deck,
-                    "session_id": session_id,
-                    "part_ids": part_ids,
-                    "time_limit_minutes": time_limit_minutes,
-                    "allow_target_topology_changes": allow_target_topology_changes,
-                    "allow_chamfer_sharpen": allow_chamfer_sharpen,
-                },
+                common,
                 operation_id,
                 expected_target,
                 expected_model,
@@ -151,12 +165,7 @@ def register(server, submit):
         return submit(
             "batchmesh_run_apply",
             {
-                "deck": deck,
-                "session_id": session_id,
-                "part_ids": part_ids,
-                "time_limit_minutes": time_limit_minutes,
-                "allow_target_topology_changes": allow_target_topology_changes,
-                "allow_chamfer_sharpen": allow_chamfer_sharpen,
+                **common,
                 "expected_plan_sha256": expected_plan_sha256,
                 "backup_path": backup_path,
             },

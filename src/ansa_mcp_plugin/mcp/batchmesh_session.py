@@ -30,6 +30,7 @@ class RoundHoleDiameterRule(BaseModel):
 
 
 RoundHoleDiameterRules = Annotated[list[RoundHoleDiameterRule], Field(strict=True, min_length=1, max_length=128)]
+Hole3DDiameterRules = Annotated[list[RoundHoleDiameterRule], Field(strict=True, min_length=1, max_length=127)]
 FixedRows = Annotated[int, Field(strict=True, ge=1)]
 
 
@@ -85,6 +86,8 @@ BatchParameterName = Literal[
     "orientation_definition",
     "recognize_holes_2d",
     "treat_holes_2d",
+    "recognize_holes_3d",
+    "treat_holes_3d",
     "treat_fillets",
     "treat_chamfers",
     "treat_flanges_2d",
@@ -93,6 +96,8 @@ BatchParameterName = Literal[
     "treat_special_perimeters",
     "rule_hole_2d",
     "treatment_hole_2d",
+    "rule_hole_3d",
+    "treatment_hole_3d",
     "rule_fillet",
     "treatment_fillet",
     "rule_chamfer",
@@ -104,7 +109,7 @@ BatchParameterName = Literal[
     "rule_special_perimeter",
     "treatment_special_perimeter",
 ]
-PARAMETER_FAMILIES = ("hole_2d", "fillet", "chamfer", "flange_2d", "stamp", "special_perimeter")
+PARAMETER_FAMILIES = ("hole_2d", "hole_3d", "fillet", "chamfer", "flange_2d", "stamp", "special_perimeter")
 REPEATED_PARAMETERS = frozenset(f"{kind}_{family}" for family in PARAMETER_FAMILIES for kind in ("rule", "treatment"))
 
 
@@ -243,10 +248,12 @@ def register(server, submit):
         round_hole_nodes: RoundHoleNodes | None = None,
         round_hole_zone_widths: ZoneWidths | None = None,
         round_hole_diameter_rules: RoundHoleDiameterRules | None = None,
+        hole_3d_diameter_rules: Hole3DDiameterRules | None = None,
         fillet_rows: FixedRows | None = None,
         flange_2d_rules: Flange2DRules | None = None,
         chamfer_off: Literal[True] | None = None,
         chamfer_sharpen: Literal[True] | None = None,
+        chamfer_split: Literal[True] | None = None,
         stamp_rows: FixedRows | None = None,
         sharp_perimeter: SharpPerimeterTreatment | None = None,
         expected_plan_sha256: ExpectedPlanSha256 | None = None,
@@ -262,9 +269,14 @@ def register(server, submit):
         Session 卡片、成员 Part 和完整原参数。round_hole_nodes 支持固定的原生圆弧段节点数或 auto。
         round_hole_zone_widths 按从孔边向外的顺序设置每道 Washer Zone 宽度，采用模型长度单位。
         round_hole_diameter_rules 按输入顺序配置 Round 孔径区间，每档指定 nodes 与可选 zone_widths。
+        hole_3d_diameter_rules 使用相同孔径分档形状配置已识别的 Holes 3D。
+        异径直通孔的两端须按规则顺序命中同一档，台阶孔按 ANSA 已识别的各段处理。
+        原生 recognize_holes_3d 仅可省略或设为 false，treat_holes_3d 仅可省略或设为 true。
         flange_2d_rules 按翻边宽度筛选，各档指定固定跨宽 rows 或局部 target_length。
-        chamfer_off=True 和 chamfer_sharpen=True 分别设置倒角 Default 的 off 或 sharpen，二者互斥。
-        stamp_rows 为冲压 Default 设置固定行数。配置 sharpen 后，执行还需单独授权。
+        chamfer_off=True、chamfer_sharpen=True 和 chamfer_split=True 分别设置倒角
+        Default 的 off、sharpen 或 split，三者互斥。配置 sharpen 或 split 后，执行还需
+        分别提供对应的 run 授权；split 会改变目标 CAD/Feature 拓扑。
+        stamp_rows 为冲压 Default 设置固定行数。
         sharp_perimeter 配置锐边目标间距、保留已有间距或各向异性四边形边带。
         它替换此前该参数管理的分档，保留其他规则及 Default。与不分档的两个 Round 参数分次提交。
         fillet_rows 配置 Session 的 Default 圆角固定跨宽行数，已有筛选规则继续优先。
@@ -278,9 +290,17 @@ def register(server, submit):
         """
         unrestricted_round = round_hole_nodes is not None or round_hole_zone_widths is not None
         round_hole_rule = unrestricted_round or round_hole_diameter_rules is not None
-        structured_rules = round_hole_rule or any(
+        structured_rules = round_hole_rule or hole_3d_diameter_rules is not None or any(
             option is not None
-            for option in (fillet_rows, flange_2d_rules, chamfer_off, chamfer_sharpen, stamp_rows, sharp_perimeter)
+            for option in (
+                fillet_rows,
+                flange_2d_rules,
+                chamfer_off,
+                chamfer_sharpen,
+                chamfer_split,
+                stamp_rows,
+                sharp_perimeter,
+            )
         )
         if action == "read":
             if fields is None or parameters is not None or structured_rules:
@@ -330,6 +350,29 @@ def register(server, submit):
                         operation_id, expected_target, expected_model,
                     )
                 common["round_hole_diameter_rules"] = [rule.model_dump(exclude_none=True) for rule in round_hole_diameter_rules]
+        if hole_3d_diameter_rules is not None:
+            if parameters is not None and (
+                {"rule_hole_3d", "treatment_hole_3d"} & parameters.keys()
+                or parameters.get("treat_holes_3d", "true").casefold() != "true"
+                or parameters.get("recognize_holes_3d", "false").casefold() != "false"
+            ):
+                return reject(
+                    "structured Holes 3D options require existing recognized holes and enabled treatment "
+                    "without explicit Holes 3D rules",
+                    operation_id,
+                    expected_target,
+                    expected_model,
+                )
+            if any(rule.min_diameter >= rule.max_diameter for rule in hole_3d_diameter_rules):
+                return reject(
+                    "Holes 3D diameter rules require increasing bounds",
+                    operation_id,
+                    expected_target,
+                    expected_model,
+                )
+            common["hole_3d_diameter_rules"] = [
+                rule.model_dump(exclude_none=True) for rule in hole_3d_diameter_rules
+            ]
         if fillet_rows is not None:
             if parameters is not None and (
                 {"rule_fillet", "treatment_fillet"} & parameters.keys()
@@ -340,12 +383,18 @@ def register(server, submit):
                     operation_id, expected_target, expected_model,
                 )
             common["fillet_rows"] = fillet_rows
-        if chamfer_off is not None and chamfer_sharpen is not None:
-            return reject("chamfer_off and chamfer_sharpen are mutually exclusive", operation_id, expected_target, expected_model)
+        if sum(option is not None for option in (chamfer_off, chamfer_sharpen, chamfer_split)) > 1:
+            return reject(
+                "chamfer_off, chamfer_sharpen and chamfer_split are mutually exclusive",
+                operation_id,
+                expected_target,
+                expected_model,
+            )
         for option, value, family, flag in (
             ("flange_2d_rules", flange_2d_rules, "flange_2d", "treat_flanges_2d"),
             ("chamfer_off", chamfer_off, "chamfer", "treat_chamfers"),
             ("chamfer_sharpen", chamfer_sharpen, "chamfer", "treat_chamfers"),
+            ("chamfer_split", chamfer_split, "chamfer", "treat_chamfers"),
             ("stamp_rows", stamp_rows, "stamp", "treat_stamps"),
             ("sharp_perimeter", sharp_perimeter, "special_perimeter", "treat_special_perimeters"),
         ):
@@ -363,6 +412,8 @@ def register(server, submit):
             common["chamfer_off"] = chamfer_off
         if chamfer_sharpen is not None:
             common["chamfer_sharpen"] = chamfer_sharpen
+        if chamfer_split is not None:
+            common["chamfer_split"] = chamfer_split
         if stamp_rows is not None:
             if parameters is not None and parameters.get("stamps_apply_dm_representation", "off").casefold() != "off":
                 return reject("stamp_rows conflicts with applying a DM representation", operation_id, expected_target, expected_model)

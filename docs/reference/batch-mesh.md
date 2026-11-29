@@ -102,6 +102,27 @@
 
 划分前应核对目标 Part 的 Session 归属。ABAQUS 对照中，同一 Part 同时属于两个 Session 时，显式运行其中一个 Session 后仍观测到旧的孔周离散。两档命中和 Default 回退均在 Part 只属于一个 Session 的副本上通过实际网格验证。[圆孔分档验收](../acceptance.md#2026-11-26-圆孔分档与圆角固定行数)
 
+### 三维通孔按孔径分档
+
+`hole_3d_diameter_rules` 使用 ANSA 已识别的直通 `HOLE 3D` 特征。每档用模型长度单位填写 `min_diameter` 和 `max_diameter`，用 `nodes` 指定周向节点数或 `"auto"`，用可选的 `zone_widths` 按从孔口向外的顺序给出各道环带宽度。省略 `zone_widths` 时该档关闭环带。
+
+```json
+{
+  "hole_3d_diameter_rules": [
+    {"min_diameter": 7, "max_diameter": 9, "nodes": 12, "zone_widths": [1, 1.5]},
+    {"min_diameter": 11, "max_diameter": 13, "nodes": 20, "zone_widths": [2, 3]}
+  ]
+}
+```
+
+本请求中各档按输入顺序优先。孔径区间和直通筛选相同的既有规则在本次更新，同时保留其他规则的顺序、共享 Treatment 和原有 Default。一次最多输入 127 档，实际容量受保留的原生规则和 Treatment 数量限制。结构化输入与同族原生规则对、关闭 `treat_holes_3d` 或开启 `recognize_holes_3d` 互斥。用 `read` 核对 `rule_hole_3d`、`treatment_hole_3d` 和两个顶层开关，实际命中以孔口网格为准。
+
+- **等径圆通孔**按孔径应用原生规则。
+- **异径锥通孔**按 ANSA 卡片的两端孔径检查分档。涉及结构化规则时，两端从规则表前向后查找，首次命中须为同一档。例如 Ø8 和 Ø12 mm 的孔可使用 7–13 mm 档。如果同时配置上例的两条窄档，应将公共档排在它们之前。两端首档不同或仅一端命中时，Batch 在写入前拒绝运行。
+- **台阶通孔**在 ANSA 将台阶两段各识别为一个等径、直通的 `HOLE 3D` 时，可按各段孔径应用各自的原生规则。台阶肩面与孔壁的连接由 ANSA 生成。
+
+Batch 运行前检查原生参数回读和导出，拒绝启用填孔或沿环带切面。ANSA 划分时可分开周期孔壁，因此运行 `plan` 和 `apply` 均需 `allow_target_topology_changes=true`。结果回读 CAD 变更和组外保护。周向节点数、环带及孔壁共边以生成后的壳网格为准。[等径通孔验收](../acceptance.md#2026-11-27-三维直圆通孔分档与环带) · [锥孔与台阶孔验收](../acceptance.md#2026-11-27-三维锥孔与台阶通孔)
+
 ### 圆角固定行数
 
 `fillet_rows` 接受正整数，在目标 Session 启用 Fillet Treatment，并将 Default 设为原生 `rows_option=specific` 的固定跨宽行数。已有筛选规则继续优先。Default 与其他规则共用 Treatment 时，工具为 Default 使用独立 Treatment，以保留筛选规则。结构化固定行数关闭 Default 的去特征和强制偶数行。`fillet_rows` 可与圆孔分档一同提交，与显式 `rule_fillet`／`treatment_fillet` 或 `treat_fillets="false"` 互斥。
@@ -129,11 +150,19 @@
 
 ### 倒角锐化
 
-在 `ansa_batchmesh_session` 中提交 `chamfer_sharpen: true`，工具启用 Chamfer Treatment 并将 Default 设为原生 `sharpen`。已有按宽度或角度筛选的规则保留并继续优先。该参数与 `chamfer_off: true`、原生倒角规则对和 `treat_chamfers="false"` 互斥。
+在 `ansa_batchmesh_session` 中提交 `chamfer_sharpen: true`，工具启用 Chamfer Treatment 并将 Default 设为原生 `sharpen`。已有按宽度或角度筛选的规则保留并继续优先。该参数与 `chamfer_off: true`、`chamfer_split: true`、原生倒角规则对和 `treat_chamfers="false"` 互斥。
 
-执行锐化时，在 `ansa_batchmesh_run` 的 `plan` 和 `apply` 中均传入 `allow_chamfer_sharpen=true` 和 `allow_target_topology_changes=true`。计划要求原生参数回读与 Session 导出均包含启用的 `sharpen`，并列出目标 Part 的候选 `CHAMFER` 及其 `FACE` ID。实际规则命中由 ANSA 决定。应用需要同一计划 SHA 和新备份路径。`split` 和无法明确解析的去特征仍由执行门禁拒绝。
+执行锐化时，在 `ansa_batchmesh_run` 的 `plan` 和 `apply` 中均传入 `allow_chamfer_sharpen=true` 和 `allow_target_topology_changes=true`。计划要求原生参数回读与 Session 导出均包含启用的 `sharpen`，并列出目标 Part 的候选 `CHAMFER` 及其 `FACE` ID。实际规则命中由 ANSA 决定。应用需要同一计划 SHA 和新备份路径。执行门禁拒绝未单独授权的倒角去特征及无法明确解析的去特征。
 
 锐化可删除原倒角面并创建用于延伸邻接面的新面。运行回执包含目标拓扑变化及组外保护结果。对指定倒角的验收使用原始面、新锐边和两侧实际 FE 连接的独立回读。[锐化真机验收](../acceptance.md#2026-11-27-倒角-sharpen)
+
+### 倒角切分
+
+在 `ansa_batchmesh_session` 中提交 `chamfer_split: true`，工具启用 Chamfer Treatment 并将 Default 设为原生 `split`。已有按宽度或角度筛选的规则继续优先。该参数与 `chamfer_off: true`、`chamfer_sharpen: true`、原生倒角规则对和 `treat_chamfers="false"` 互斥。
+
+在 `ansa_batchmesh_run` 的 `plan` 和 `apply` 中均传入 `allow_chamfer_split=true` 和 `allow_target_topology_changes=true`。计划要求原生回读与导出中的倒角规则一致，且至少一条启用的规则引用 `split`。通过 `preconditions.chamfer_split_candidates` 列出目标 Part 中候选的倒角特征及面 ID。实际规则命中由 ANSA 决定。应用沿用计划 SHA 与新备份路径，通过 `target_topology_changes` 回读实际变化，并核对组外 Part 的实体归属。
+
+切分可在原倒角形面内创建新的 CAD 公共边。ANSA 可将切分后的 CAD 面归入同一个网格 Macro，壳单元可以跨越 CAD 切线。需要确定网格连接时，应核对实际单元边和节点。[切分真机验收](../acceptance.md#2026-11-27-倒角-split)
 
 ### 锐边间距与边带
 

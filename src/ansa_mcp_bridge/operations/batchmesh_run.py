@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import re
 import stat
@@ -22,8 +23,11 @@ from . import volume_meshing as volume
 
 _MAX_PARTS = 1000
 _TRUE_VALUES = frozenset({"true", "yes", "on", "1"})
+_BOOLEAN_VALUES = _TRUE_VALUES | {"false", "no", "off", "0"}
+_CHAMFER_MODES = frozenset({"off", "sharpen", "split"})
 _FEATURE_FAMILIES = {
     "treat_holes_2d": "hole_2d",
+    "treat_holes_3d": "hole_3d",
     "treat_fillets": "fillet",
     "treat_chamfers": "chamfer",
     "treat_stamps": "stamp",
@@ -106,8 +110,18 @@ def _chamfer_defeaturing_option(row: str) -> str | None:
     return fields.get("defeaturing_option", "").casefold() or None
 
 
-def _enabled_defeaturing(parameters: dict, export_text: str, *, allow_chamfer_sharpen: bool = False) -> str | None:
-    allowed_chamfer_options = {"off", "sharpen"} if allow_chamfer_sharpen else {"off"}
+def _enabled_defeaturing(
+    parameters: dict,
+    export_text: str,
+    *,
+    allow_chamfer_sharpen: bool = False,
+    allow_chamfer_split: bool = False,
+) -> str | None:
+    allowed_chamfer_options = {"off"}
+    if allow_chamfer_sharpen:
+        allowed_chamfer_options.add("sharpen")
+    if allow_chamfer_split:
+        allowed_chamfer_options.add("split")
     for flag_name, family in _FEATURE_FAMILIES.items():
         if not _flag(parameters.get(flag_name), flag_name):
             continue
@@ -122,12 +136,103 @@ def _enabled_defeaturing(parameters: dict, export_text: str, *, allow_chamfer_sh
     return None
 
 
-def _chamfer_sharpen_candidates(parameters: dict, export_text: str, part_ids: list[int], model: dict) -> list[dict]:
-    rows_by_source = _treatment_rows(parameters, export_text, "treatment_chamfer")
-    if not _flag(parameters.get("treat_chamfers"), "treat_chamfers") or not all(
-        any(_chamfer_defeaturing_option(row) == "sharpen" for row in rows) for rows in rows_by_source
+def _verified_chamfer_modes(parameters: dict, export_text: str) -> set[str]:
+    exported = {
+        key: _treatment_rows(parameters, export_text, key)[1]
+        for key in ("treat_chamfers", "rule_chamfer", "treatment_chamfer")
+    }
+    if not _flag(parameters["treat_chamfers"], "treat_chamfers") or not _flag(
+        exported["treat_chamfers"], "exported treat_chamfers",
     ):
-        raise ValueError("allow_chamfer_sharpen requires an enabled native sharpen setting in the Session readback and export")
+        raise ValueError("chamfer authorization requires enabled treatment in the Session readback and export")
+
+    binding = session_params._rule_group_binding(parameters, "chamfer")
+    if binding != session_params._rule_group_binding(exported, "chamfer"):
+        raise ValueError("native chamfer rules differ between the Session readback and export")
+    rules, _unused = binding
+    modes = set()
+    defaults = 0
+    for filters, _reference, treatment in rules:
+        default = filters.get("default", "").casefold()
+        active = filters.get("active", "").casefold()
+        defeaturing = treatment.get("defeaturing", "").casefold()
+        option = treatment.get("defeaturing_option", "").casefold()
+        if {default, active, defeaturing} - _BOOLEAN_VALUES:
+            raise ValueError("unreadable native chamfer rule or Treatment flag")
+        defaults += default in _TRUE_VALUES
+        if defeaturing in _TRUE_VALUES:
+            if option not in _CHAMFER_MODES:
+                raise ValueError("unreadable native chamfer defeaturing option")
+            if active in _TRUE_VALUES:
+                modes.add(option)
+    if defaults != 1:
+        raise ValueError("chamfer authorization requires one readable native Default rule")
+    return modes
+
+
+def _validate_hole_3d_run(
+    parameters: dict, export_text: str, model: dict, *, allow_target_topology_changes: bool,
+) -> None:
+    exported_flag = _treatment_rows(parameters, export_text, "treat_holes_3d")[1]
+    enabled = _flag(parameters["treat_holes_3d"], "treat_holes_3d")
+    if enabled != _flag(exported_flag, "exported treat_holes_3d"):
+        raise ValueError("Holes 3D activation differs between the Session readback and export")
+    if not enabled:
+        return
+
+    exported = {
+        key: _treatment_rows(parameters, export_text, key)[1]
+        for key in ("rule_hole_3d", "treatment_hole_3d", "recognize_holes_3d", "create_perims_on_zones")
+    }
+    binding = session_params._rule_group_binding(parameters, "hole_3d")
+    if binding != session_params._rule_group_binding(exported, "hole_3d"):
+        raise ValueError("Holes 3D rules differ between the Session readback and export")
+    rules, _unused = binding
+    active = [(fields, treatment) for fields, _, treatment in rules if fields.get("active") == "true"]
+    if any(treatment.get("zones") == "true" for _, treatment in active) and _flag(
+        exported["create_perims_on_zones"], "create_perims_on_zones",
+    ):
+        raise ValueError("Holes 3D zones require create_perims_on_zones=false")
+
+    ranges = [value for fields, _ in active if (value := session_params._hole_3d_straight_through_range(fields))]
+    if not ranges:
+        return
+    if _flag(parameters["recognize_holes_3d"], "recognize_holes_3d") or _flag(
+        exported["recognize_holes_3d"], "exported recognize_holes_3d",
+    ):
+        raise ValueError("Holes 3D diameter tiers require existing features and recognize_holes_3d=false")
+
+    holes = sorted(key for key in model["target_keys"] if key[0] == "HOLE 3D")
+    # Native Batch can split a periodic cylindrical wall during meshing.
+    if holes and not allow_target_topology_changes:
+        raise ValueError("Holes 3D diameter tiers require allow_target_topology_changes=true")
+    for hole in holes:
+        _, ident = hole
+        fields = model["rows"][hole]["fields"]
+        straight, blind = (str(fields.get(key, "")).casefold() for key in ("Straight", "Blind"))
+        if {straight, blind} - _BOOLEAN_VALUES:
+            raise ValueError(f"HOLE 3D {ident} has unreadable Straight or Blind fields")
+        if straight not in _TRUE_VALUES or blind in _TRUE_VALUES:
+            continue
+        diameters = [fields.get(key) for key in ("Diameter 1", "Diameter 2")]
+        if any(type(value) not in (float, int) or not math.isfinite(value) or value <= 0 for value in diameters):
+            raise ValueError(f"HOLE 3D {ident} has unreadable opening diameters")
+        smaller, larger = sorted(diameters)
+        if math.isclose(smaller, larger, rel_tol=1e-6) or all(
+            upper < smaller or larger < lower for lower, upper in ranges
+        ):
+            continue
+        # Both ends must select the same first structured tier. ANSA applies
+        # the native rule and controls the actual tube discretization.
+        small_tier, large_tier = (
+            next((bounds for bounds in ranges if bounds[0] <= diameter <= bounds[1]), None)
+            for diameter in (smaller, larger)
+        )
+        if small_tier is None or small_tier != large_tier:
+            raise ValueError(f"HOLE 3D {ident} requires both openings to match the same first diameter tier")
+
+
+def _chamfer_candidates(part_ids: list[int], model: dict, option: str) -> list[dict]:
     candidates = []
     for part_id in part_ids:
         features = model["parts"]["features_by_part"][("ANSAPART", part_id)]
@@ -139,7 +244,7 @@ def _chamfer_sharpen_candidates(parameters: dict, export_text: str, part_ids: li
                 raise ValueError(f"target CHAMFER {feature['entity']['id']} has no readable CAD FACE scope")
             candidates.append({"part_id": part_id, "feature_id": feature["entity"]["id"], "face_ids": face_ids})
     if not candidates:
-        raise ValueError("allow_chamfer_sharpen requires a recognized CHAMFER in the target Parts")
+        raise ValueError(f"allow_chamfer_{option} requires a recognized CHAMFER in the target Parts")
     return sorted(candidates, key=lambda item: (item["part_id"], item["feature_id"]))
 
 
@@ -516,24 +621,36 @@ def _validate_preconditions(
         raise ValueError("element_type must be Tria, Quad or Mixed")
     export_text = session["mesh_params"]["text"]
     allow_sharpen = clean["allow_chamfer_sharpen"]
-    defeaturing = _enabled_defeaturing(parameters, export_text, allow_chamfer_sharpen=allow_sharpen)
+    allow_split = clean.get("allow_chamfer_split", False)
+    defeaturing = _enabled_defeaturing(
+        parameters, export_text, allow_chamfer_sharpen=allow_sharpen, allow_chamfer_split=allow_split,
+    )
     if defeaturing is not None:
         raise ValueError(
             f"enabled {defeaturing} feature treatment uses defeaturing=true, "
             "which is outside this run contract"
         )
+    _validate_hole_3d_run(parameters, export_text, model,
+                          allow_target_topology_changes=clean["allow_target_topology_changes"])
     if _flag(parameters.get("treat_stamps"), "treat_stamps") and _single_native(
         parameters.get("stamps_apply_dm_representation"), "stamps_apply_dm_representation",
     ).casefold() != "off":
         raise ValueError("applying a Stamp DM representation is outside this run contract")
-    candidates = _chamfer_sharpen_candidates(parameters, export_text, clean["part_ids"], model) if allow_sharpen else []
+    candidates_by_option = {"chamfer_sharpen_candidates": [], "chamfer_split_candidates": []}
+    if allow_sharpen or allow_split:
+        active_modes = _verified_chamfer_modes(parameters, export_text)
+        for option, allowed in (("sharpen", allow_sharpen), ("split", allow_split)):
+            if allowed:
+                if option not in active_modes:
+                    raise ValueError(f"allow_chamfer_{option} requires an active native rule using {option}")
+                candidates_by_option[f"chamfer_{option}_candidates"] = _chamfer_candidates(clean["part_ids"], model, option)
     enabled_treatments = [
         name for name in _FEATURE_FLAGS if _flag(parameters.get(name), name)
     ]
     return {
         **scope,
         "enabled_feature_treatments": enabled_treatments,
-        "chamfer_sharpen_candidates": candidates,
+        **candidates_by_option,
         "allow_target_topology_changes": clean[
             "allow_target_topology_changes"
         ],
@@ -617,6 +734,7 @@ def _public_plan(prepared: dict, clean: dict) -> dict:
             "allow_target_topology_changes"
         ],
         "allow_chamfer_sharpen": clean["allow_chamfer_sharpen"],
+        "allow_chamfer_split": clean.get("allow_chamfer_split", False),
         "session_card": session["card"],
         "preconditions": prepared["preconditions"],
         "scope": {
@@ -807,6 +925,22 @@ def _scope_audit(
             "card, coordinate or engineering definition changed outside target: "
             + ", ".join(f"{kind} {ident}" for kind, ident in changed_outside[:20])
         )
+    before_members = before["parts"]["contents_by_part"]
+    changed_outside_membership = sorted(
+        key for key in (before_members.keys() | after_members.keys()) - selected
+        if before_members.get(key) != after_members.get(key)
+    )
+    if changed_outside_membership:
+        errors.append(
+            "entity membership changed outside target: "
+            + ", ".join(f"{kind} {ident}" for kind, ident in changed_outside_membership[:20])
+        )
+    shared_members = after["shared_members"]
+    if shared_members:
+        errors.append(
+            "target entities are now shared with an outside Part: "
+            + ", ".join(f"{kind} {ident}" for kind, ident in shared_members[:20])
+        )
 
     for key in sorted(selected):
         old = before["rows"].get(key)
@@ -957,7 +1091,7 @@ def _scope_audit(
 
     return {
         "errors": errors,
-        "outside_unchanged": not (changed_outside or outside_features),
+        "outside_unchanged": not (changed_outside or changed_outside_membership or shared_members or outside_features),
         "target_geometry_unchanged": not (target_deleted or target_changed),
         "target_topology_changed": bool(
             target_added
@@ -1107,6 +1241,8 @@ def _apply_prepared(
         ],
         "allow_chamfer_sharpen": clean["allow_chamfer_sharpen"],
         "chamfer_sharpen_candidates": prepared["preconditions"]["chamfer_sharpen_candidates"],
+        "allow_chamfer_split": clean.get("allow_chamfer_split", False),
+        "chamfer_split_candidates": prepared["preconditions"]["chamfer_split_candidates"],
         "plan_sha256": prepared["plan_sha256"],
         "api_called": False,
         "possible_effects": False,
@@ -1392,7 +1528,7 @@ def execute(state: Any, tool: str, params: dict) -> dict:
         raise ValueError("unsupported Batch Mesh run operation")
     applying = tool == "batchmesh_run_apply"
     required = ("deck", "session_id", "part_ids", "time_limit_minutes")
-    optional = ("allow_target_topology_changes", "allow_chamfer_sharpen")
+    optional = ("allow_target_topology_changes", "allow_chamfer_sharpen", "allow_chamfer_split")
     if applying:
         optional = (*optional, "expected_plan_sha256", "backup_path")
     params = _params(params, required, optional)
@@ -1405,10 +1541,15 @@ def execute(state: Any, tool: str, params: dict) -> dict:
     if type(allow_target_topology_changes) is not bool:
         raise ValueError("allow_target_topology_changes must be a boolean")
     allow_chamfer_sharpen = params.get("allow_chamfer_sharpen", False)
-    if type(allow_chamfer_sharpen) is not bool:
-        raise ValueError("allow_chamfer_sharpen must be a boolean")
-    if allow_chamfer_sharpen and not allow_target_topology_changes:
-        raise ValueError("allow_chamfer_sharpen requires allow_target_topology_changes=true")
+    allow_chamfer_split = params.get("allow_chamfer_split", False)
+    for option, allowed in (
+        ("allow_chamfer_sharpen", allow_chamfer_sharpen),
+        ("allow_chamfer_split", allow_chamfer_split),
+    ):
+        if type(allowed) is not bool:
+            raise ValueError(f"{option} must be a boolean")
+        if allowed and not allow_target_topology_changes:
+            raise ValueError(f"{option} requires allow_target_topology_changes=true")
     clean = {
         "deck": params["deck"],
         "session_id": catalog._positive_int(params["session_id"], "session_id"),
@@ -1417,6 +1558,8 @@ def execute(state: Any, tool: str, params: dict) -> dict:
         "allow_target_topology_changes": allow_target_topology_changes,
         "allow_chamfer_sharpen": allow_chamfer_sharpen,
     }
+    if allow_chamfer_split:
+        clean["allow_chamfer_split"] = True
     if applying:
         native._validate_digest(
             params["expected_plan_sha256"], "expected_plan_sha256"
