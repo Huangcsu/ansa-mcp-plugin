@@ -103,6 +103,7 @@ SOURCE_FILES = (
     "ansa_mcp_bridge/operations/batchmesh_session.py",
     "ansa_mcp_bridge/operations/batchmesh_session_create.py",
     "ansa_mcp_bridge/operations/feature_treatment.py",
+    "ansa_mcp_bridge/operations/hole_fill.py",
     "ansa_mcp_bridge/operations/batchmesh_run.py",
     "ansa_mcp_bridge/operations/batchmesh_shell.py",
     "ansa_mcp_bridge/operations/model_feature_recognition.py",

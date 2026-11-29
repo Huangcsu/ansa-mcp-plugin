@@ -161,6 +161,9 @@ def execute(state, tool, params):
     if tool in {"feature_treatment_plan", "feature_treatment_apply"}:
         from . import feature_treatment
         return feature_treatment.execute(state, tool, params)
+    if tool in {"hole_fill_plan", "hole_fill_apply"}:
+        from . import hole_fill
+        return hole_fill.execute(state, tool, params)
     if tool in {"batchmesh_run_plan", "batchmesh_run_apply"}:
         from . import batchmesh_run
         return batchmesh_run.execute(state, tool, params)

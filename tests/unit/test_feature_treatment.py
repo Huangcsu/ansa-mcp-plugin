@@ -134,6 +134,29 @@ class FeatureTreatmentBridgeTests(unittest.TestCase):
         self.assertIsNone(result["native_return"])
         self.assertEqual(same_context.call_count, 2)
 
+    def test_clear_uses_a_null_native_setting_and_preserves_unverified_status(self):
+        handler = types.SimpleNamespace(set_custom_treatment=Mock(return_value=None))
+        prepared = _prepared(handler)
+        params = {
+            "deck": 1, "part_id": 10, "feature_type": "HOLE 2D", "feature_id": 20,
+            "clear_treatment": True, "expected_plan_sha256": prepared["plan_sha256"],
+            "backup_path": "C:/tmp/backup.ansa",
+        }
+        with (
+            patch.object(feature_treatment.catalog, "_deck", return_value=1),
+            patch.object(feature_treatment, "_capture", return_value=prepared),
+            patch.object(feature_treatment.native, "_backup_preflight", return_value=("backup", "current", {})),
+            patch.object(feature_treatment.native, "_verify_backup", return_value={"verified": True}),
+            patch.object(feature_treatment.volume, "_same_context"),
+        ):
+            result = feature_treatment.apply(self.state, self.base, self.constants, params)
+        handler.set_custom_treatment.assert_called_once_with(
+            prepared["feature_entity"], {"treatment_hole_2d": None}, apply_treatment=False,
+        )
+        self.assertEqual(result["status"], "submitted_unverified")
+        self.assertTrue(result["cad_scope_verified"])
+        self.assertFalse(result["treatment_parameters_verified"])
+
     def test_native_exception_marks_possible_effects_without_retry_or_restore(self):
         setter = Mock(side_effect=RuntimeError("lost native reply"))
         handler = types.SimpleNamespace(set_custom_treatment=setter)
@@ -302,6 +325,19 @@ class FeatureTreatmentMcpTests(unittest.IsolatedAsyncioTestCase):
         await server.call_tool("ansa_feature_treatment", fillet)
         self.assertEqual(submitted[-1][0], "feature_treatment_plan")
         self.assertEqual(submitted[-1][1]["treatment_fillet"], FILLET_ROWS)
+        self.assertNotIn("treatment_hole_2d", submitted[-1][1])
+
+        clear = {**base, "operation_id": "treatment-clear", "clear_treatment": True}
+        count = len(submitted)
+        self.assertTrue((await server.call_tool("ansa_feature_treatment", clear)).isError)
+        del clear["treatment_hole_2d"]
+        self.assertTrue((await server.call_tool(
+            "ansa_feature_treatment", {**clear, "feature_type": "FILLET"},
+        )).isError)
+        self.assertEqual(len(submitted), count)
+        await server.call_tool("ansa_feature_treatment", clear)
+        self.assertEqual(submitted[-1][0], "feature_treatment_plan")
+        self.assertIs(submitted[-1][1]["clear_treatment"], True)
         self.assertNotIn("treatment_hole_2d", submitted[-1][1])
 
 

@@ -1,6 +1,6 @@
 # MCP 工具参考
 
-当前工作源码注册 99 个 MCP 工具。结构化网格、几何特征、受控 CONS 辅助曲线转换、原始 CONS 分段设置、有限六面 CAD Map、孔环源面准备及 MapBlock caps 设置的验收范围见[验收记录](acceptance.md)，尚未完成发行集成。工具的实际输入与输出 schema 由服务返回；下表提供能力入口，具体范围见对应参考。
+当前工作源码注册 100 个 MCP 工具。结构化网格、几何特征、受控 CONS 辅助曲线转换、原始 CONS 分段设置、有限六面 CAD Map、孔环源面准备及 MapBlock caps 设置的验收范围见[验收记录](acceptance.md)，尚未完成发行集成。工具的实际输入与输出 schema 由服务返回；下表提供能力入口，具体范围见对应参考。
 
 ## 当前入口
 
@@ -23,7 +23,7 @@
 | 结构化网格（22） | `ansa_mesh_interface_audit`、`ansa_mesh_block_plan`、`ansa_mesh_source_audit`、`ansa_geometry_partition_plan`、`ansa_geometry_partition_apply`、`ansa_mesh_sweep`、`ansa_mesh_provenance`、`ansa_mesh_evidence_page`、`ansa_mesh_seed_plan`、`ansa_mesh_sweep_prepare`、`ansa_geometry_features`、`ansa_geometry_boundary_prepare`、`ansa_mesh_seed_read`、`ansa_mesh_seed_apply`、`ansa_mesh_cad_map`、`ansa_geometry_sweep_candidates`、`ansa_mesh_map_block_inspect`、`ansa_mesh_map_block_prepare`、`ansa_mesh_map_blocks_prepare`、`ansa_mesh_map_block_fill`、`ansa_mesh_map_block_caps`、`ansa_mesh_annular_source_prepare` |
 | 机构（4） | `ansa_kinematics_body_create`、`ansa_kinematics_joint_create`、`ansa_kinematics_config_create`、`ansa_kinematics_inspect` |
 | 接触（1） | `ansa_contact_inspect` |
-| 几何（3） | `ansa_geometry_select`、`ansa_geometry_preview`、`ansa_geometry_delete` |
+| 几何（4） | `ansa_geometry_select`、`ansa_geometry_preview`、`ansa_geometry_delete`、`ansa_hole_fill` |
 | 检查（6） | `ansa_check_run`、`ansa_mesh_check`、`ansa_mesh_failed_elements`、`ansa_mesh_intersections`（SHELL 或 CHEXA8/CPENTA6 SOLID）、`ansa_mesh_penetrations`、`ansa_rigid_dependencies` |
 | 分析类型网格质量（4） | `ansa_mesh_quality_report`、`ansa_mesh_quality_page`、`ansa_mesh_quality_locate`、`ansa_mesh_quality_repair` |
 | 脚本与 API（3） | `ansa_script_validate`、`ansa_script_execute`、`ansa_api_reference` |
@@ -38,7 +38,9 @@
 
 `ansa_model_features_recognize` 在显式 Part 上执行 [Shell／Solid 原生特征识别](reference/model-features.md#受控特征识别)。默认只读计划，应用核对计划指纹、写前备份及识别结果。Shell 模式单选 Ribs 2D 时支持显式壳网格输入。
 
-整 Part 初始壳网格使用 [`ansa_batchmesh_shell`](reference/batch-mesh.md#整-part-初始壳网格)。Batch Mesh 另提供命名 Session 创建、特征规则配置、单 Feature Treatment 及受控执行。见 [Batch Mesh 契约](reference/batch-mesh.md)。
+整 Part 初始壳网格使用 [`ansa_batchmesh_shell`](reference/batch-mesh.md#整-part-初始壳网格)。Batch Mesh 另提供命名 Session 创建、特征规则配置、单 Feature Treatment 及受控执行。Round 圆孔支持设置、覆盖和清除实例规则，完整实例参数的读取仍待核实。见 [Batch Mesh 契约](reference/batch-mesh.md)。
+
+`ansa_hole_fill` 在显式 Part 范围内按孔径预览和填充已识别的圆形内孔，支持排除 Feature。见[按直径阈值填小孔](reference/batch-mesh.md#按直径阈值填小孔)。
 
 ## 使用契约
 
@@ -89,4 +91,4 @@
 | [任务、脚本及 API](reference/tasks-api.md) | 状态、幂等、取消、恢复、日志、记忆和脚本 |
 | [验证范围](acceptance.md) | 当前环境、既有证据和未验证范围 |
 
-旧 79 项统计迁移功能，当前 94 项统计工作源码注册的接口。历史入口对应见[迁移映射](reference/legacy-mapping.md)和机器可读 [tool-mapping.json](tool-mapping.json)，完整 schema 以服务返回为准。
+旧 79 项统计迁移功能，当前 100 项统计工作源码注册的接口。历史入口对应见[迁移映射](reference/legacy-mapping.md)和机器可读 [tool-mapping.json](tool-mapping.json)，完整 schema 以服务返回为准。

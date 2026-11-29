@@ -1,6 +1,6 @@
 # Features 与原生 Batch Mesh 接入方案
 
-更新：2026-11-27。用户提出基于已有 Feature 识别增加 ANSA Batch Mesh，并为各个 Feature 配置网格规则。本方案承接[架构与执行约束](../architecture.md)。工作源码已接入命名 Session 创建与 Part 分配、既有 Session 参数、单 Round 孔与限定 FILLET 的 Treatment 提交及单 Session 执行。当前范围见[Batch Mesh 契约](batch-mesh.md)。显式场景树编辑、倒角实例、完整参数读取与清除仍待核查。
+更新：2026-11-27。用户提出基于已有 Feature 识别增加 ANSA Batch Mesh，并为各个 Feature 配置网格规则。本方案承接[架构与执行约束](../architecture.md)。工作源码已接入命名 Session 创建与 Part 分配、既有 Session 参数、单 Round 孔与限定 FILLET 的 Treatment 提交及单 Session 执行。当前范围见[Batch Mesh 契约](batch-mesh.md)。显式场景树编辑、倒角实例、完整实例参数读取仍待核查。
 
 ## 可行性与范围
 
@@ -93,7 +93,7 @@ B0可并行核对会话规则与实例规则。B1可独立交付，但其能力�
 
 ## 当前结论与未完成项
 
-2026-11-17 已接入 Session 成对规则参数读写、单 Round 孔规则提交和单 Session 执行。2026-11-18 已接入命名 Session 创建与 Part 分配，验证了 Round 孔规则覆盖与限定圆角固定行数。完整实例读取及清除的 Python API 仍待查明。Batch 执行使用显式拓扑策略并回读实际变化。Macro Join/Release 单独排期。证据见[验收记录](../acceptance.md)。
+2026-11-17 已接入 Session 成对规则参数读写、单 Round 孔规则提交和单 Session 执行。2026-11-18 已接入命名 Session 创建与 Part 分配，验证了 Round 孔规则覆盖与限定圆角固定行数。完整实例读取的 Python API 仍待查明。Batch 执行使用显式拓扑策略并回读实际变化。Macro Join/Release 单独排期。证据见[验收记录](../acceptance.md)。
 
 2026-11-26 的壳 Batch Session 扩展先验收圆孔分档和圆角固定行数，随后通过第二批二维翻边宽度筛选及固定行数／目标尺寸、第三批倒角 `off` 及平顶冲压固定行数、第四批锐边间距／Freeze 及边带。尾缘和三维孔按专项需求排期，锐化、切分、冲压移除及 DM 表示应用按独立几何操作验收。入口见 [Batch Mesh 参数契约](batch-mesh.md#二维翻边按宽度配置)，有限夹具证据见 [第二至第四批验收](../acceptance.md#2026-11-26-二维翻边倒角冲压与特殊周界)。
 
@@ -102,3 +102,7 @@ B0可并行核对会话规则与实例规则。B1可独立交付，但其能力�
 2026-11-27 接入已识别三维直圆通孔的孔径分档、周向节点数和孔口环带。独立 ABAQUS 夹具核对两档命中、Default 回退、上下孔口和孔壁的共边，以及保存重开。沿环带切面、填孔和盲孔仍按专项需求排期。[三维孔契约](batch-mesh.md#三维通孔按孔径分档)
 
 2026-11-27 扩展原生三维通孔分档，开放两端首次命中同一档的锥通孔，并验收由 ANSA 识别为两个等径特征的台阶通孔。两类孔均通过公开 MCP 运行，实测两端孔口、环带、孔壁共边和保存重开。[锥孔与台阶孔验收](../acceptance.md#2026-11-27-三维锥孔与台阶通孔)
+
+2026-11-27 通过 `ansa_feature_treatment` 接入单圆孔实例覆盖清除。NASTRAN 双孔夹具确认目标孔回到 Session 默认、另一孔仍用原覆盖，并验证保存重开。[验收记录](../acceptance.md#2026-11-27-单圆孔-treatment-清除)
+
+ANSA 2026.1.0 的 Python 接口尚未找到可直接读回实例规则或确认其绑定状态的入口。双孔已有壳网格探针验证了 `FeatureHandler.apply_treatment([feature])` 能改变目标孔周节点数，但同一板远离孔口的壳网格也有变化。已有网格的局部应用继续以可证明的作用范围、邻区连接和保存重开为开放条件。[原生探针结果](../acceptance.md#2026-11-27-单圆孔-treatment-实例读取与局部应用探针)

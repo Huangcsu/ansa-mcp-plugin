@@ -25,7 +25,7 @@ READ_ONLY_TOOLS = frozenset({
     "mesh_scope_read",
     "model_features_recognize_plan",
     "batchmesh_session_read", "batchmesh_session_plan", "batchmesh_session_create_plan",
-    "feature_treatment_plan",
+    "feature_treatment_plan", "hole_fill_plan",
     "batchmesh_run_plan",
     "batchmesh_shell_plan",
     "rigid_dependencies",
@@ -38,7 +38,7 @@ MODEL_CHANGE_TOOLS = frozenset({"model_new", "model_open", "model_import", "benc
 TASK_TOOLS = READ_ONLY_TOOLS | MODEL_CHANGE_TOOLS | frozenset({
     "grid_create", "grid_update", "grid_delete", "model_save", "model_features_recognize",
     "batchmesh_session_apply", "batchmesh_session_create_apply",
-    "feature_treatment_apply",
+    "feature_treatment_apply", "hole_fill_apply",
     "batchmesh_run_apply",
     "batchmesh_shell_apply",
     "entity_create", "entity_update", "entity_delete", "script_execute", "entity_visibility",

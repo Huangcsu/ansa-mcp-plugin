@@ -56,6 +56,7 @@ def register(server, submit):
         backup_path: BackupPath | None = None,
         ttl_seconds: TTL = 300,
         treatment_fillet: TreatmentPayload | None = None,
+        clear_treatment: Literal[True] | None = None,
     ) -> Annotated[CallToolResult, ToolResult]:
         """为单个原生 Feature 规划或提交自定义 Treatment。
 
@@ -65,8 +66,10 @@ def register(server, submit):
         字符串，非空单行且 UTF-8 不超过 16 KiB。默认只读 plan，apply 需要计划 SHA
         和新备份路径。Round 孔的重复提交已验证可覆盖已有规则。
 
+        Round 孔也可单独传 clear_treatment=true，清除实例覆盖，使后续 Batch
+        使用适用的 Session 规则。清除与两个 Treatment 字符串互斥。
         固定调用 set_custom_treatment(..., apply_treatment=False)。成功提交返回
-        submitted_unverified，完整实例参数读取和清除仍待核实。实际网格效果需在
+        submitted_unverified，完整实例参数仍无法直接读回。实际网格效果需在
         后续显式 Batch 任务中回读。超时或异常后先查询原 operation_id。
         """
         treatments = {
@@ -77,7 +80,9 @@ def register(server, submit):
         }
         expected_field = "treatment_fillet" if feature_type == "FILLET" else "treatment_hole_2d"
         error = None
-        if treatments.keys() != {expected_field}:
+        if clear_treatment is not None and (feature_type != "HOLE 2D" or treatments):
+            error = "clear_treatment requires HOLE 2D and cannot be combined with a Treatment string"
+        elif clear_treatment is None and treatments.keys() != {expected_field}:
             error = f"{feature_type} requires only {expected_field}"
         elif action == "plan" and (expected_plan_sha256 is not None or backup_path is not None):
             error = "plan does not accept expected_plan_sha256 or backup_path"
@@ -103,6 +108,8 @@ def register(server, submit):
             "feature_id": feature_id,
             **treatments,
         }
+        if clear_treatment is True:
+            params["clear_treatment"] = True
         if action == "plan":
             tool = "feature_treatment_plan"
         else:

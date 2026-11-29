@@ -102,6 +102,18 @@
 
 划分前应核对目标 Part 的 Session 归属。ABAQUS 对照中，同一 Part 同时属于两个 Session 时，显式运行其中一个 Session 后仍观测到旧的孔周离散。两档命中和 Default 回退均在 Part 只属于一个 Session 的副本上通过实际网格验证。[圆孔分档验收](../acceptance.md#2026-11-26-圆孔分档与圆角固定行数)
 
+### 按直径阈值填小孔
+
+日常可直接说“把当前模型里左侧安装支架上直径小于 5 mm 的圆孔填掉，先列候选”。调用方可按零件名查询原生 Part，再把查到的 ID 交给工具。若明确说“整个当前模型”，先列出满足契约的零件和候选孔。只有阈值、且目标可能涉及多个零件时，先列候选范围再确认。需要按孔位保留时，可用特征回读确认对应的 Feature，再传入排除列表。
+
+`ansa_hole_fill` 在壳网格生成前处理显式 `part_ids` 内已识别的圆形 `HOLE 2D`。先识别选定的 CAD Part，再用 `action="plan"` 预览候选。NASTRAN 可用 [MCP 特征识别](model-features.md#受控特征识别)，也可在 ANSA 原生 Features 中准备已识别的 Part。填孔适用 NASTRAN 和 ABAQUS，目标 Part 须无既有 FE。每次最多传入 100 个 Part，计划最多选中 100 个小孔。
+
+`max_diameter` 为正数，使用模型长度单位，只有原生卡片 `Diam./Size` 严格小于阈值的孔才可进入候选。例如模型使用 mm 时，传 `max_diameter=5` 表示填 ANSA 回读孔径小于 5 mm 的孔。原生识别值可能与名义尺寸略有偏差，计划会列出实际比较值。用 `exclude_feature_ids` 保留已知的安装孔、连接孔或其他功能孔。原生标记为连接、邻近或已有 Washer、Fill、Patch 的孔会跳过，计划给出跳过原因。连接相关识别能力取决于当前模型和已有特征标记。
+
+首版处理同一张未冻结、未链接且不属于 VOLUME 的 CAD 面所拥有的内部孔边界。计划返回孔 ID、实际孔径、宿主 FACE 与 CONS，`apply_available=false` 表示无可填的候选。执行传相同的范围、阈值和排除列表，并附上计划 SHA 与新的绝对 `.ansa` 备份路径。
+
+应用用已核对的 CONS 调用一次原生 `base.FillHoleGeom`，允许原生扩展宿主面。成功以独立回读确认计划内孔及原 CONS 消失、宿主面的内边界减少、其余 CAD/FE 和 Part／Feature 归属受保护为准。操作完成后可另行执行 Batch Mesh。若原生改动超出计划支持的宿主面扩展，回执报告部分或未知效果，按写前备份和原任务处理。
+
 ### 三维通孔按孔径分档
 
 `hole_3d_diameter_rules` 使用 ANSA 已识别的直通 `HOLE 3D` 特征。每档用模型长度单位填写 `min_diameter` 和 `max_diameter`，用 `nodes` 指定周向节点数或 `"auto"`，用可选的 `zone_widths` 按从孔口向外的顺序给出各道环带宽度。省略 `zone_widths` 时该档关闭环带。
@@ -181,11 +193,11 @@ Batch 运行前检查原生参数回读和导出，拒绝启用填孔或沿环�
 
 ## 单 Feature 自定义规则
 
-`ansa_feature_treatment` 默认 `action="plan"`，显式 `apply` 需要计划 SHA 和新备份。以 `part_id + feature_type + feature_id` 定位，每次提供与类别对应的一项完整原生字符串。字符串须为非空单行，UTF-8 不超过 16 KiB。
+`ansa_feature_treatment` 默认 `action="plan"`，显式 `apply` 需要计划 SHA 和新备份。以 `part_id + feature_type + feature_id` 定位。设置或覆盖时提供与类别对应的一项完整原生字符串，须为非空单行且 UTF-8 不超过 16 KiB。
 
 | 目标 | 参数与范围 |
 | --- | --- |
-| `HOLE 2D` | `treatment_hole_2d`。目标的 `Shape` 须为 `Round`，已验证可提交新规则覆盖既有规则。 |
+| `HOLE 2D` | 目标的 `Shape` 须为 `Round`。`treatment_hole_2d` 设置或覆盖实例规则，`clear_treatment=true` 清除实例覆盖。清除请求须省略两个 Treatment 字符串。 |
 | `FILLET` | `treatment_fillet`。仅限一张未网格的完整 CAD FACE 宏，使用固定行数。 |
 
 圆角可从 `ansa_batchmesh_session` 读出一条完整的原生 `treatment_fillet` 串，保留原生编号及字段，设 `rows = true`、`rows_option = specific` 和正整数 `rows_number`。关闭去特征、长度控制、自定义畸变和强制偶数行，并保留这些关闭项的原生缺省子字段。启用 `Existing Features = Keep` 及圆角处理后，Batch 才能使用实例规则。最终分段需检查实际网格，原生 Batch 可能进一步调整离散。
@@ -202,7 +214,7 @@ handler.set_custom_treatment(
 
 该方法已在本机 ANSA 2026.1.0 核实。工具只提交配置，计划绑定当前模型身份、可观察的 Feature 卡片、成员和完整 CAD/FE 范围。完整实例规则目前无法直接读回，恢复原规则依赖本次模型备份。
 
-ANSA 用户手册在 Features 窗口的圆孔右键菜单 `Mesh Treatment` 下列出 `Edit` 和 `Clear`。公开 MCP 暂未找到对应的完整参数读取与单实例清除入口。原生 setter 拒绝空字符串，`FeatureHandler.clear()` 的作用范围是 Part 下的几何 Features。
+清除时，工具向同一原生方法传入 `{"treatment_hole_2d": None}`，并设置 `apply_treatment=False`。目标孔在下一次 Batch 中按适用的 Session 规则处理，其他孔的独立覆盖保留。NASTRAN 双孔夹具已验证清除一个覆盖并保存重开后，孔周节点数由 10、12 变为 16、12。ANSA 的 `Mesh Treatment → Edit` 可在 GUI 查看规则。当前运行时尚未找到可靠的 Python 完整读回入口。[单圆孔清除验收](../acceptance.md#2026-11-27-单圆孔-treatment-清除)
 
 成功回包中的含义如下：
 

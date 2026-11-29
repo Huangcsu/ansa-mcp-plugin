@@ -101,7 +101,7 @@ def _normalize(params, *, applying):
     required = ("deck", "part_id", "feature_type", "feature_id")
     if applying:
         required += ("expected_plan_sha256", "backup_path")
-    _params(params, required, tuple(_TREATMENT_FIELDS.values()))
+    _params(params, required, (*_TREATMENT_FIELDS.values(), "clear_treatment"))
     deck = native._positive_int(params["deck"], "deck")
     part_id = native._positive_int(params["part_id"], "part_id")
     feature_id = native._positive_int(params["feature_id"], "feature_id")
@@ -109,14 +109,23 @@ def _normalize(params, *, applying):
     if type(feature_type) is not str or feature_type not in _TREATMENT_FIELDS:
         raise ValueError("Feature Treatment supports only HOLE 2D or FILLET")
     field = _TREATMENT_FIELDS[feature_type]
-    if set(params).intersection(_TREATMENT_FIELDS.values()) != {field}:
-        raise ValueError(f"{feature_type} requires only {field}")
+    provided = set(params).intersection(_TREATMENT_FIELDS.values())
+    if "clear_treatment" in params:
+        if params["clear_treatment"] is not True or feature_type != "HOLE 2D" or provided:
+            raise ValueError("clear_treatment=true requires HOLE 2D without a Treatment string")
+        # The native setter removes this Feature's binding when the one mesh
+        # parameter has a null value and immediate mesh application is disabled.
+        value = None
+    else:
+        if provided != {field}:
+            raise ValueError(f"{feature_type} requires only {field}")
+        value = _treatment(params[field], field)
     clean = {
         "deck": deck,
         "part_id": part_id,
         "feature_type": feature_type,
         "feature_id": feature_id,
-        field: _treatment(params[field], field),
+        field: value,
     }
     if applying:
         clean["expected_plan_sha256"] = native._validate_digest(
