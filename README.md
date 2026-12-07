@@ -136,6 +136,8 @@ Windows 路径可使用 `/` 或转义后的 `\\`；占位符不会自动展开�
 
 ## 使用示例
 
+从干净 STEP 开始进行复杂件半自动分块时，可用 `ansa_cad_partition` 调用 CadQuery/OpenCascade 试切并检查共享拓扑。要使用独立 CAD Python，在 MCP 启动参数里加 `--cad-python` 和绝对 Python 路径。见[外部 STEP 分块](docs/reference/cad-partition.md)。
+
 描述任务时，给出目标实体、单位与工程参数，便于 AI 选择工具并核对结果。
 
 **了解模型**

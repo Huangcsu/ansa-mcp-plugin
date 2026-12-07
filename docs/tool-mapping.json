@@ -1,7 +1,7 @@
 {
   "date": "2026-11-27",
   "legacy_core_count": 79,
-  "current_mcp_tool_count": 104,
+  "current_mcp_tool_count": 105,
   "mapping_status_counts": {
     "accepted": 79,
     "partial": 0,

@@ -23,7 +23,7 @@ Vector = tuple[FiniteFloat, FiniteFloat, FiniteFloat]
 TTL = Annotated[int, Field(ge=0, le=86400)]
 
 
-def create_server(service, *, tool_profile="full"):
+def create_server(service, *, tool_profile="full", cad_python=None):
     server = FastMCP("ANSA MCP Plugin")
 
     @server.tool(name="ansa_connection_status", structured_output=True)
@@ -228,6 +228,8 @@ def create_server(service, *, tool_profile="full"):
     register_structured_meshing(server, submit)
     from .mcp.logs import register as register_logs
     register_logs(server, service)
+    from .mcp.cad_partition import register as register_cad_partition
+    register_cad_partition(server, cad_python)
     apply_tool_profile(server, tool_profile)
     return server
 
@@ -235,6 +237,8 @@ def create_server(service, *, tool_profile="full"):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runtime-home", default=os.environ.get("ANSA_MCP_PLUGIN_HOME"))
+    parser.add_argument("--cad-python", default=os.environ.get("ANSA_MCP_CAD_PYTHON"),
+                        help="Absolute path to Python with CadQuery/OCP for external STEP partition")
     parser.add_argument("--tool-profile", choices=TOOL_PROFILES, default="full",
                         help="Select the MCP frontend tool set (default: full)")
     parser.add_argument("--direct-backend", action="store_true",
@@ -245,7 +249,7 @@ def main(argv=None):
     service = None
     try:
         service = RecoverableService(args.runtime_home) if args.direct_backend else SharedService(args.runtime_home)
-        create_server(service, tool_profile=args.tool_profile).run(transport="stdio")
+        create_server(service, tool_profile=args.tool_profile, cad_python=args.cad_python).run(transport="stdio")
         return 0
     except Exception as exc:
         print("ANSA MCP backend: " + str(exc), file=sys.stderr)

@@ -17,7 +17,7 @@ class ToolProfileTests(IsolatedAsyncioTestCase):
         self.assertIn("ansa_mesh_surface_remesh", surface_entries)
         feature_reads = {"ansa_model_features_status", "ansa_model_features_list"} & full.keys()
         expected_by_profile = {
-            "geometry": {"ansa_model_import", "ansa_hole_fill", "ansa_geometry_partition_apply"},
+            "geometry": {"ansa_model_import", "ansa_hole_fill", "ansa_geometry_partition_apply", "ansa_cad_partition"},
             "surface-mesh": {"ansa_batchmesh_shell", "ansa_mesh_seed_read"} | surface_entries,
             "volume-mesh": {"ansa_mesh_volume", "ansa_mesh_map_block_fill", "ansa_mesh_seed_read"},
         }

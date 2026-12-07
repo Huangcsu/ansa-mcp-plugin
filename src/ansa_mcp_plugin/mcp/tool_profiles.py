@@ -44,6 +44,7 @@ _MESH_TOOLS = frozenset({
 
 _GEOMETRY_TOOLS = frozenset({
     "ansa_model_import",
+    "ansa_cad_partition",
     "ansa_geometry_select",
     "ansa_geometry_preview",
     "ansa_geometry_delete",
