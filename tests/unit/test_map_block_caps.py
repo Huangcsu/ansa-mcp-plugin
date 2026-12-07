@@ -212,7 +212,7 @@ class MapBlockCapsTests(unittest.TestCase):
         self.assertTrue(result["scope_verified"])
         self.assertFalse(result["recovery_required"])
 
-    def test_any_existing_solid_is_rejected_before_caps_write(self):
+    def test_existing_neighbor_solid_is_protected_and_target_membership_is_rejected(self):
         captured = _capture(
             {"master": [1], "slave": [4], "round": [2, 3, 5, 6]},
             {"Cap1_FACE_list": [1], "Cap2_FACE_list": [4]},
@@ -220,6 +220,7 @@ class MapBlockCapsTests(unittest.TestCase):
         captured["scope"]["entities"].append(
             {"entity": {"type": "SOLID", "id": 90}, "fields": {"PID": 1}}
         )
+        captured["scope"]["entities"][1]["solid_ids"] = [90]
         mesh = SimpleNamespace(
             DefineCaps=Mock(), GetVolumeBoundary=Mock(), GetMapVolumeBoundaries=Mock()
         )
@@ -233,12 +234,13 @@ class MapBlockCapsTests(unittest.TestCase):
             patch.object(caps.inspection, "_deck", return_value=1),
             patch.object(caps.native, "_check_nastran"),
             patch.object(caps, "_capture", return_value=captured),
-            self.assertRaisesRegex(ValueError, "no existing SOLID"),
         ):
-            caps.preflight(
-                SimpleNamespace(assert_main=Mock()), Mock(), mesh,
-                SimpleNamespace(NASTRAN=1), params,
-            )
+            args = (SimpleNamespace(assert_main=Mock()), Mock(), mesh, SimpleNamespace(NASTRAN=1), params)
+            prepared = caps.preflight(*args)
+            self.assertEqual(caps.public_plan(prepared)["protected_solid_count"], 1)
+            captured["scope"]["entities"][0]["solid_ids"] = [90]
+            with self.assertRaisesRegex(ValueError, "must not contain already-filled"):
+                caps.preflight(*args)
         mesh.DefineCaps.assert_not_called()
 
     def test_scope_change_outside_target_caps_fails_closed(self):

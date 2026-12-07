@@ -1,11 +1,12 @@
-"""Mesh faces and remove explicitly selected shell entities."""
+"""Mesh faces, remesh existing shells and manage mesh settings."""
 
+from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from mcp.types import CallToolResult
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
-from .schemas import ExpectedModel, ExpectedTarget, ToolError, ToolResult
+from .schemas import ExpectedModel, ExpectedTarget, ToolError, ToolResult, _forbid_extra_arguments
 
 OperationId = Annotated[str, Field(min_length=1, max_length=128)]
 TTL = Annotated[int, Field(ge=0, le=86400)]
@@ -16,6 +17,22 @@ TargetLength = Annotated[float, Field(gt=0, allow_inf_nan=False)]
 SettingValue = Annotated[str, Field(strict=True, min_length=1, max_length=128)]
 AbsoluteLength = Annotated[float, Field(strict=True, gt=0, allow_inf_nan=False)]
 Deck = Annotated[int, Field(strict=True)]
+RemeshDeck = Annotated[int, Field(strict=True, ge=1)]
+RemeshTargetLength = Annotated[float, Field(strict=True, gt=0, allow_inf_nan=False)]
+
+
+def _absolute_ansa_path(value):
+    path = Path(value)
+    if not path.is_absolute() or path.suffix.casefold() != ".ansa":
+        raise ValueError("backup_path must be an absolute .ansa file path")
+    return value
+
+
+BackupPath = Annotated[
+    str,
+    Field(strict=True, min_length=1),
+    AfterValidator(_absolute_ansa_path),
+]
 
 
 class FaceMeshCondition(BaseModel):
@@ -270,6 +287,73 @@ def register(server, original_submit):
             "element_type": element_type,
             "deck": deck,
         }, operation_id, expected_target, expected_model, ttl_seconds)
+
+    @server.tool(structured_output=True)
+    def ansa_mesh_surface_remesh(
+        operation_id: OperationId,
+        expected_target: ExpectedTarget,
+        expected_model: ExpectedModel,
+        faces: FaceConditions,
+        deck: RemeshDeck,
+        method: Literal["remesh_existing", "remesh_by_length"],
+        target_length: RemeshTargetLength | None = None,
+        element_type: Literal["tria", "quad", "mixed"] | None = None,
+        remesh: SurfaceRemeshOptions | None = None,
+        backup_path: BackupPath | None = None,
+        ttl_seconds: TTL = 300,
+    ) -> Annotated[CallToolResult, ToolResult]:
+        """Remesh explicit FACE macros that already have first-order shells with two guarded modes.
+
+        Read complete conditions using ansa_mesh_faces. The existing
+        ansa_mesh_surface entry keeps its legacy length and mapped modes for
+        compatibility.
+
+        remesh_existing preserves native perimeters on 1..4 planar single-FACE
+        macros. Supply the complete remesh object, fresh scope and seed hashes,
+        and its backup_path. Choose FREE (quad/mixed/tria) or mapped (quad).
+
+        remesh_by_length resizes CAD perimeters and replaces the existing shells,
+        including on curved macros. Include all faces sharing the selected CONS
+        and supply target_length, element_type and a new absolute .ansa backup_path.
+
+        The current adapters are validated for NASTRAN millimeter models.
+        """
+        face_conditions = [face.model_dump(mode="json") for face in faces]
+        if any(not face.expected_shell_ids for face in faces):
+            return reject_surface(
+                "Every selected FACE must have existing shells. Use ansa_batchmesh_run "
+                "for initial meshing or ansa_mesh_surface for the legacy modes.",
+                operation_id, expected_target, expected_model,
+            )
+        if method == "remesh_existing":
+            if remesh is None:
+                return reject_surface("remesh_existing requires remesh",
+                                      operation_id, expected_target, expected_model)
+            if target_length is not None or backup_path is not None or element_type not in (None, "tria"):
+                return reject_surface("remesh_existing takes sizing, element type and backup in remesh",
+                                      operation_id, expected_target, expected_model)
+            return submit("mesh_surface_remesh", {
+                "deck": deck,
+                "faces": face_conditions,
+                "remesh": remesh.model_dump(),
+            }, operation_id, expected_target, expected_model, ttl_seconds)
+
+        required = {"target_length": target_length, "element_type": element_type, "backup_path": backup_path}
+        missing = [name for name, value in required.items() if value is None]
+        if missing:
+            return reject_surface("remesh_by_length requires " + ", ".join(missing),
+                                  operation_id, expected_target, expected_model)
+        if remesh is not None:
+            return reject_surface("remesh_by_length does not accept remesh",
+                                  operation_id, expected_target, expected_model)
+        return submit("mesh_surface", {
+            **required,
+            "deck": deck,
+            "method": method,
+            "faces": face_conditions,
+        }, operation_id, expected_target, expected_model, ttl_seconds)
+
+    _forbid_extra_arguments(server, "ansa_mesh_surface_remesh")
 
     @server.tool(structured_output=True)
     def ansa_mesh_delete(operation_id: OperationId, expected_target: ExpectedTarget,

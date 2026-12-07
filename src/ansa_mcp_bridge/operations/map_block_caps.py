@@ -117,8 +117,6 @@ def preflight(state, base, mesh, constants, params):
         raise ValueError("target MapBlock must be Ready to Mesh, Unmeshed, and unfrozen")
 
     scope_rows = native._scope_map(captured["scope"])
-    if any(kind == "SOLID" for kind, _ident in scope_rows):
-        raise ValueError("MapBlock caps require an unfilled model with no existing SOLID")
     target_scope = scope_rows.get(("VOLUME", clean["volume_id"]))
     if target_scope is None:
         raise ValueError("target MapBlock is missing from the complete model snapshot")
@@ -167,6 +165,9 @@ def public_plan(prepared):
         "target_volume_id": prepared["clean"]["volume_id"],
         "caps_before": prepared["target"]["caps"],
         "caps_requested": prepared["caps_requested"],
+        "protected_solid_count": sum(
+            row["entity"]["type"] == "SOLID" for row in captured["scope"]["entities"]
+        ),
         "scope_sha256": features._hash(captured["scope"]),
         "map_blocks_sha256": captured["blocks"]["source_snapshot_sha256"],
         "meshing_context_sha256": captured["settings"]["snapshot_sha256"],

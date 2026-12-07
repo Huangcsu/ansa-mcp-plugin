@@ -149,6 +149,9 @@ def execute(state, tool, params):
     if tool in {"mesh_scope_read", "mesh_freeze"}:
         from . import mesh_scope
         return mesh_scope.execute(state, tool, params)
+    if tool in {"model_features_status", "model_features_list"}:
+        from . import model_features
+        return model_features.execute(state, tool, params)
     if tool in {"model_features_recognize_plan", "model_features_recognize"}:
         from . import model_feature_recognition
         return model_feature_recognition.execute(state, tool, params)
@@ -241,6 +244,8 @@ def execute(state, tool, params):
                 "mesh_map_block_plan", "mesh_map_block_apply",
                 "mesh_map_block_fill_plan", "mesh_map_block_fill_apply",
                 "mesh_map_block_caps_plan", "mesh_map_block_caps_apply",
+                "mesh_map_block_local_plan", "mesh_map_block_local_apply",
+                "mesh_map_block_rework_plan", "mesh_map_block_rework_apply",
                 "mesh_map_blocks_plan", "mesh_map_blocks_apply",
                 "mesh_annular_source_plan", "mesh_annular_source_apply"}:
         from . import structured_meshing

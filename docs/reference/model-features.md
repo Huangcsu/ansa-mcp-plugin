@@ -1,6 +1,73 @@
-# ANSA 原生 Feature 识别
+# ANSA 原生 Feature 查询与识别
 
-工具提交计划和应用任务。调用提供 `operation_id`、`expected_target`、`expected_model`、`deck`、`part_ids`。Part 范围为 1 至 100 个唯一的显式 ANSAPART ID。`ttl_seconds` 默认 300。公共身份和任务状态见[任务与 API](tasks-api.md)。
+`ansa_model_features_status` 和 `ansa_model_features_list` 读取数据库中已有的原生 Feature。两个工具限当前 NASTRAN deck 和显式 Part 范围，在所属 ANSA 主线程执行，复用任务、模型上下文及 Journal。查询不调用 `recognize/clear/update`，不修改 Part Treatment、网格设置、可见性或几何。空清单不能证明几何中没有孔或圆角。
+
+两个工具都提供 `operation_id`、`expected_target`、`expected_model`、`deck`、`part_ids` 和 `ttl_seconds`。Part 范围为 1 至 100 个唯一正整数 ANSAPART ID，不支持 `all/visible`。`ttl_seconds` 默认 300。缺失 Part、错误 deck 或非法范围在构造 `FeatureHandler` 前拒绝。公共身份和任务状态见[任务与 API](tasks-api.md)。
+
+最多允许 10000 条 Part/Feature 归属记录，超出时明确失败，不截断成完整结果。
+
+## 状态查询
+
+`ansa_model_features_status` 为每个 Part 返回原始 `features_status`、Part 标识、卡片字段、`feature_count` 和 `counts_by_type`。
+
+- `query_status="ok"` 表示 Feature 集合读取成功。
+- `query_status="failed"` 时 `feature_count/counts_by_type` 为 `null`。
+- `Not Recognized`、`Recognized` 且零 Feature、读取失败分别保留。
+- `collection_complete` 表示所有指定 Part 的 Feature 集合均读取成功。
+- `complete` 还要求本次 Part 卡片读取没有错误。
+
+归属来自 `FeatureHandler.get_features_of_part(part)`，不依赖可能返回 `None` 的 `GetEntityPart(feature)`。
+
+## 清单查询
+
+`ansa_model_features_list` 在状态结果上增加分页 Feature 清单。
+
+| 参数 | 要求 |
+| --- | --- |
+| `feature_types` | 默认 `null`，或 1 至 32 个唯一原生类型名，按原值筛选 |
+| `fields` | 默认 `null`，读取存在的常用名称、尺寸、半径、角度及 Treatment 字段。`[]` 只读标识与可用字段名，或显式指定最多 32 个唯一字段名 |
+| `offset` / `limit` | 严格整数，offset 大于等于 0，limit 为 1 至 200，默认 0/100 |
+| `include_contents` | 严格布尔，默认 `false`。`true` 启用首批三类原生关联 |
+| `expected_snapshot_sha256` | 默认 `null`，或 64 位小写 SHA-256。必须同时启用 `include_contents` |
+
+每条 `features` 记录含 `part_id`、`entity={deck,type,id}`、`card_fields`、`fields`、`unavailable_fields` 和 `errors`。先读 `card_fields`，再请求存在的字段。不同类型可以具有相同 ID，必须保留类型和模型上下文。字段不在卡片定义中时列为不可用，读取、非有限数值或序列化失败记录为错误，不补零或 `false`。每条卡片返回预算为 32 KiB。
+
+记录按 Part ID、Feature 类型、Feature ID 排序。`total` 是筛选后的归属记录数，集合不完整时为 `null`。`observed_total` 仅统计实际读取记录。偏移分页实时读取，模型变化后应从 offset 0 重查。
+
+结果超过 192 KiB 时返回现有证据存储的 `report_id/sections/summary`，通过 `ansa_mesh_evidence_page` 读取。报告始终 `usable_for_mutation=false`，模型上下文改变后拒绝读取。
+
+## 基础只读关联
+
+`include_contents=true` 扩展清单，不增加公开工具，不改变默认查询或受控识别。首批支持 `FILLET`、`CHAMFER`、`HOLE 2D` 三类数据库 Feature。
+
+每条 Feature 增加以下字段。
+
+- `contents` 保留原生成员引用。
+- `face_ids` 和 `cons_ids` 保留直接成员及 CONS 相邻 FACE 的实际范围。
+- `face_parts` 保留关联 FACE 的原生 Part 回读。
+- `source` 记录归属、完整卡片与 contents 的读取方法。
+- `contents_status`、`evidence_status` 和 `validity` 分别表示关联读取、证据完整度与当前性。
+- `association_errors` 与卡片 `errors` 分开保留。
+- `model_revision` 绑定实例/会话、授权、模型代次、声明范围及 `snapshot_sha256`。
+
+contents 含 SHELL 时，首批只接受同 Part 且被直接 FACE 宏完整覆盖的原生附属成员。`cad_contents` 与 `attached_fe` 分开返回。SHELL 只证明成员归属，不提供 FE 坐标、质量或工程覆盖证据。
+
+证据组合 Part 库存与状态、完整 Feature 卡片和 contents、关联 FACE 的 CAD 导出与边界拓扑。直接 CONS 以及 HOT POINT 必须被边界证据覆盖，否则为 `partial/unknown`。`geometry_snapshot_sha256` 和 `cad_export_sha256` 分别保留。该证据只覆盖声明范围与导出精度，不证明识别参数或分类已随当前几何更新。
+
+| `evidence_status` | 含义 |
+| --- | --- |
+| `ok` | 声明关联与范围证据完整可读，`validity="current"` |
+| `empty` | 完整读取后筛选范围无 Feature |
+| `partial` | 部分字段、卡片、成员或边界证据不可完整核对 |
+| `unreadable` | 已知对象的 contents 读取失败，`contents=null` |
+| `unsupported` | Feature 类别或成员表示不在首批关联范围 |
+| `stale` | 与调用方旧指纹不一致，`complete=false` |
+
+首次关联查询取得 `snapshot_sha256` 和 `report_id`。后续同范围查询可携带 `expected_snapshot_sha256` 比较旧指纹。失配时返回当前观测数据和 `stale` 标志，旧关联不能继续作为当前依据。证据页读取会重新核对库存、完整卡片、contents、关联 FACE 拓扑和 CAD 导出一致性，变化或不可读时拒绝旧页。
+
+关联详情限完整筛选范围 200 个 Feature、5000 个 contents 引用及 8 MiB 最终详情。分页不会绕过捕获预算。CAD 指纹要求关联 FACE 已有 Part、数据库已保存、当前模型单位为 millimeter 且原生导出可用。条件不足时保留可读内容和原因，证据为 `partial/unknown`。
+
+参数及自适应语义的几何观察、圆心、圆柱轴、特征对距离和厚度取样不在本次交付范围。
 
 ## 受控特征识别
 

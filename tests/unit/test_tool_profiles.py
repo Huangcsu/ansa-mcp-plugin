@@ -13,11 +13,12 @@ class ToolProfileTests(IsolatedAsyncioTestCase):
     async def test_profile_catalogues_reuse_shared_tools_and_original_schemas(self):
         full = {tool.name: tool for tool in await create_server(None).list_tools()}
         self.assertIn("ansa_script_execute", full)
-        remesh_name = "ansa_mesh_surface_remesh" if "ansa_mesh_surface_remesh" in full else "ansa_mesh_surface"
+        surface_entries = {"ansa_mesh_surface", "ansa_mesh_surface_remesh"} & full.keys()
+        self.assertIn("ansa_mesh_surface_remesh", surface_entries)
         feature_reads = {"ansa_model_features_status", "ansa_model_features_list"} & full.keys()
         expected_by_profile = {
             "geometry": {"ansa_model_import", "ansa_hole_fill", "ansa_geometry_partition_apply"},
-            "surface-mesh": {"ansa_batchmesh_shell", remesh_name, "ansa_mesh_seed_read"},
+            "surface-mesh": {"ansa_batchmesh_shell", "ansa_mesh_seed_read"} | surface_entries,
             "volume-mesh": {"ansa_mesh_volume", "ansa_mesh_map_block_fill", "ansa_mesh_seed_read"},
         }
         quality_tools = {
@@ -34,7 +35,7 @@ class ToolProfileTests(IsolatedAsyncioTestCase):
                 self.assertEqual(len(tools), len(names))
                 selected = TOOL_PROFILES[profile] | feature_reads
                 if profile == "surface-mesh":
-                    selected = selected | {remesh_name}
+                    selected = selected | surface_entries
                 self.assertEqual(names, selected)
                 self.assertLessEqual(COMMON_TOOLS | required, names)
                 self.assertEqual(names & specialised_tools, required & specialised_tools)

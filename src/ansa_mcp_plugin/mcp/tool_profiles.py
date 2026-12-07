@@ -74,6 +74,7 @@ _VOLUME_MESH_TOOLS = frozenset({
     "ansa_mesh_map_blocks_prepare",
     "ansa_mesh_map_block_caps",
     "ansa_mesh_map_block_fill",
+    "ansa_mesh_map_block_rework",
     "ansa_mesh_annular_source_prepare",
     "ansa_geometry_sweep_candidates",
     "ansa_mesh_block_plan",
@@ -102,10 +103,7 @@ def apply_tool_profile(server: FastMCP, profile: str) -> None:
     registered = {tool.name for tool in server._tool_manager.list_tools()}
     active = active | (_OPTIONAL_FEATURE_READ_TOOLS & registered)
     if profile == "surface-mesh":
-        remesh_tool = "ansa_mesh_surface_remesh"
-        if remesh_tool not in registered:
-            remesh_tool = "ansa_mesh_surface"
-        active = active | {remesh_tool}
+        active = active | ({"ansa_mesh_surface", "ansa_mesh_surface_remesh"} & registered)
     missing = active - registered
     if missing:
         raise RuntimeError(f"Tool profile {profile!r} contains unregistered tools: {', '.join(sorted(missing))}")

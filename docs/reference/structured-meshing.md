@@ -1,6 +1,6 @@
 # 结构化网格工具契约
 
-本文描述当前工作源码的 22 个结构化网格工具。首期 8 个工具后增加尺寸/曲率种子规划、多块合批预检、显式 CAD 特征读取、受控 CONS 辅助曲线转换、原生 CONS 分段读取和写入，以及有限六面 CAD Map、只读扫掠候选分类、原生 Map Block 准备/填充、显式caps设置和有限孔环源面准备。各阶段受限验收及未覆盖范围见[验收记录](../acceptance.md)，不代表任意工业几何整件网格或发行包验收。
+本文描述当前工作源码的 23 个结构化网格工具。首期 8 个工具后增加尺寸/曲率种子规划、多块合批预检、显式 CAD 特征读取、受控 CONS 辅助曲线转换、原生 CONS 分段读取和写入，以及有限六面 CAD Map、只读扫掠候选分类、原生 Map Block 准备/填充、显式caps设置和有限孔环源面准备。各阶段受限验收及未覆盖范围见[验收记录](../acceptance.md)，不代表任意工业几何整件网格或发行包验收。
 
 ## 通用调用约定
 
@@ -23,7 +23,8 @@
 | --- | --- | --- |
 | ansa_mesh_annular_source_prepare | 显式四块孔环源面计划 / 原生准备 | 已保存NASTRAN毫米、完整单Part未网格局部域；全部face_ids≤64、恰好4个source_face_ids，显式center/单位axis/inner_radius/outer_radius/distance/target_length/max_chord_error和已有PSOLID。一次MapBlock生成4个Ready未填充体，核验混合源面≤200项；随后用freeze sweep。 |
 | ansa_mesh_map_block_fill | 已有 MapBlock 计划 / 受控实体填充 | `deck`，且 `volume_id` 或 `volume_ids` 二选一。单块沿用原契约；多块限同一 Part 的完整矩形组合，允许已完成的其他块。边界总计≤400 CQUAD4，全部实体≤5000 SOLID；一次 VolumesRemesh，保护旧块和共享节点。 |
-| ansa_mesh_map_block_prepare | 六面域计划 / 原生 MapBlock 受控准备 | 单 Part、单源 PSHELL、完整六个独立平面 FACE；全模型无 SHELL/SOLID/VOLUME/CURVE。plan 绑定有限 CAD 导出域、完整卡片及配置；apply 验证新备份，调用一次原生 MapBlock，绑定指定已有 PSOLID/MAT1，核验规则面网格并恢复配置。不生成最终 SOLID。 |
+| ansa_mesh_map_block_prepare | 六面域计划 / 原生 MapBlock 受控准备 | `initial` 用于完整未划六面域。`adjacent` 用于已有矩形 MapBlock 旁的一个共面邻块，继承边界间距并保护原有 FE。plan 绑定有限 CAD 导出域、卡片及配置；apply 备份并生成待填充块。 |
+| ansa_mesh_map_block_rework | 按块组计划并撤回实体网格 | `volume_ids` 显式选中已填一阶 MapBlock。备份并调用原生 `VolumesErase`，核对目标重新可填、公共面与组外网格保持。 |
 | ansa_mesh_map_blocks_prepare | 矩形多块计划 / 联合 MapBlock 准备 | 2–20 个明确的六 FACE 分组，完整覆盖单 Part CAD，每组为坐标轴对齐矩形体。统一正 target_length、已有 PSOLID；一次 MapBlock，仅生成共享面网格和未填充体。 |
 | ansa_mesh_map_block_inspect | 只读 Map Block 状态与边界回读 | 显式 1–20 个原生 Type=Map Block 的 VOLUME；100 FACE、5000 SHELL、10000 GRID、8 MiB 证据预算。回读 State/Status、端盖、侧壁、原生 FACE 宏网格及节点；原生 ready 不是独立几何/质量验收。 |
 | ansa_mesh_map_block_caps | 计划并受控编辑一个已有MapBlock的caps | 显式volume_id、master_face_ids、slave_face_ids，支持复合面组；已保存NASTRAN毫米、无SOLID，目标Ready/Unmeshed且未冻结。备份后调用一次DefineCaps，独立保护FE/CAD、其他块及配置。 |
@@ -97,6 +98,14 @@ plan只读，绑定完整模型/CAD导出、配置及目标上下文，返回 `p
 Part 的 Mass、COG 和六项惯量由 `CalcElementMass(Part)` 独立回读。它表示 ANSA 混合 CAD/FE/未填充体的原生汇总一致性，不是解析实体或求解器质量验证。属性、材料、计数及其他 Part 定义仍逐项校验。`part_aggregates.compare_persistence` 只对这十项已有前后原生重算证据的字段给出有界数值容差，原始完整快照及差异保留；2026-10-26 修正用例保存重开实际达到完整快照精确相等，没有使用该容差抹平差异。
 
 当前入口不是任意工业模型的通用分块或最终体网格生成器；`solid_mesh_generated=false`，项目质量、块间共形及求解器验收仍未完成。真实调用与边界见[验收记录](../acceptance.md)。
+
+### 已有实体旁的局部准备与端盖
+
+`ansa_mesh_map_block_prepare(mode="adjacent")` 复用六面准备的参数，指定一个尚未定义为 VOLUME 的邻块。当前支持已保存的 NASTRAN 毫米单 Part 矩形装配，待建块与现有 MapBlock 必须覆盖完整 CAD，且至少与一个已填块共用完整 FACE。公共面上的现有网格和间距作为输入，`target_length` 必须与已有边界相容。隔离验证包含未划外侧面、同一共享面以及已有一阶六面体。此模式中传入的 `source_face_id`、`target_face_id` 作为新块的显式端盖。
+
+`plan` 只读核对几何、归属、现有实体和保护范围；`apply` 在新备份及计划哈希核对后只向原生 `MapBlock` 提交这六个 FACE。独立回读要求公共面 SHELL/GRID、已有 SOLID、其他块及 CAD 精确保持，目标 FACE 的 `Num. Volumes` 和源 PSHELL 计数按实测增加。Part 派生汇总与已核对的数值舍入另列证据。新块通过矩形多块填充预检后可用 `ansa_mesh_map_block_fill(volume_ids=[...])` 填充。`initial` 仍为默认模式。
+
+在其他块已填充时，可以用 `ansa_mesh_map_block_caps` 修改未填充且未冻结目标块的端盖。原生源面、目标面、侧面应先由调用方比较；写后回读目标端盖和完整保护快照，另用填充 `plan` 检查新配置的映射条件。
 
 ## 已有 MapBlock 的受控填充
 
@@ -558,6 +567,12 @@ NASTRAN 原生快照最多捕获 5000 个实体；写入前的全模型保护快
 结果包括 `seeds_preserved`、`lattice_verified`、`faces_after[].topology`、`created_shell_ids`、节点/连接、投影结果、参数恢复和来源 ledger。ledger 的新 FE 指纹绑定当前模型代次与节点坐标；`provenance_mapping_complete` 不表示已有 CAD→SOLID 全过程映射。新增/删除实体编号在元素类型及质量等后续核验前单独保存；坐标恢复失败也继续独立观察实际增量。失败保留原任务、已知实体、备份和恢复标志，不自动回滚、重开、重新分段或换键重试。
 
 `quality_verified=false` 明确要求再调用质量报告；源节点贴面及完整离散格点不证明连续 CAD 覆盖、曲面弦误差或扫掠体完整性。目标端盖/侧壁对应、分块覆盖和高质量实体网格仍属后续模板验证范围。真实入口为 `tests/integration/mapped_surface_ansa.py <new-owned-run-dir> <i10o_simp.step>`，仅接受新的独立实例运行目录。
+
+## 限定块组的实体返工
+
+`ansa_mesh_map_block_rework(action="plan"/"apply", deck, volume_ids)` 接受明确的已填一阶 MapBlock 块组，限已保存的 NASTRAN 毫米模型。`plan` 核对实体独占归属、冻结状态、公共面、边界节点及工程引用。`apply` 使用对应的 `expected_plan_sha256` 和新的 `.ansa` 备份，复用原生 `VolumesErase` 撤回选中块的实体网格。
+
+写后核对选中 VOLUME、端盖、边界和组外实体，返回实际移除的 SOLID 与 GRID，以及当前块是否处于可继续规划填充的状态。内部 GRID 只有归属和无外部引用均得到证明时才允许随重建撤回。返工后的端盖、分段和填充分别按现有工具重新预检。必须更动公共面时，先把受影响邻块纳入新的返工计划。
 
 ## 受控 CONS 辅助曲线转换
 

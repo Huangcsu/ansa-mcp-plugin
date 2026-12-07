@@ -586,6 +586,14 @@ def execute(state, tool, params):
         from .structured_meshing import _with_operation_ledger
         deck = catalog._deck(base, params)
         return _with_operation_ledger(state, deck, tool, {**params, "deck": deck})
+    if tool == "mesh_surface" and params.get("method") == "remesh_by_length":
+        from ansa import calc
+        from . import surface_remesh_by_length
+        from .structured_meshing import _bounded_operation_result
+        deck = catalog._deck(base, params)
+        return _bounded_operation_result(
+            state, deck, surface_remesh_by_length.apply(state, base, mesh, calc, constants, {**params, "deck": deck})
+        )
     required = {"mesh_faces": ("face_ids",), "mesh_surface": ("faces", "target_length"), "mesh_delete": ("entities",)}
     if tool not in required:
         raise ValueError(f"unsupported meshing operation: {tool!r}")

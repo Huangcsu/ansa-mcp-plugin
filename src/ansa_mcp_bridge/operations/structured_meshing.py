@@ -98,6 +98,14 @@ def _provenance(state, deck, params):
     return structured_evidence.store_report(state, deck, "mesh_provenance", result)
 
 
+def _local_block_operation(tool):
+    if tool in {"mesh_map_block_local_plan", "mesh_map_block_local_apply"}:
+        from . import map_block_local_prepare
+        return map_block_local_prepare
+    from . import map_block_rework
+    return map_block_rework
+
+
 def _with_operation_ledger(state, deck, tool, params):
     from . import mesh_provenance, structured_native
     prepared = None
@@ -130,6 +138,12 @@ def _with_operation_ledger(state, deck, tool, params):
         from ansa import base, constants, mesh
         from . import map_block_caps
         prepared = map_block_caps.preflight(state, base, mesh, constants, params)
+        key = "expected_plan_sha256"
+        actual = prepared["plan_sha256"]
+    elif tool in {"mesh_map_block_local_apply", "mesh_map_block_rework_apply"}:
+        from ansa import base, constants, mesh
+        scoped_operation = _local_block_operation(tool)
+        prepared = scoped_operation.preflight(state, base, mesh, constants, params)
         key = "expected_plan_sha256"
         actual = prepared["plan_sha256"]
     elif tool == "mesh_map_block_apply":
@@ -172,8 +186,8 @@ def _with_operation_ledger(state, deck, tool, params):
     if actual != expected:
         raise ValueError("structured mesh source/plan changed; obtain a fresh preflight")
     source_type = ("CONS_SCOPE" if tool in {"mesh_seed_apply", "mesh_surface"} else
-                   "VOLUME_SCOPE" if tool == "mesh_map_block_caps_apply" else
-                   "FACE_SCOPE" if tool in {"geometry_partition_apply", "geometry_boundary_prepare", "mesh_cad_map_apply", "mesh_map_block_apply", "mesh_map_block_fill_apply", "mesh_map_blocks_apply", "mesh_annular_source_apply"} else
+                   "VOLUME_SCOPE" if tool in {"mesh_map_block_caps_apply", "mesh_map_block_rework_apply"} else
+                   "FACE_SCOPE" if tool in {"geometry_partition_apply", "geometry_boundary_prepare", "mesh_cad_map_apply", "mesh_map_block_apply", "mesh_map_block_local_apply", "mesh_map_block_fill_apply", "mesh_map_blocks_apply", "mesh_annular_source_apply"} else
                    "SHELL_SCOPE")
     source = {"type": source_type,
               "id": _digest(params), "fingerprint": expected, "epoch": state.model_epoch}
@@ -201,6 +215,8 @@ def _with_operation_ledger(state, deck, tool, params):
         elif tool == "mesh_map_block_caps_apply":
             from . import map_block_caps
             result = map_block_caps.apply_prepared(state, base, mesh, constants, params, prepared)
+        elif tool in {"mesh_map_block_local_apply", "mesh_map_block_rework_apply"}:
+            result = scoped_operation.apply_prepared(state, base, mesh, constants, params, prepared)
         elif tool == "mesh_map_block_apply":
             result = map_block_prepare.apply_prepared(state, base, mesh, constants, params, prepared)
         elif tool == "mesh_cad_map_apply":
@@ -227,7 +243,7 @@ def _with_operation_ledger(state, deck, tool, params):
     completion = {**binding, "stage": stage, "elapsed_seconds": time.monotonic() - started,
                   "native_state": {"ownership": "unknown", "owner": None, "regeneration": "unknown"}}
     shell_ids = result.get("source_ids") if tool == "mesh_annular_source_apply" else result.get("created_shell_ids")
-    if tool in {"mesh_surface", "mesh_map_block_apply", "mesh_map_blocks_apply", "mesh_annular_source_apply"} and shell_ids:
+    if tool in {"mesh_surface", "mesh_map_block_apply", "mesh_map_block_local_apply", "mesh_map_blocks_apply", "mesh_annular_source_apply"} and shell_ids:
         try:
             if state.model_epoch != binding["model"]["epoch"]:
                 raise ValueError("model epoch changed before mapped SHELL attribution")
@@ -282,6 +298,9 @@ def execute(state, tool, params):
         from . import cons_seed, cad_map
         from .geometry_features import validate_report
         def validate_evidence(kind, result):
+            if kind == "model_feature_associations":
+                from . import model_feature_associations
+                return model_feature_associations.validate_report(state, base, deck, result)
             if kind == "mesh_scope_read":
                 from ansa import mesh
                 from . import mesh_scope
@@ -298,6 +317,9 @@ def execute(state, tool, params):
                 from ansa import mesh
                 from . import map_block_caps
                 return map_block_caps.validate_report(state, base, mesh, constants, deck, result)
+            if kind in {"mesh_map_block_local_plan", "mesh_map_block_rework_plan"}:
+                from ansa import mesh
+                return _local_block_operation(kind).validate_report(state, base, mesh, constants, deck, result)
             if kind == "mesh_map_block_plan":
                 from ansa import mesh
                 from . import map_block_prepare
@@ -339,6 +361,11 @@ def execute(state, tool, params):
         from . import map_block_caps
         clean = map_block_caps.normalize(params)
         result = map_block_caps.public_plan(map_block_caps.preflight(state, base, mesh, constants, clean))
+        return structured_evidence.store_report(state, deck, tool, result)
+    if tool in {"mesh_map_block_local_plan", "mesh_map_block_rework_plan"}:
+        from ansa import mesh
+        operation = _local_block_operation(tool)
+        result = operation.public_plan(operation.preflight(state, base, mesh, constants, params))
         return structured_evidence.store_report(state, deck, tool, result)
     if tool == "mesh_map_block_plan":
         from ansa import mesh
@@ -395,7 +422,7 @@ def execute(state, tool, params):
                       plan_sha256=_digest(params["plan"]))
         return structured_evidence.store_report(state, deck, tool, result)
     from . import structured_native
-    if tool in {"geometry_partition_apply", "mesh_sweep", "geometry_boundary_prepare", "mesh_seed_apply", "mesh_cad_map_apply", "mesh_map_block_apply", "mesh_map_block_fill_apply", "mesh_map_block_caps_apply", "mesh_map_blocks_apply", "mesh_annular_source_apply"}:
+    if tool in {"geometry_partition_apply", "mesh_sweep", "geometry_boundary_prepare", "mesh_seed_apply", "mesh_cad_map_apply", "mesh_map_block_apply", "mesh_map_block_local_apply", "mesh_map_block_fill_apply", "mesh_map_block_caps_apply", "mesh_map_block_rework_apply", "mesh_map_blocks_apply", "mesh_annular_source_apply"}:
         return _with_operation_ledger(state, deck, tool, params)
     if tool == "geometry_partition_plan":
         return structured_native.execute(state, tool, params)

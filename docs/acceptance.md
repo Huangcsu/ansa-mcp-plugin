@@ -10,6 +10,19 @@ V0.1.3 在 V0.1.2 的 Quality Inspector 自动修复与分批报告能力基础�
 
 ## 环境与范围
 
+当前交付源码注册 104 项 MCP 工具，其中 23 项归入结构化网格。配套原生发行包仍待构建和安装验收。
+
+### 2026-12-07 局部结构化网格的增量准备与返工
+
+在独立 ANSA 2026.1.0 开发实例，通过公开 MCP 在已保存的 NASTRAN 毫米夹具副本验证下列路径。此处沿用既有真机记录。
+
+| 能力 | 真机结果 |
+| --- | --- |
+| 已填实体旁的 MapBlock 准备与端盖编辑 | 双矩形夹具原有 24 个 SOLID 保持，新块准备增添 44 个 SHELL。共享 FACE 8 的原面网格和节点保持。修改新块端盖后填入 24 个 CHEXA。与保护边界不相容的尺寸在只读计划中拒绝。 |
+| 限定块组实体返工 | 双块夹具撤回选中块的 24 个 SOLID，保持 70 个边界 GRID 和组外实体，改端盖后重新填回 24 个 CHEXA。单块内部节点夹具撤回 48 个 SOLID 和 15 个块内 GRID，保持 90 个边界 GRID，随后填回 48 个 CHEXA。 |
+
+局部准备先覆盖经有界证明的同 Part 完整矩形装配。结果适用于上述模型和原生版本，项目质量和其他 deck 继续按对应契约核验。原任务与备份见本机 `runtime/verification/verify-dev/` 下的 `hx/run-f2737c8cc37b41fbb9aa26cfc811e83e`、`hx/run-6743bcd4146b4c1fb149968a3c66c4aa`、`hi/run-f32ad97ba1c74b5dabeb40fef1247b2a`。
+
 ### 2026-10-25 保留整数 CONS 种子的原生四边源面（受限验收）
 
 扩展既有 `ansa_mesh_surface`，新增 `method="mapped_existing_seeds"`，工具总数仍为 83。毫米 NASTRAN 的四条开放 CONS 简单闭环、相对边整数分段配对和单 FACE 未网格宏通过预检后，调用原生 `Create4SidedMesh`；实际源面与邻接保护范围分开表达，不重写长度或重新分段。新备份后才允许周界点实例化，保护原 CAD canonical export、全部原有 GRID 及非目标定义/FE，恢复完整网格参数并独立回读格点、归属与节点投影。
@@ -913,3 +926,34 @@ Session 参数和 Batch 执行的 23 项定向单元测试通过。倒角 `sharp
 对照 ANSA 2026.1.0 的 Python 帮助、发行说明和 NASTRAN 双孔夹具的运行时接口。Feature 卡片可读取孔径和形状，Session 可读取自己的 Treatment 参数，GUI 的 `Mesh Treatment → Edit` 可检查实例规则。Python 端暂未找到直接读取实例完整规则或确认绑定状态的入口，公开工具继续返回 `binding_readback="unknown"`。
 
 在已有壳网格的双板夹具副本上，验证写前备份后为目标孔提交 20 节点规则，再单独调用 `FeatureHandler.apply_treatment([feature])`。两个孔的节点数从 10、12 变为 20、12，目标板的 100 条外边界单元边和另一板的壳单元保持，保存重开后网格回读一致。目标板超过孔心两倍孔半径、全部节点均位于该范围外的壳单元由 1092 个变为 1073 个，原有远区单元和受保护节点回读发生变化。这项原生调用暂未接入带邻区保护的 MCP 局部应用。
+
+
+## 2026-11-10 阶段1：只读Feature关联与生命周期基础
+
+扩展`ansa_model_features_list`的`include_contents/expected_snapshot_sha256`，工具总数仍为96。默认旧清单和既有受控识别保持；关联模式只读返回三类CAD Feature的原始成员、FACE/CONS及实际Part、来源/单位、修订指纹及证据状态，复用既有分页并强制重验原生时效。具体预算、状态与失效矩阵见[契约](reference/model-features.md#基础只读关联)。
+
+| 验证层 | 本轮证据 |
+| --- | --- |
+| 最小离线 | 5项关联/时效、6项旧查询及4项schema/注册，共15项不同用例通过。覆盖只读关联、跨字段/偏移指纹稳定、同epoch几何与成员/库存改变、六种状态、必要预算、强制分页复核及默认兼容；未跑全目录 |
+| 三组已有夹具 | 独立ANSA 2026.1.0 GUI，96项工具发现，20项公共任务全部终态：19成功、1次旧页预期拒绝。未识别模型empty、FILLET/CHAMFER及HOLE 2D关联ok；原始输入SHA-256保持，三组查询前后选定模型卡片/实体及识别/网格设置一致 |
+| 最小失效复现 | 先保存独立试验基线，再对所属夹具Part做明确MOVE；模型epoch未变，旧snapshot比较返回stale/complete=false，原report的证据页失败，新查询取得新指纹。几何扰动仅用于此独立实例，不是查询的效果 |
+| 审查修正 | 补上直接HOT POINT/CONS成员必须被FACE边界witness覆盖，以及补齐详情后的最终8 MiB预算检查；原两项内存复现定向复核通过：未覆盖点保持partial/unknown，8,474,893字节最终详情被正确拒绝。未放宽保护或伪造当前有效 |
+| 受影响原生补验 | 另建独立实例，只补FILLET/CHAMFER与HOLE 2D已有保存正例的10项公共任务，全部成功；实际直接成员覆盖、默认/详情查询、同指纹比较、证据分页及查询前后保持通过，未重复几何扰动整链 |
+| 清理与交付 | 原始实例PID26980、补验PID34688均经唯一translator/PID/完整参数及启动时间归属核对后关闭。未更新用户工作实例，未提交推送或构建安装正式包 |
+
+原始报告分别为`runtime/verification/stage-three-6c8d5406c7f04e9b9b1ad1f04bfa27af/associations-report.json`与`runtime/verification/stage-three-3285f055c440425aad46a60d07b229ca/associations-report.json`，均`complete=true`；一次性驱动保留在`runtime/research/features-associations-20261110/verify.py`，正式回归为`tests/unit/test_model_feature_associations.py`及既有清单/schema用例。
+
+本轮确认的是范围内数据关联与证据时效，不是原生Feature历史分类的重新验证。历史识别参数/正确性明确unknown，CAD导出指纹只达到声明精度；没有实现永久实体ID或全局实时几何版本系统。其他类别/FE表示、工业规模、所属窗口画布、质量及求解未新增验收；已有416三角形质量仍保持原来的incomplete。新增来源字段仅为元数据，最终静态检查后未重复无关原生流程。
+
+## 2026-11-22 已有 CAD 壳网格按尺寸重铺
+
+独立 ANSA 2026.1.0、NASTRAN、毫米模型。通过公开 stdio MCP 调用 `ansa_mesh_surface(method="remesh_by_length")`，对带折弯和四个圆孔的 L 支架副本提交完整三个 FACE 的条件。选区只有一个面时，按共享 CONS 邻面要求在备份和原生写入前拒绝。
+
+- 指定 5 mm 和 `mixed`，单次写入将 570 个旧壳单元替换为 430 个 CQUAD4 和 2 个 CTRIA3。两处折弯接口各核对 20 条完整共节点边，四个圆孔边界环保留。选区 CAD 导出摘要一致，原生 CONS 从 14 条细分到 36 条，两个圆孔的现有 Washer 网格随旧网格替换。
+- 525 个节点与所属面的投影全部回读。最大距离为 0.0161 mm，低于当前 ANSA `ntolerance=0.05 mm`。临时网格设置恢复，保存重开后逐 FACE 的壳单元归属和编号一致。
+- 重开后使用原网格任务的明确质量准则检查全部 432 个壳单元。430 个通过，2 个未通过 Jacobian，未知项为 0。实测重铺任务提交至确认约 2.86 秒，其中 ANSA 端含备份和回读约 1.17 秒，计时范围见证据文件。
+- 23 项针对 schema、已有模式和工程引用门禁的离线检查通过，原生源码暂存核对通过。验收范围是该隔离夹具及上述用例。独立 ANSA 和专用后端均已关闭。
+
+本机证据位于 `runtime/verification/stage-three-d461d592466544a292f7a0b64c02619b/`。重铺与重开回执见 `length-remesh-report.json`，重开后的质检见 `quality-reopened.json`，写前备份和验收结果分别为 `before.ansa` 与 `after.ansa`。接口见[按指定尺寸重铺](reference/surface-remesh.md#按指定尺寸重铺)。
+
+当前专用入口为 `ansa_mesh_surface_remesh(method="remesh_by_length")`。上述原生证据沿用既有重铺操作的测试，专用入口以当前源码注册和离线调用检查为证据。

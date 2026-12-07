@@ -1,6 +1,6 @@
 # MCP 工具参考
 
-当前工作源码注册 100 个 MCP 工具。结构化网格、几何特征、受控 CONS 辅助曲线转换、原始 CONS 分段设置、有限六面 CAD Map、孔环源面准备及 MapBlock caps 设置的验收范围见[验收记录](acceptance.md)，尚未完成发行集成。工具的实际输入与输出 schema 由服务返回；下表提供能力入口，具体范围见对应参考。
+当前工作源码注册 104 个 MCP 工具。结构化网格、几何特征、受控 CONS 辅助曲线转换、原始 CONS 分段设置、有限六面 CAD Map、孔环源面准备及 MapBlock caps 设置的验收范围见[验收记录](acceptance.md)，尚未完成发行集成。工具的实际输入与输出 schema 由服务返回；下表提供能力入口，具体范围见对应参考。
 
 ## 工具组配置
 
@@ -15,7 +15,7 @@
 
 三个专用组共用连接和模型状态、任务查询与取消、打开与保存、实体查找、特征与几何读取、证据分页和质量工具。质量报告、分页、定位和修复只在公共清单定义一次。两个网格组还共用 FACE 网格读取、分段、冻结、自由节点和相交检查。每个工具在同一前端只公布一次。质量检查和修改仍要求各自契约指定的 deck、实体范围和前置条件。
 
-功能注册表提供 `ansa_model_features_status` 或 `ansa_model_features_list` 时，各专用组会公开已注册的查询。Surface Mesh 在注册了 `ansa_mesh_surface_remesh` 时公开该入口，其余版本使用 `ansa_mesh_surface`。
+功能注册表提供 `ansa_model_features_status` 或 `ansa_model_features_list` 时，各专用组会公开已注册的查询。Surface Mesh 公开已有壳网格重铺和原有面网格入口。
 
 ## 当前入口
 
@@ -28,14 +28,14 @@
 | NASTRAN GRID（4） | `ansa_grid_create`、`ansa_grid_read`、`ansa_grid_update`、`ansa_grid_delete` |
 | 通用实体与节点（9） | `ansa_entity_count`、`ansa_entity_list`、`ansa_entity_get`、`ansa_entity_create`、`ansa_entity_update`、`ansa_entity_delete`、`ansa_entity_find`、`ansa_entity_bounds`、`ansa_node_coordinates` |
 | 模型（10） | `ansa_model_save`、`ansa_model_summary`、`ansa_model_includes`、`ansa_model_new`、`ansa_model_open`、`ansa_model_inspect`、`ansa_model_export`、`ansa_model_import`、`ansa_model_autosave`、`ansa_model_save_current` |
-| 原生 Feature 识别（1） | `ansa_model_features_recognize` |
+| 原生 Feature（3） | `ansa_model_features_recognize`、`ansa_model_features_status`、`ansa_model_features_list` |
 | Batch Mesh 与特征规则（5） | `ansa_batchmesh_shell`、`ansa_batchmesh_session_create`、`ansa_batchmesh_session`、`ansa_batchmesh_run`、`ansa_feature_treatment` |
 | 文件集（1） | `ansa_benchmark_run` |
 | 连接（4） | `ansa_connection_list`、`ansa_connection_create`、`ansa_connection_check`、`ansa_connection_apply` |
 | 元素类型（1） | `ansa_element_change_type` |
 | Part/SET（3） | `ansa_part_create`、`ansa_set_members`、`ansa_set_add` |
-| 网格（9） | `ansa_mesh_scope_read`、`ansa_mesh_freeze`、`ansa_mesh_faces`、`ansa_mesh_surface`、`ansa_mesh_delete`、`ansa_mesh_settings`、`ansa_mesh_volume`、`ansa_mesh_hex_map`、`ansa_mesh_workflow` |
-| 结构化网格（22） | `ansa_mesh_interface_audit`、`ansa_mesh_block_plan`、`ansa_mesh_source_audit`、`ansa_geometry_partition_plan`、`ansa_geometry_partition_apply`、`ansa_mesh_sweep`、`ansa_mesh_provenance`、`ansa_mesh_evidence_page`、`ansa_mesh_seed_plan`、`ansa_mesh_sweep_prepare`、`ansa_geometry_features`、`ansa_geometry_boundary_prepare`、`ansa_mesh_seed_read`、`ansa_mesh_seed_apply`、`ansa_mesh_cad_map`、`ansa_geometry_sweep_candidates`、`ansa_mesh_map_block_inspect`、`ansa_mesh_map_block_prepare`、`ansa_mesh_map_blocks_prepare`、`ansa_mesh_map_block_fill`、`ansa_mesh_map_block_caps`、`ansa_mesh_annular_source_prepare` |
+| 网格（10） | `ansa_mesh_scope_read`、`ansa_mesh_freeze`、`ansa_mesh_faces`、`ansa_mesh_surface`、`ansa_mesh_surface_remesh`、`ansa_mesh_delete`、`ansa_mesh_settings`、`ansa_mesh_volume`、`ansa_mesh_hex_map`、`ansa_mesh_workflow` |
+| 结构化网格（23） | `ansa_mesh_interface_audit`、`ansa_mesh_block_plan`、`ansa_mesh_source_audit`、`ansa_geometry_partition_plan`、`ansa_geometry_partition_apply`、`ansa_mesh_sweep`、`ansa_mesh_provenance`、`ansa_mesh_evidence_page`、`ansa_mesh_seed_plan`、`ansa_mesh_sweep_prepare`、`ansa_geometry_features`、`ansa_geometry_boundary_prepare`、`ansa_mesh_seed_read`、`ansa_mesh_seed_apply`、`ansa_mesh_cad_map`、`ansa_geometry_sweep_candidates`、`ansa_mesh_map_block_inspect`、`ansa_mesh_map_block_prepare`、`ansa_mesh_map_blocks_prepare`、`ansa_mesh_map_block_fill`、`ansa_mesh_map_block_caps`、`ansa_mesh_map_block_rework`、`ansa_mesh_annular_source_prepare` |
 | 机构（4） | `ansa_kinematics_body_create`、`ansa_kinematics_joint_create`、`ansa_kinematics_config_create`、`ansa_kinematics_inspect` |
 | 接触（1） | `ansa_contact_inspect` |
 | 几何（4） | `ansa_geometry_select`、`ansa_geometry_preview`、`ansa_geometry_delete`、`ansa_hole_fill` |
@@ -51,7 +51,11 @@
 
 `ansa_mesh_surface(method="remesh_existing")`提供[已有面网格重划](reference/surface-remesh.md)：完整单FACE Macro范围、显式FREE或mapped及单元类型，保护周界、邻面FE和工程引用，并恢复全局配置。
 
+`ansa_mesh_surface_remesh(method="remesh_by_length")` 在完整的显式 CAD FACE 范围按指定尺寸重铺已有壳网格，回读共享边节点、CAD 与非目标网格。范围及原有工程引用门禁见[按指定尺寸重铺](reference/surface-remesh.md#按指定尺寸重铺)。
+
 `ansa_model_features_recognize` 在显式 Part 上执行 [Shell／Solid 原生特征识别](reference/model-features.md#受控特征识别)。默认只读计划，应用核对计划指纹、写前备份及识别结果。Shell 模式单选 Ribs 2D 时支持显式壳网格输入。
+
+`ansa_model_features_status` 只读查询已有识别状态，`ansa_model_features_list` 可读取原生成员及实际 Part、FACE、CONS 关系，并为关联证据提供模型快照指纹和分页时效复核。见[只读关联与生命周期基础](reference/model-features.md#基础只读关联)。
 
 整 Part 初始壳网格使用 [`ansa_batchmesh_shell`](reference/batch-mesh.md#整-part-初始壳网格)。Batch Mesh 另提供命名 Session 创建、特征规则配置、单 Feature Treatment 及受控执行。Round 圆孔支持设置、覆盖和清除实例规则，完整实例参数的读取仍待核实。见 [Batch Mesh 契约](reference/batch-mesh.md)。
 
@@ -65,7 +69,9 @@
 - 参数中的长度、面积、体积和质量遵循模型单位；接口不会替用户转换单位体系。
 - 工具已注册不表示所有实体类型、deck、复杂几何或求解行为均已验收。
 
-`ansa_mesh_map_block_caps(action="plan"/"apply")` 只编辑一个显式 `volume_id` 的 master/slave FACE 集合，允许每个 cap 包含多个 FACE。限已保存 NASTRAN 毫米有限模型：当前所有 VOLUME 均须为 MapBlock，且模型内无 SOLID；目标须为 Ready to Mesh、Unmeshed、未冻结。预算为最多 20 个 MapBlock、100 个边界 FACE、5000 个 SHELL、10000 个 GRID/模型实体和 8 MiB 快照；写入前备份，回读要求 target caps 与输入一致、round 等于原边界剩余 FACE，且 CAD、FE/节点、冻结状态、其他 MapBlock caps 和网格配置不变。原生 `DefineCaps` 返回 `None` 时仍以独立回读判定结果；本工具不生成或重划网格。
+`ansa_mesh_map_block_prepare(mode="adjacent")` 支持在已填矩形块旁准备一个新块。`ansa_mesh_map_block_caps` 可在有已填邻块时编辑未填目标的端盖，并核对组外实体、CAD、公共面网格和节点。参数与预算见[结构化网格说明](reference/structured-meshing.md)。
+
+`ansa_mesh_map_block_rework` 分计划与应用撤回明确选定的块组实体，保留边界壳网格和节点以及组外实体，再按原生端盖与填充路径续作。见[限定块组的实体返工](reference/structured-meshing.md#限定块组的实体返工)。
 
 `ansa_mesh_map_block_fill` 保留原有 `volume_id` 单块和 `volume_ids` 矩形块组契约。只有显式传入 `annular_options` 才选择孔环路径；它必须与恰好四个 `volume_ids` 一起使用，不能与 `volume_id` 同用。选项键为 `source_face_ids`（4 个 FACE ID）、`center`（3 个坐标）、`axis`（3 个分量的单位向量）、`inner_radius`、`outer_radius`、`distance` 和 `max_chord_error`，由后端严格校验。
 
@@ -106,4 +112,4 @@
 | [任务、脚本及 API](reference/tasks-api.md) | 状态、幂等、取消、恢复、日志、记忆和脚本 |
 | [验证范围](acceptance.md) | 当前环境、既有证据和未验证范围 |
 
-旧 79 项统计迁移功能，当前 100 项统计工作源码注册的接口。历史入口对应见[迁移映射](reference/legacy-mapping.md)和机器可读 [tool-mapping.json](tool-mapping.json)，完整 schema 以服务返回为准。
+旧 79 项统计迁移功能，当前 104 项统计工作源码注册的接口。历史入口对应见[迁移映射](reference/legacy-mapping.md)和机器可读 [tool-mapping.json](tool-mapping.json)，完整 schema 以服务返回为准。

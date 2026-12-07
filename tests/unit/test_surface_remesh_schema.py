@@ -141,6 +141,82 @@ class SurfaceRemeshSchemaTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(model.model_dump(), args["expected_model"])
         self.assertEqual(ttl, 41)
 
+    async def test_dedicated_length_mode_forwards_original_mesh_surface_payload(self):
+        backup = str(Path.cwd() / "surface-remesh-by-length.ansa")
+        args = {
+            **self.args(),
+            "method": "remesh_by_length",
+            "deck": 1,
+            "target_length": 2.5,
+            "element_type": "mixed",
+            "backup_path": backup,
+            "ttl_seconds": 42,
+        }
+
+        result = await self.server.call_tool("ansa_mesh_surface_remesh", args)
+
+        self.assertFalse(result.isError)
+        self.assertEqual(len(self.submitted), 1)
+        tool, params, operation_id, target, model, ttl = self.submitted[0]
+        self.assertEqual(tool, "mesh_surface")
+        self.assertEqual(params, {
+            "deck": 1,
+            "method": "remesh_by_length",
+            "faces": args["faces"],
+            "target_length": 2.5,
+            "element_type": "mixed",
+            "backup_path": backup,
+        })
+        self.assertEqual(operation_id, "surface-remesh")
+        self.assertEqual(target.model_dump(), args["expected_target"])
+        self.assertEqual(model.model_dump(), args["expected_model"])
+        self.assertEqual(ttl, 42)
+
+    async def test_dedicated_preserve_mode_uses_existing_remesh_operation(self):
+        remesh = self.remesh()
+        args = {
+            **self.args(),
+            "method": "remesh_existing",
+            "deck": 1,
+            "remesh": remesh,
+        }
+
+        result = await self.server.call_tool("ansa_mesh_surface_remesh", args)
+
+        self.assertFalse(result.isError)
+        self.assertEqual(self.submitted[0][:2], (
+            "mesh_surface_remesh",
+            {"deck": 1, "faces": args["faces"], "remesh": remesh},
+        ))
+
+    async def test_dedicated_length_mode_rejects_missing_or_unsafe_arguments(self):
+        valid = {
+            **self.args(),
+            "method": "remesh_by_length",
+            "deck": 1,
+            "target_length": 2.5,
+            "element_type": "mixed",
+            "backup_path": str(Path.cwd() / "surface-remesh-by-length.ansa"),
+        }
+        missing = dict(valid)
+        del missing["backup_path"]
+        result = await self.server.call_tool("ansa_mesh_surface_remesh", missing)
+        self.assertTrue(result.isError)
+        self.assertIn("backup_path", result.structuredContent["error"]["message"])
+
+        invalid = (
+            {**valid, "backup_path": "relative.ansa"},
+            {**valid, "backup_path": str(Path.cwd() / "surface-remesh.step")},
+            {**valid, "target_length": True},
+            {**valid, "deck": True},
+            {**valid, "method": "length"},
+            {**valid, "unexpected": True},
+        )
+        for changed in invalid:
+            with self.subTest(changed=changed), self.assertRaises(ToolError):
+                await self.server.call_tool("ansa_mesh_surface_remesh", changed)
+        self.assertEqual(self.submitted, [])
+
     async def test_legacy_modes_keep_exact_payloads_and_reject_remesh(self):
         base = self.args()
         length = {**base, "deck": 1, "target_length": 2.5}
@@ -224,9 +300,20 @@ class SurfaceRemeshSchemaTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_registration_write_classification_and_actual_bridge_module_dispatch(self):
         tools = await create_server(object()).list_tools()
-        self.assertIn("ansa_mesh_surface", {tool.name for tool in tools})
-        self.assertNotIn("ansa_mesh_surface_remesh", {tool.name for tool in tools})
+        by_name = {tool.name: tool for tool in tools}
+        self.assertIn("ansa_mesh_surface", by_name)
+        self.assertIn("ansa_mesh_surface_remesh", by_name)
+        self.assertEqual(set(by_name["ansa_mesh_surface"].inputSchema["properties"]["method"]["enum"]), {
+            "length", "mapped_existing_seeds", "remesh_existing",
+        })
+        dedicated = by_name["ansa_mesh_surface_remesh"].inputSchema
+        self.assertEqual(set(dedicated["properties"]["method"]["enum"]), {
+            "remesh_existing", "remesh_by_length",
+        })
+        self.assertIn("method", dedicated["required"])
+        self.assertNotIn("seed_scope", dedicated["properties"])
 
+        self.assertIn("mesh_surface", TASK_TOOLS)
         self.assertIn("mesh_surface_remesh", TASK_TOOLS)
         self.assertNotIn("mesh_surface_remesh", READ_ONLY_TOOLS)
         self.assertTrue(writes_model("mesh_surface_remesh"))
@@ -256,6 +343,49 @@ class SurfaceRemeshSchemaTests(unittest.IsolatedAsyncioTestCase):
                 result,
             )
         dispatch.assert_called_once_with(state, "mesh_surface_remesh", params)
+
+    def test_bridge_dispatch_keeps_legacy_modes_and_adds_length_remesh(self):
+        base = types.SimpleNamespace(CurrentDeck=Mock(return_value=1))
+        ansa = types.SimpleNamespace(base=base, constants=object(), mesh=object(), calc=object())
+        state = types.SimpleNamespace(assert_main=Mock())
+        result = {"routed": True}
+
+        with patch.dict(sys.modules, {"ansa": ansa}):
+            from ansa_mcp_bridge.operations import meshing, structured_meshing
+            from ansa_mcp_bridge.operations import surface_remesh_by_length
+
+            length_params = {
+                "deck": 1,
+                "method": "remesh_by_length",
+                "faces": [],
+                "target_length": 2.5,
+                "element_type": "mixed",
+                "backup_path": str(Path.cwd() / "surface-remesh.ansa"),
+            }
+            with (
+                patch.object(surface_remesh_by_length, "apply", return_value=result) as apply,
+                patch.object(structured_meshing, "_bounded_operation_result", side_effect=lambda _s, _d, value: value),
+            ):
+                self.assertIs(bridge_operations.execute(state, "mesh_surface", length_params), result)
+            apply.assert_called_once_with(
+                state, ansa.base, ansa.mesh, ansa.calc, ansa.constants, length_params
+            )
+
+            legacy = {"deck": 1, "faces": self.args()["faces"], "target_length": 2.5,
+                      "element_type": "tria"}
+            with patch.object(meshing, "_mesh_surface", return_value=result) as legacy_dispatch:
+                self.assertIs(bridge_operations.execute(state, "mesh_surface", legacy), result)
+            legacy_dispatch.assert_called_once_with(
+                state, ansa.base, ansa.mesh, ansa.constants, 1, legacy
+            )
+
+            mapped = {"deck": 1, "faces": [], "element_type": "quad",
+                      "method": "mapped_existing_seeds", "seed_scope": {}}
+            with patch.object(structured_meshing, "_with_operation_ledger", return_value=result) as mapped_dispatch:
+                self.assertIs(bridge_operations.execute(state, "mesh_surface", mapped), result)
+            mapped_dispatch.assert_called_once_with(
+                state, 1, "mesh_surface", mapped
+            )
 
 
 if __name__ == "__main__":

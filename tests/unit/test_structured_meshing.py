@@ -24,11 +24,18 @@ NEW_TOOLS = {
     "ansa_geometry_boundary_prepare", "ansa_mesh_seed_read", "ansa_mesh_seed_apply",
     "ansa_mesh_cad_map", "ansa_geometry_sweep_candidates", "ansa_mesh_map_block_inspect",
     "ansa_mesh_map_block_prepare", "ansa_mesh_map_block_fill", "ansa_mesh_map_blocks_prepare",
-    "ansa_mesh_annular_source_prepare",
+    "ansa_mesh_annular_source_prepare", "ansa_mesh_map_block_rework",
 }
 
 
 class StructuredMeshingTests(unittest.TestCase):
+    def test_adjacent_boundary_budget_counts_existing_and_planned_shells(self):
+        from ansa_mcp_bridge.operations import map_block_local_prepare
+
+        map_block_local_prepare._check_surface_budget(294, 106)
+        with self.assertRaisesRegex(ValueError, '400-SHELL'):
+            map_block_local_prepare._check_surface_budget(294, 245)
+
     def test_sweep_freeze_source_schema_is_strict_and_defaults_false(self):
         submitted = []
         def submit(tool, params, operation_id, expected_target, expected_model, ttl_seconds):
@@ -145,6 +152,11 @@ class StructuredMeshingTests(unittest.TestCase):
         invoke({'action': 'plan'}); self.assertEqual(calls[-1][0], 'mesh_map_block_plan')
         invoke({'action': 'apply', 'backup_path': str(Path.cwd()/'map-block-backup.ansa'), 'expected_plan_sha256': 'a'*64})
         self.assertEqual(calls[-1][0], 'mesh_map_block_apply')
+        invoke({'action': 'plan', 'mode': 'adjacent'})
+        self.assertEqual(calls[-1][0], 'mesh_map_block_local_plan')
+        invoke({'action': 'apply', 'mode': 'adjacent', 'backup_path': str(Path.cwd()/'map-block-backup.ansa'),
+                'expected_plan_sha256': 'a'*64})
+        self.assertEqual(calls[-1][0], 'mesh_map_block_local_apply')
         for change in ({'action':'apply'}, {'action':'plan','expected_plan_sha256':'a'*64},
                        {'action':'plan','source_face_id':2}, {'action':'plan','target_face_id':7}):
             with self.subTest(change=change), self.assertRaises(ValueError): invoke(change)
@@ -306,11 +318,13 @@ class StructuredMeshingTests(unittest.TestCase):
         server = create_server(SimpleNamespace())
         tools = asyncio.run(server.list_tools())
         self.assertTrue(NEW_TOOLS <= {item.name for item in tools})
-        self.assertEqual(len(NEW_TOOLS), 21)
-        for name in NEW_TOOLS - {"ansa_mesh_cad_map", "ansa_mesh_map_block_prepare", "ansa_mesh_map_block_fill", "ansa_mesh_map_blocks_prepare", "ansa_mesh_annular_source_prepare"}:
+        self.assertEqual(len(NEW_TOOLS), 22)
+        for name in NEW_TOOLS - {"ansa_mesh_cad_map", "ansa_mesh_map_block_prepare", "ansa_mesh_map_block_fill", "ansa_mesh_map_blocks_prepare", "ansa_mesh_annular_source_prepare", "ansa_mesh_map_block_rework"}:
             self.assertEqual(writes_model(name.removeprefix("ansa_")),
                              name in {"ansa_geometry_partition_apply", "ansa_mesh_sweep",
                                       "ansa_geometry_boundary_prepare", "ansa_mesh_seed_apply"})
+        self.assertFalse(writes_model("mesh_map_block_rework_plan"))
+        self.assertTrue(writes_model("mesh_map_block_rework_apply"))
         self.assertIn("mesh_provenance", READ_ONLY_TOOLS)
         self.assertIn("geometry_features", READ_ONLY_TOOLS)
         self.assertIn("mesh_seed_read", READ_ONLY_TOOLS)

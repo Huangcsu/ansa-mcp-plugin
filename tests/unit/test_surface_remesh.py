@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from ansa_mcp_bridge.operations import surface_remesh as remesh
+from ansa_mcp_bridge.operations import surface_remesh_by_length
 from tests.unit.test_cons_seed import Entity, _audit_case, _row
 from tests.unit.test_perimeter_edit import prepared as seed_prepared
 
@@ -18,6 +19,22 @@ def request():
             "boundary_policy": "preserve", "target_length": 1.,
             "expected_scope_sha256": "a"*64, "expected_seed_snapshot_sha256": "b"*64,
             "backup_path": "new.ansa"}}
+
+
+def length_request():
+    return {
+        "method": "remesh_by_length",
+        "deck": 1,
+        "faces": [{
+            "id": 5,
+            "expected_fields": {"Frozen": "NO", "PID": 3},
+            "expected_macro_id": 5,
+            "expected_shell_ids": [10],
+        }],
+        "target_length": 2.5,
+        "element_type": "mixed",
+        "backup_path": r"F:\backups\before-remesh.ansa",
+    }
 
 
 def shell():
@@ -49,6 +66,49 @@ def audit_case(reuse=False):
 
 
 class SurfaceRemeshTests(unittest.TestCase):
+    def test_length_remesh_normalizes_only_its_explicit_contract(self):
+        clean = surface_remesh_by_length._params(length_request())
+        self.assertEqual(clean["deck"], 1)
+        self.assertEqual(clean["face_ids"], [5])
+        self.assertEqual(clean["target_length"], 2.5)
+
+        invalid = (
+            {"method": "mesh"},
+            {"deck": True},
+            {"target_length": True},
+            {"target_length": float("inf")},
+            {"element_type": "bar"},
+            {"unexpected": 1},
+        )
+        for change in invalid:
+            with self.subTest(change=change), self.assertRaises((TypeError, ValueError)):
+                surface_remesh_by_length._params({**length_request(), **change})
+
+    def test_length_remesh_invalid_request_has_no_possible_effects(self):
+        state = SimpleNamespace(assert_main=Mock())
+        result = surface_remesh_by_length.apply(
+            state, None, None, None, None, {**length_request(), "method": "length"}
+        )
+        self.assertFalse(result["ok"])
+        self.assertFalse(result["api_called"])
+        self.assertFalse(result["backup_attempted"])
+        self.assertFalse(result["possible_effects"])
+        self.assertFalse(result["recovery_required"])
+        self.assertIn("remesh_by_length", result["error"])
+
+    def test_length_remesh_rejects_feature_member_missing_from_card_references(self):
+        feature = {"deck": 1, "type": "HOLE 2D", "id": 2}
+        shell_member = {"deck": 1, "type": "SHELL", "id": 10}
+        mesh = {"faces": [], "node_ids": [], "shell_ids": [10]}
+        with (patch.object(surface_remesh_by_length.model_features, "_inventory",
+                           return_value=([], [(1, feature, object())])),
+              patch.object(surface_remesh_by_length.guards, "_collect",
+                           return_value=[(object(), shell_member)]),
+              patch.object(surface_remesh_by_length.guards, "_read_full_card") as read_card):
+            with self.assertRaisesRegex(ValueError, "Feature references replaceable SHELL or GRID"):
+                surface_remesh_by_length._feature_witness(Mock(), 1, {}, mesh, set())
+        read_card.assert_not_called()
+
     def setUp(self):
         self.state = SimpleNamespace(assert_main=Mock())
         self.base = SimpleNamespace(

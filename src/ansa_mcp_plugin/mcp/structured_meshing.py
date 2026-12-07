@@ -513,8 +513,8 @@ def register(server, submit):
     ) -> Annotated[CallToolResult, ToolResult]:
         """为一个已有、未填充的 MapBlock 设置明确的 master/slave caps。
 
-        限已保存的 NASTRAN 毫米模型；模型内所有 VOLUME 均须为 MapBlock 且无 SOLID，
-        目标须为 Ready to Mesh、Unmeshed、未冻结。
+        限已保存的 NASTRAN 毫米模型；模型内所有 VOLUME 均须为 MapBlock。
+        目标须为 Ready to Mesh、Unmeshed、未冻结且无 SOLID。其他块的实体受保护。
         每组可含多个 FACE。最多读取20个 MapBlock、100个边界 FACE、5000个 SHELL、
         10000个 GRID/模型实体，完整快照最多8 MiB；只写 volume_id 并保护其他 caps。
         plan 绑定模型、CAD/FE、caps 与网格配置；apply 先备份再调用原生 DefineCaps，
@@ -594,11 +594,14 @@ def register(server, submit):
         direction: Point, distance: Positive, target_length: Positive,
         property_id: EntityId, expected_plan_sha256: Digest | None = None,
         backup_path: BackupPath | None = None, ttl_seconds: TTL = 300,
+        mode: Literal["initial", "adjacent"] = "initial",
     ) -> Annotated[CallToolResult, ToolResult]:
         """对完整六面直扫域执行原生MapBlock准备：生成规则面网格和未填充体。
 
-        首版限已保存NASTRAN毫米模型、单Part、单PSHELL、六个独立平面FACE，
-        全模型无SHELL/SOLID/VOLUME/CURVE；必须通过完整有限域导出证明。
+        准备完成后以返回的 VOLUME ID 调用 ansa_mesh_map_block_fill。
+        initial 用于已保存的 NASTRAN 毫米单 Part、单 PSHELL、未划分六面直扫域。
+        adjacent 用于已有实体的单 Part 矩形装配中的一个共面邻块，继承已有边界间距，
+        保护已有 SOLID、SHELL 和 GRID；启用后通过 volume_ids 模式填充新块。
         显式使用已有PSOLID/MAT1并清除本次新增的未使用默认属性材料。
         目标长度不得超过最短边，每边最多20个名义分段。保存并恢复完整已导出
         MeshParams、QualityCriteria和所有已导出F11行；不产生最终SOLID或宣称质量验收。
@@ -612,12 +615,36 @@ def register(server, submit):
         if action == "plan":
             if expected_plan_sha256 is not None or backup_path is not None:
                 raise ValueError("plan does not accept apply-only fields")
-            tool = "mesh_map_block_plan"
+            tool = "mesh_map_block_local_plan" if mode == "adjacent" else "mesh_map_block_plan"
         else:
             if expected_plan_sha256 is None or backup_path is None:
                 raise ValueError("apply requires expected_plan_sha256 and backup_path")
             params.update(expected_plan_sha256=expected_plan_sha256, backup_path=backup_path)
-            tool = "mesh_map_block_apply"
+            tool = "mesh_map_block_local_apply" if mode == "adjacent" else "mesh_map_block_apply"
+        return submit(tool, params, operation_id, expected_target, expected_model, ttl_seconds)
+
+    @server.tool(structured_output=True)
+    def ansa_mesh_map_block_rework(
+        action: Literal["plan", "apply"], operation_id: OperationId,
+        expected_target: ExpectedTarget, expected_model: ExpectedModel, deck: Deck,
+        volume_ids: MapBlockVolumeIds, expected_plan_sha256: Digest | None = None,
+        backup_path: BackupPath | None = None, ttl_seconds: TTL = 300,
+    ) -> Annotated[CallToolResult, ToolResult]:
+        """撤回指定 MapBlock 块组的实体网格，保留 VOLUME、面网格和组外实体。
+
+        plan 核对独占 SOLID 归属、公共面、冻结和外部引用。apply 需要新备份与原计划哈希。
+        验证为可重填后，按需协调端盖及边界，再使用已有填充入口。
+        """
+        params = {"deck": deck, "volume_ids": volume_ids}
+        if action == "plan":
+            if expected_plan_sha256 is not None or backup_path is not None:
+                raise ValueError("plan does not accept apply-only fields")
+            tool = "mesh_map_block_rework_plan"
+        else:
+            if expected_plan_sha256 is None or backup_path is None:
+                raise ValueError("apply requires expected_plan_sha256 and backup_path")
+            params.update(expected_plan_sha256=expected_plan_sha256, backup_path=backup_path)
+            tool = "mesh_map_block_rework_apply"
         return submit(tool, params, operation_id, expected_target, expected_model, ttl_seconds)
 
     @server.tool(structured_output=True)
@@ -802,5 +829,5 @@ def register(server, submit):
                  "ansa_geometry_boundary_prepare", "ansa_mesh_seed_read", "ansa_mesh_seed_apply",
                  "ansa_mesh_cad_map", "ansa_geometry_sweep_candidates", "ansa_mesh_map_block_inspect",
                  "ansa_mesh_map_block_prepare", "ansa_mesh_map_block_fill", "ansa_mesh_map_block_caps",
-                 "ansa_mesh_annular_source_prepare"):
+                 "ansa_mesh_annular_source_prepare", "ansa_mesh_map_block_rework"):
         _forbid_extra_arguments(server, name)

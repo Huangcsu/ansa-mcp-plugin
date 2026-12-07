@@ -20,6 +20,8 @@ OperationId = Annotated[str, Field(strict=True, min_length=1, max_length=128)]
 Deck = Annotated[int, Field(strict=True, ge=1)]
 PartId = Annotated[int, Field(strict=True, ge=1)]
 TTL = Annotated[int, Field(strict=True, ge=0, le=86400)]
+Offset = Annotated[int, Field(strict=True, ge=0)]
+Limit = Annotated[int, Field(strict=True, ge=1, le=200)]
 
 
 def _unique_values(value):
@@ -39,6 +41,21 @@ PartIds = Annotated[
     Field(strict=True, min_length=1, max_length=100),
     AfterValidator(_unique_values),
 ]
+FeatureName = Annotated[
+    str,
+    Field(strict=True, min_length=1, max_length=128),
+    AfterValidator(_nonblank_name),
+]
+FeatureTypes = Annotated[
+    list[FeatureName],
+    Field(strict=True, min_length=1, max_length=32),
+    AfterValidator(_unique_values),
+]
+Fields = Annotated[
+    list[FeatureName],
+    Field(strict=True, max_length=32),
+    AfterValidator(_unique_values),
+]
 RecognizeFeatureTypes = Annotated[
     list[RecognizeFeatureType],
     Field(strict=True, min_length=1, max_length=len(RECOGNITION_OPTIONS)),
@@ -49,6 +66,7 @@ ExpectedPlanSha256 = Annotated[
     str,
     Field(strict=True, pattern=r"^[0-9a-f]{64}$"),
 ]
+SnapshotSha256 = ExpectedPlanSha256
 RecognizeBackupPath = Annotated[
     str,
     Field(strict=True, min_length=1),
@@ -113,6 +131,16 @@ class RecognitionParameters(BaseModel):
 
 
 def register(server, submit):
+    def reject_list(message, operation_id, expected_target, expected_model):
+        return ToolResult(
+            ok=False,
+            status="failed",
+            operation_id=operation_id,
+            target=expected_target,
+            model=expected_model.model_dump(mode="json"),
+            error=ToolError(code="MODEL_FEATURES_LIST_REJECTED", message=message),
+        ).as_mcp()
+
     def reject_recognize(message, operation_id, expected_target, expected_model):
         return ToolResult(
             ok=False,
@@ -122,6 +150,90 @@ def register(server, submit):
             model=expected_model.model_dump(mode="json"),
             error=ToolError(code="MODEL_FEATURES_RECOGNIZE_REJECTED", message=message),
         ).as_mcp()
+
+    @server.tool(name="ansa_model_features_status", structured_output=True)
+    def ansa_model_features_status(
+        operation_id: OperationId,
+        expected_target: ExpectedTarget,
+        expected_model: ExpectedModel,
+        deck: Deck,
+        part_ids: PartIds,
+        ttl_seconds: TTL = 300,
+    ) -> Annotated[CallToolResult, ToolResult]:
+        """只读查询当前 NASTRAN 显式 Part 的原始 Features Status、Feature 数量与类型计数。
+
+        part_ids 为 1–100 个唯一 ANSAPART ID，不支持 all/visible；不识别、不更新模型。
+        区分未识别、Recognized 但零 Feature、原生读取失败；失败数量为 null，不当作零。
+        归属来自 get_features_of_part，不依赖 GetEntityPart。大结果通过 mesh_evidence_page 读取。
+        """
+        return submit(
+            "model_features_status",
+            {"deck": deck, "part_ids": part_ids},
+            operation_id,
+            expected_target,
+            expected_model,
+            ttl_seconds,
+        )
+
+    @server.tool(name="ansa_model_features_list", structured_output=True)
+    def ansa_model_features_list(
+        operation_id: OperationId,
+        expected_target: ExpectedTarget,
+        expected_model: ExpectedModel,
+        deck: Deck,
+        part_ids: PartIds,
+        feature_types: FeatureTypes | None = None,
+        fields: Fields | None = None,
+        offset: Offset = 0,
+        limit: Limit = 100,
+        ttl_seconds: TTL = 300,
+        include_contents: Annotated[bool, Field(strict=True)] = False,
+        expected_snapshot_sha256: SnapshotSha256 | None = None,
+    ) -> Annotated[CallToolResult, ToolResult]:
+        """只读列出当前 NASTRAN 显式 Part 已有 Feature，保留类型加 ID 和 Part 归属。
+
+        fields=None 读取存在的常用卡片字段；fields=[] 仅标识与可用字段名。
+        feature_types 按原生类型名原值筛选；缺失字段、读取错误和不完整集合分别披露。
+        按 Part ID、类型、Feature ID 实时偏移分页，模型变化后从 offset=0 重查。
+        include_contents=True 时首批返回 FILLET、CHAMFER、HOLE 2D 的原生 contents、
+        实际 FACE/CONS 关联、证据状态、持久 report_id 和 snapshot_sha256；snapshot 不含
+        offset/limit/fields，分页可使用同一 hash 复核。expected_snapshot_sha256 仅在
+        include_contents=True 时可用于比较旧 hash，失配返回 stale/complete=false。
+        查询会原生复核证据时效，但不隐式识别、清理或更新；不保证既有 Feature 的识别
+        参数或分类已随当前模型更新。零记录不证明几何没有特征。大结果使用
+        mesh_evidence_page。
+        contents 若含 SHELL，首批只接受同 Part 且直接 FACE 宏完整覆盖的原生附属成员；
+        cad_contents 与 attached_fe 分开返回，附属 FE 仅证明成员归属。
+        """
+        if expected_snapshot_sha256 is not None and not include_contents:
+            return reject_list(
+                "expected_snapshot_sha256 requires include_contents=true",
+                operation_id,
+                expected_target,
+                expected_model,
+            )
+
+        params = {
+            "deck": deck,
+            "part_ids": part_ids,
+            "feature_types": feature_types,
+            "fields": fields,
+            "offset": offset,
+            "limit": limit,
+        }
+        if include_contents:
+            params["include_contents"] = True
+            if expected_snapshot_sha256 is not None:
+                params["expected_snapshot_sha256"] = expected_snapshot_sha256
+
+        return submit(
+            "model_features_list",
+            params,
+            operation_id,
+            expected_target,
+            expected_model,
+            ttl_seconds,
+        )
 
     @server.tool(name="ansa_model_features_recognize", structured_output=True)
     def ansa_model_features_recognize(
@@ -218,7 +330,12 @@ def register(server, submit):
             ttl_seconds,
         )
 
-    _forbid_extra_arguments(server, "ansa_model_features_recognize")
+    for name in (
+        "ansa_model_features_status",
+        "ansa_model_features_list",
+        "ansa_model_features_recognize",
+    ):
+        _forbid_extra_arguments(server, name)
 
 
 __all__ = ["register"]

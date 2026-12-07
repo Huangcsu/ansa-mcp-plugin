@@ -1,8 +1,33 @@
 # 已有面网格重划
 
-`ansa_mesh_surface(method="remesh_existing")`在明确的完整Macro范围内替换已有SHELL，复用原生网格器与现有任务、备份和配置恢复机制。仍为93项公开工具；原来的`length`与`mapped_existing_seeds`参数及门禁保持。
+`ansa_mesh_surface_remesh` 专用于已有壳网格，调用时显式选择 `method` 和 `deck`。`remesh_existing` 保留原有周界节点和分段，`remesh_by_length` 对选中 CAD 面的周界重新定尺寸并替换这些面的壳网格。
 
-## 参数与读取顺序
+原有 `ansa_mesh_surface` 的 `length`、`mapped_existing_seeds` 与 `remesh_existing` 模式保持兼容。新任务需要按尺寸重铺已有壳网格时优先使用独立入口，不要求改用未在本切片交付的独立 mapped 工具。
+
+## 按指定尺寸重铺
+
+先用 `ansa_mesh_faces` 获取目标面的完整 `condition`，再提交一次 `ansa_mesh_surface_remesh`。沿用公共 `operation_id`、`expected_target` 和 `expected_model`。以下示例中的 `conditions` 直接使用该次读取返回的完整条件。
+
+```python
+{
+    "deck": 1,
+    "method": "remesh_by_length",
+    "faces": conditions,
+    "target_length": 5.0,
+    "element_type": "mixed",
+    "backup_path": "F:/model-backups/before-remesh-unique.ansa",
+}
+```
+
+- `target_length` 是应用到选区周界的目标尺寸，单位 mm。`element_type` 显式选 `tria`、`quad` 或 `mixed`。`backup_path` 是尚不存在的绝对 `.ansa` 路径。直接传入所需参数，无需额外读取范围或种子哈希。
+- 首批支持已保存的 NASTRAN 毫米模型。选择完整、已有一阶 CQUAD4/CTRIA3 网格的单 FACE Macro，包含所有共享待调整 CONS 的邻面。选区允许圆孔和曲面。共享 CONS 需要两个原生端点。冻结、连接、INCLUDE、FE PERIMETER、VOLUME 关系及旧 SHELL/GRID 的外部工程引用会被拒绝。
+- 在所属 ANSA 主线程内验证备份后，调用 `ApplyNewLengthToMacros` 调整周界并清除旧网格，再调用 `Mesh` 一次生成。重铺范围包含原有 Washer 网格，受影响的圆孔周界分段及 Washer 状态写入 `round_hole_mesh_changes`。旧单元或节点携带非默认工程定义时拒绝替换。现有目标 SHELL 和生成请求各受 2000 单元预算约束。
+- 回读逐 FACE 网格归属、边界环、完整共享 CONS 的共节点边、属性及组外实体，同时核对选区和组外 CAD 导出摘要。所有结果节点对所属 CAD 面的投影按当前 ANSA 节点匹配容差 `ntolerance` 核对，回包列出实际距离和容差来源。临时网格设置恢复后返回 `result_shell_ids`、`element_counts`、`faces_after`、`shared_edges` 和阶段耗时。`continuous_surface_coverage_proven` 为 `false`。工程质量可使用结果壳单元 ID 调用 `ansa_mesh_quality_report`。
+- 写入后异常会记录备份、已观察到的目标面和 `recovery_required`。先查询原任务再独立回读，避免重复执行对模型的写入。
+
+## 保留周界重划
+
+### 参数与读取顺序
 
 1. 用`ansa_mesh_faces`读取目标FACE的完整`condition`，包含全部`expected_fields`、`expected_macro_id`与非空`expected_shell_ids`。
 2. 用`ansa_mesh_scope_read(entity_type="FACE", entity_ids=[目标FACE])`取得`scope_sha256`。该选择必须与重划的全部目标FACE一致。

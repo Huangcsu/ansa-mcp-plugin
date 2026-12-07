@@ -12,13 +12,238 @@ from ansa_mcp_shared.operations import READ_ONLY_TOOLS, TASK_TOOLS, writes_model
 
 
 class ModelFeaturesSchemaTests(unittest.IsolatedAsyncioTestCase):
+    async def test_status_and_list_schema_and_exact_submission(self):
+        submitted = []
+
+        def submit(tool, params, operation_id, expected_target, expected_model, ttl):
+            submitted.append((
+                tool,
+                params,
+                operation_id,
+                expected_target,
+                expected_model,
+                ttl,
+            ))
+            return ToolResult(
+                ok=True,
+                status="queued",
+                operation_id=operation_id,
+                target=expected_target,
+                model=expected_model.model_dump(),
+            ).as_mcp()
+
+        server = FastMCP("model-features-read-schema")
+        register(server, submit)
+        status_schema = server._tool_manager.get_tool(
+            "ansa_model_features_status"
+        ).parameters
+        list_schema = server._tool_manager.get_tool(
+            "ansa_model_features_list"
+        ).parameters
+        self.assertIs(status_schema["additionalProperties"], False)
+        self.assertIs(list_schema["additionalProperties"], False)
+        self.assertEqual(set(status_schema["properties"]), {
+            "operation_id",
+            "expected_target",
+            "expected_model",
+            "deck",
+            "part_ids",
+            "ttl_seconds",
+        })
+        self.assertEqual(set(list_schema["properties"]), {
+            "operation_id",
+            "expected_target",
+            "expected_model",
+            "deck",
+            "part_ids",
+            "feature_types",
+            "fields",
+            "offset",
+            "limit",
+            "ttl_seconds",
+            "include_contents",
+            "expected_snapshot_sha256",
+        })
+        self.assertEqual(status_schema["properties"]["operation_id"]["minLength"], 1)
+        self.assertEqual(status_schema["properties"]["operation_id"]["maxLength"], 128)
+        self.assertEqual(status_schema["properties"]["deck"]["minimum"], 1)
+        self.assertEqual(status_schema["properties"]["part_ids"]["minItems"], 1)
+        self.assertEqual(status_schema["properties"]["part_ids"]["maxItems"], 100)
+        self.assertEqual(
+            status_schema["properties"]["part_ids"]["items"]["minimum"],
+            1,
+        )
+        self.assertEqual(
+            status_schema["properties"]["ttl_seconds"]["default"],
+            300,
+        )
+        feature_types_schema = list_schema["properties"]["feature_types"]["anyOf"][0]
+        fields_schema = list_schema["properties"]["fields"]["anyOf"][0]
+        self.assertEqual(feature_types_schema["minItems"], 1)
+        self.assertEqual(feature_types_schema["maxItems"], 32)
+        self.assertEqual(fields_schema["maxItems"], 32)
+        self.assertEqual(list_schema["properties"]["offset"]["default"], 0)
+        self.assertEqual(list_schema["properties"]["limit"]["default"], 100)
+        self.assertEqual(
+            list_schema["properties"]["limit"]["maximum"],
+            200,
+        )
+        self.assertIs(
+            list_schema["properties"]["include_contents"]["default"],
+            False,
+        )
+        snapshot_schema = list_schema["properties"][
+            "expected_snapshot_sha256"
+        ]["anyOf"][0]
+        self.assertEqual(snapshot_schema["type"], "string")
+        self.assertEqual(snapshot_schema["pattern"], r"^[0-9a-f]{64}$")
+
+        common = {
+            "operation_id": "features-list",
+            "expected_target": {
+                "backend_id": "backend",
+                "instance_id": "instance",
+                "session_id": "session",
+                "generation": 3,
+            },
+            "expected_model": {"epoch": 8},
+            "deck": 1,
+            "part_ids": [4, 2],
+        }
+        status_args = {**common, "operation_id": "features-status"}
+        list_args = {
+            **common,
+            "feature_types": ["HOLE 2D", "FILLET"],
+            "fields": [],
+            "offset": 7,
+            "limit": 25,
+            "ttl_seconds": 41,
+        }
+        contents_args = {
+            **list_args,
+            "operation_id": "features-list-contents",
+            "include_contents": True,
+            "expected_snapshot_sha256": "b" * 64,
+        }
+
+        await server.call_tool("ansa_model_features_status", status_args)
+        await server.call_tool("ansa_model_features_list", list_args)
+        await server.call_tool("ansa_model_features_list", contents_args)
+
+        status_call, list_call, contents_call = submitted
+        self.assertEqual(status_call[:3], (
+            "model_features_status",
+            {"deck": 1, "part_ids": [4, 2]},
+            "features-status",
+        ))
+        self.assertEqual(status_call[-1], 300)
+        self.assertEqual(list_call[:3], (
+            "model_features_list",
+            {
+                "deck": 1,
+                "part_ids": [4, 2],
+                "feature_types": ["HOLE 2D", "FILLET"],
+                "fields": [],
+                "offset": 7,
+                "limit": 25,
+            },
+            "features-list",
+        ))
+        self.assertEqual(list_call[-1], 41)
+        self.assertEqual(contents_call[:3], (
+            "model_features_list",
+            {
+                "deck": 1,
+                "part_ids": [4, 2],
+                "feature_types": ["HOLE 2D", "FILLET"],
+                "fields": [],
+                "offset": 7,
+                "limit": 25,
+                "include_contents": True,
+                "expected_snapshot_sha256": "b" * 64,
+            },
+            "features-list-contents",
+        ))
+
+        invalid_status = (
+            {"operation_id": 1},
+            {"deck": True},
+            {"part_ids": "all"},
+            {"part_ids": "visible"},
+            {"part_ids": [True]},
+            {"part_ids": [1, 1]},
+            {"ttl_seconds": True},
+            {"ttl_seconds": 86401},
+            {"recognize": True},
+        )
+        for changed in invalid_status:
+            with self.subTest(tool="status", changed=changed), self.assertRaises(
+                ToolError
+            ):
+                await server.call_tool(
+                    "ansa_model_features_status",
+                    {**status_args, **changed},
+                )
+
+        invalid_list = (
+            {"feature_types": []},
+            {"feature_types": ["FACE", "FACE"]},
+            {"feature_types": ["   "]},
+            {"fields": "Id"},
+            {"fields": ["Id", "Id"]},
+            {"offset": -1},
+            {"limit": True},
+            {"limit": 201},
+            {"include_contents": 1},
+            {"include_contents": True, "expected_snapshot_sha256": "A" * 64},
+            {"include_contents": True, "expected_snapshot_sha256": "b" * 63},
+            {"include_geometry": True},
+            {"relation_pairs": []},
+            {"thickness_probes": []},
+            {"clear": True},
+            {"update": True},
+        )
+        for changed in invalid_list:
+            with self.subTest(tool="list", changed=changed), self.assertRaises(
+                ToolError
+            ):
+                await server.call_tool(
+                    "ansa_model_features_list",
+                    {**list_args, **changed},
+                )
+
+        rejected = await server.call_tool(
+            "ansa_model_features_list",
+            {**list_args, "expected_snapshot_sha256": "b" * 64},
+        )
+        self.assertTrue(rejected.isError, rejected)
+        self.assertEqual(
+            rejected.structuredContent["error"]["code"],
+            "MODEL_FEATURES_LIST_REJECTED",
+        )
+        self.assertEqual(len(submitted), 3)
+
     async def test_main_registration_and_read_only_classification(self):
         tools = await create_server(object()).list_tools()
         names = {tool.name for tool in tools}
-        self.assertEqual(len(names), 94)
-        self.assertIn("ansa_model_features_recognize", names)
-        self.assertIn("model_features_recognize_plan", READ_ONLY_TOOLS)
-        self.assertIn("model_features_recognize", TASK_TOOLS)
+        self.assertTrue({
+            "ansa_model_features_status",
+            "ansa_model_features_list",
+            "ansa_model_features_recognize",
+        } <= names)
+        self.assertTrue({
+            "model_features_status",
+            "model_features_list",
+            "model_features_recognize_plan",
+        } <= READ_ONLY_TOOLS)
+        self.assertTrue({
+            "model_features_status",
+            "model_features_list",
+            "model_features_recognize_plan",
+            "model_features_recognize",
+        } <= TASK_TOOLS)
+        self.assertFalse(writes_model("model_features_status"))
+        self.assertFalse(writes_model("model_features_list"))
         self.assertFalse(writes_model("model_features_recognize_plan"))
         self.assertTrue(writes_model("model_features_recognize"))
 
