@@ -4,7 +4,7 @@
 
 <h1 align="center">ANSA MCP Plugin</h1>
 
-<p align="center"><strong>用自然语言组织 ANSA 前处理，让操作可追踪、结果可核对。</strong></p>
+<p align="center"><strong>将 ANSA 原生能力以清晰、可组合、可验证的 MCP 接口开放给大模型。</strong></p>
 
 <p align="center">
   <img alt="状态：0.1.3 Preview" src="https://img.shields.io/badge/status-0.1.3_preview-e8b46a?style=flat-square">
@@ -22,6 +22,8 @@
 </p>
 
 ANSA MCP Plugin 将 AI 客户端与本机 ANSA 连接起来。通过 [Model Context Protocol（MCP）](https://modelcontextprotocol.io/)，AI 可以读取模型、调用 ANSA 原生功能，并将几何准备、网格划分和模型检查组织成连续的工作流程。
+
+插件负责功能接口、执行与结果回读；AI 根据用户的工程要求选择功能和组织步骤。复杂几何网格是应用场景之一，开发按原生操作覆盖和调用可靠性推进，详见[开发路线](docs/roadmap.md)。
 
 你可以向 AI 描述任务、指定模型范围和工程参数，在 ANSA 中查看执行结果。插件提供专用工具、Python 脚本入口和原生控制面板，支持从一次模型查询到多步前处理任务的自动化。
 
@@ -154,6 +156,7 @@ Windows 路径可使用 `/` 或转义后的 `\\`；占位符不会自动展开�
 | --- | --- |
 | [安装与回退](docs/installation.md) | 安装、连接排查、升级或切换版本 |
 | [工具参考](docs/tools.md) | 查找可用工具、参数与适用范围 |
+| [原生能力开放路线](docs/roadmap.md) | 了解项目边界、能力缺口、后续批次及交付标准 |
 | [网格质量](docs/reference/mesh-quality.md) | 配置质量模板、定位问题与受控修复 |
 | [结构化网格](docs/reference/structured-meshing.md) | 查阅分块、边分段、映射与扫掠的接口契约 |
 | [复杂实体网格流程](docs/reference/complex-solid-meshing.md) | 组织分块方案、共享接口和多步网格任务 |
