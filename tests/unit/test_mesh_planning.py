@@ -1,6 +1,7 @@
 import unittest
 
 from ansa_mcp_bridge.operations.mesh_planning import audit_source, plan_blocks
+from ansa_mcp_plugin.seed_suggestions import suggest_segments
 
 
 def _block(block_id, *, depends_on=(), source=None, target=None):
@@ -150,6 +151,47 @@ class PlanBlocksTests(unittest.TestCase):
         self.assertEqual(result["sum_constraints"][0]["unresolved_edge_ids"],
                          ["e1", "e2", "e3", "e4"])
         self.assertTrue(all(item["segments"] is None for item in result["seed_constraints"][0]["left_edges"]))
+
+    def test_coupled_seed_suggestion_round_trips_through_block_plan(self):
+        plan = _plan()
+        plan["seed_constraints"] = [
+            {"id": "sum-a", "left_edges": ["e1", "e2"],
+             "right_edges": [{"edge_id": "fixed-a", "segments": 7}]},
+            {"id": "sum-b", "left_edges": ["e2", "e3"],
+             "right_edges": [{"edge_id": "fixed-b", "segments": 9}]},
+        ]
+        original = plan_blocks(plan)
+        targets = [dict(edge_id=edge, preferred_segments=preferred, max_segments=9)
+                   for edge, preferred in zip(("e1", "e2", "e3"), (2, 4, 6))]
+        suggestion = suggest_segments({"ok": True, "data": original}, targets)
+        self.assertEqual(original["status"], "incomplete")
+        self.assertEqual(suggestion["status"], "suggested")
+        self.assertTrue(suggestion["optimal_within_bounds"])
+        proposed = suggestion["proposed_seed_constraints"]
+        self.assertEqual([row["segments"] for row in proposed], [3, 4, 5])
+        rechecked = plan_blocks({**plan, "seed_constraints": plan["seed_constraints"] + proposed})
+        self.assertEqual(rechecked["status"], "complete")
+        self.assertEqual([row["left_total"] for row in rechecked["sum_constraints"]], [7, 9])
+        self.assertEqual(rechecked["edge_segments"][-2:], original["edge_segments"])
+
+    def test_seed_suggestion_distinguishes_fixed_conflict_from_search_limit(self):
+        plan = _plan()
+        plan["seed_constraints"] = [
+            {"id": "sum", "left_edges": ["e1", "e2"],
+             "right_edges": [{"edge_id": "fixed", "segments": 7}]},
+        ]
+        result = plan_blocks(plan)
+        targets = [{"edge_id": "e1", "preferred_segments": 3},
+                   {"edge_id": "e2", "preferred_segments": 4}]
+        limited = suggest_segments(result, targets, max_states=1)
+        self.assertEqual(limited["status"], "search_limit")
+        self.assertEqual(limited["proposed_seed_constraints"], [])
+        conflict = suggest_segments(result, targets + [
+            {"edge_id": "fixed", "preferred_segments": 8, "min_segments": 8},
+        ])
+        self.assertEqual(conflict["status"], "infeasible_within_bounds")
+        self.assertEqual(conflict["fixed_conflicts"], [{"edge_id": "fixed", "fixed_segments": 7}])
+        self.assertEqual(conflict["proposed_seed_constraints"], [])
 
     def test_conflicting_edge_chain_sum_is_clear(self):
         plan = _plan()

@@ -10,6 +10,8 @@
 
 ## 参数和两段操作
 
+可在同一 CadQuery/OCP 解释器运行 `python -m ansa_mcp_plugin.cad_partition_candidates <source.step>`。命令只读生成扫掠方向和特征闭环候选，选取其中一条候选的 `cuts` 交给 `preview` 真试切。
+
 1. **`preview`** 传 `source_path`、`cuts` 和可选容差。工具在临时副本上执行真切分，原文件保持不变，返回实际结果与 `plan_sha256`。
 2. **`export`** 重用相同 STEP、切面和容差，另传 `expected_plan_sha256` 与新 `output_path`。指纹绑定 STEP 字节、切面、容差、CAD 依赖版本和工作进程实现。指纹失配返回 `CAD_PLAN_MISMATCH`。写入在目标目录临时进行，采用共享拓扑 STEP 模式，独立重读通过后才发布新文件。已经存在的目标文件返回 `CAD_OUTPUT_EXISTS`。
 

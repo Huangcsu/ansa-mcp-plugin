@@ -81,6 +81,8 @@ plan只读，绑定完整模型/CAD导出、配置及目标上下文，返回 `p
 
 2026.1.0 原生探针表明，MapBlock 可在生成面网格的同时新增 PSOLID、MAT1 和 VOLUME，并改变源 CONS 种子、FACE 体计数、PSHELL 单元计数及源 Part 汇总量。仅凭“返回一个体”不足以确认生成正确。以下首版受控准备入口逐项核验这些副作用；通用复杂几何的自动分块尚未开放。
 
+多条边链约束同时欠定时，可将 `ansa_mesh_block_plan` 的回执保存为 JSON，再运行 `python -m ansa_mcp_plugin.seed_suggestions <plan-result.json> <targets.json>`。命令在指定整数范围内提出建议，保留已有固定分段。把候选 `proposed_seed_constraints` 回填计划并再次调用 `ansa_mesh_block_plan` 核对。
+
 ## 受控 MapBlock 准备
 
 `ansa_mesh_map_block_prepare` 的公共参数为 `action`、`deck`、六个唯一 `face_ids`、不同且属于该范围的 `source_face_id/target_face_id`、非零 `direction`、正 `distance/target_length` 和已有 `property_id`。长度使用毫米；方向会稳定归一化。目标长度不得超过最短边，每边最多 20 个名义分段。首版要求单个非冻结 Part、统一源 PSHELL、十二条非冻结线性一阶 CONS；只接受完整有限六面平面直扫域。指定 PSOLID 引用已定义 MAT1，并要求 RHO 为显式非负有限数，供未填充体质量核验。该门禁是 MCP 当前契约，不能推断 ANSA 其他 deck 或网格算法缺少能力。
