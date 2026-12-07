@@ -33,6 +33,7 @@ _MAX_PROFILE_BYTES = 64 * 1024
 _MAX_MANIFEST_BYTES = 64 * 1024 * 1024
 _MAX_CALLS = 1024
 _MAX_POLLS_PER_WAIT = 256
+_QUERY_WAIT_SECONDS = 5
 _MAX_REPORT_MEGABYTES = 16
 _FILE_ATTRIBUTE_REPARSE_POINT = 0x0400
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -341,6 +342,8 @@ class MapBlockJobClient:
     The callback receives ``(tool_name, strict_args)`` and must return the
     standard MCP ``structuredContent`` dictionary. The caller owns and supplies
     the immutable target/model binding.
+    ``poll_interval`` sets the minimum spacing between pending-task queries
+    when the server returns before its wait budget elapses.
     """
 
     def __init__(
@@ -574,9 +577,13 @@ class MapBlockJobClient:
         manifest: dict[str, Any],
         path: Path,
         original: dict[str, Any],
+        *,
+        wait_ms: int = 0,
     ) -> dict[str, Any] | None:
         args = ({"task_id": original["task_id"]} if original.get("task_id") is not None
                 else {"operation_id": original["operation_id"]})
+        if wait_ms:
+            args["wait_ms"] = wait_ms
         query_record = self._new_call_record(
             manifest, path, tool="ansa_task_query", args=args,
             operation_id=original["operation_id"], phase="task_query",
@@ -665,21 +672,29 @@ class MapBlockJobClient:
         *,
         first_reply: dict[str, Any],
     ) -> dict[str, Any]:
-        deadline = time.monotonic() + self.wait_timeout_seconds
+        next_query_at = time.monotonic()
+        deadline = next_query_at + self.wait_timeout_seconds
         reply = first_reply
         polls = 0
         while reply.get("status") in {"queued", "running"}:
-            if polls >= _MAX_POLLS_PER_WAIT or time.monotonic() >= deadline:
+            now = time.monotonic()
+            delay = min(next_query_at, deadline) - now
+            if polls < _MAX_POLLS_PER_WAIT and delay > 0:
+                await asyncio.sleep(delay)
+            remaining = min(_QUERY_WAIT_SECONDS, deadline - time.monotonic())
+            wait_ms = int(max(0.0, remaining) * 1000)
+            if polls >= _MAX_POLLS_PER_WAIT or not wait_ms:
                 self._event(manifest, "awaiting_original_result", "original task remains queued/running",
                             operation_id=original["operation_id"], task_id=original.get("task_id"))
                 original["state"] = "awaiting_original_result"
                 self._persist(manifest, path)
                 return _normalized_status_result(manifest, path)
-            delay = min(self.poll_interval, max(0.0, deadline-time.monotonic()))
-            if delay:
-                await asyncio.sleep(delay)
-            reply = await self._send_query(manifest, path, original)
+            next_query_at = time.monotonic() + self.poll_interval
+            reply = await self._send_query(manifest, path, original, wait_ms=wait_ms)
             polls += 1
+            if reply is not None and reply.get("status") == "unknown":
+                # A bounded wait can return unknown without reconciling the original task.
+                reply = await self._send_query(manifest, path, original)
             if reply is None:
                 return _normalized_status_result(manifest, path)
         if reply.get("status") == "succeeded":

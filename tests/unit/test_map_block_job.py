@@ -289,6 +289,34 @@ class MapBlockJobTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(fake.tasks[query["args"]["task_id"]]["operation_id"],
                              apply_call["args"]["operation_id"])
 
+    async def test_bounded_wait_for_queued_apply_reconciles_unknown_by_original_task(self):
+        for needs_reconciliation in (False, True):
+            with self.subTest(needs_reconciliation=needs_reconciliation), tempfile.TemporaryDirectory() as temp:
+                fake = FakeMCP(apply_mode="queued")
+
+                async def call_tool(tool, args):
+                    reply = await fake(tool, args)
+                    if needs_reconciliation and tool == "ansa_task_query" and args.get("wait_ms"):
+                        return {**reply, "status": "unknown", "ok": False}
+                    return reply
+
+                client = MapBlockJobClient(call_tool)
+                result = await client.run(
+                    deck=DECK, fill_groups=[[10]], quality_profile=PROFILE,
+                    job_dir=Path(temp) / "job", expected_target=TARGET, expected_model=MODEL,
+                )
+
+                self.assertEqual(result["status"], "complete")
+                self.assertEqual(fake.apply_count, 1)
+                apply = next(call for call in fake.calls if call["tool"] == "ansa_mesh_map_block_fill"
+                             and call["args"]["action"] == "apply")
+                task_id = fake.operations[apply["args"]["operation_id"]]["task_id"]
+                queries = [call["args"] for call in fake.calls if call["tool"] == "ansa_task_query"]
+                expected = [{"task_id": task_id, "wait_ms": 5000}]
+                if needs_reconciliation:
+                    expected.append({"task_id": task_id})
+                self.assertEqual(queries, expected)
+
     async def test_unknown_failed_and_missing_task_id_never_replay_apply(self):
         for mode in ("unknown", "failed", "no_task_id"):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as temp:

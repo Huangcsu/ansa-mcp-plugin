@@ -714,4 +714,6 @@ result = await MapBlockJobClient(call_tool).resume(
 
 组数和唯一体数各最多20，体不能跨组重复，累计新增实体≤5000。库不进行几何切分或MapBlock准备；调用方先完成这些阶段。`job_dir` 必须是父目录已存在的绝对新目录，拒绝覆盖和符号链接/重解析路径；manifest采用原子替换及文件锁。每次公开调用的operation ID、请求和绑定先落盘；派发后丢回执时保留原operation ID查询，绝不换ID自动重试。
 
+排队或执行中的任务使用 `ansa_task_query(wait_ms=...)` 等待单次回执，每次最多 5 秒，并受当前 `wait_timeout_seconds` 查询预算约束。若后端提前返回，`poll_interval` 控制下一次等待查询的最小间隔。有界等待返回 `unknown` 时，按原 `task_id`（缺失时按原 `operation_id`）立即查询一次以核对结果。查询预算用完时保存 `awaiting_original_result`，使用同一模型和目标绑定调用 `resume` 后继续查询原任务。
+
 状态包括 `planned/applying/verified/checkpointed/awaiting_original_result/needs_attention/complete`。未终止任务有界查询后保留等待；未知任务、失败、可能副作用、原结果/台账校验不符或目标模型变化时停止。每组完整回执及新增实体ID、provenance ledger ID/hash、独立保存回执和检查点文件哈希持久化。完成前要求全部组已检查点化，并对本job所有新增实体得到明确profile的全量质量 `passed`、0 failed、0 unknown。此处complete仅指显式填充工作流；它不声明任意CAD完整性、所有工程质量项或求解验收。
