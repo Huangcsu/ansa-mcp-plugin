@@ -1,0 +1,77 @@
+# 根据 2026-12-03 i10o_simp 真机记录回填的交接样例。
+# 所有 runtime/ 路径相对于项目根目录。历史实体 ID 需在当前模型重新解析。
+schema_version: 1
+group_id: i10-bore-upper-v3-v4
+stage: fill
+plan_revision: 1
+baseline:
+  model_file: runtime/verification/i10o-weknora-20261203-01a239ee/i10o_simp-opt-surface.ansa
+  sha256: bf59e8589c1c8a7b357124f0a15336e78230094ea19e8b7eaa5412ac1f06a773
+  description: 面网格和端盖已准备并保存的输入检查点。历史填充使用同一会话中已准备的活动模型。
+requires:
+  - stage: surface
+    state: prepared
+    interfaces: [F47, F52, F61, F65, F78, F83]
+    evidence: runtime/verification/i10o-weknora-20261203-01a239ee/opt-native-surface-result.json
+    verify: 回读六张面的边链和实网格、30 个块的端盖组与原生状态，填充前再次比对全部种子。
+scope:
+  geometry: i10o_simp 上部孔座，核对 V3、V4 及六张共享面。
+  reviewed_volume_ids: [3, 4]
+  neighboring_volume_ids: [7, 8, 11, 12, 17, 18]
+  execution_scope: 历史试验一次填充同一装配的 V1 至 V30，V3、V4 是这次交接重点。
+  protected_before_fill:
+    - 保护 FACE 27、30、122、125 的既有三角端盖网格。
+    - 填充过程中保持全部面网格连接、节点和端盖分组，结束后恢复临时壳网格冻结状态。
+  rework_if_needed: 若固定公共面与映射方向或分段冲突，回到端盖和源面设计，明确需要联合返工的邻块后再试。
+  scope_evidence: runtime/verification/i10o-weknora-20261203-01a239ee/opt-native-plan.json
+blocks:
+  - block_id: bore-upper-V3
+    historical_volume_id: 3
+    region: 上部孔座分区，从上端平面向 Z=0 接续面映射。
+    cap_before: {master: [63], slave: [66]}
+    master: [64]
+    slave: [52]
+    round: [47, 63, 65, 66]
+    source_quads: 30
+    source_divisions: {183: 3, 250: 10, 252: 10, 253: 3}
+    sweep_layers: 18
+    expected_elements: {CHEXA: 540}
+  - block_id: bore-upper-V4
+    historical_volume_id: 4
+    region: 上部孔座分区，从上端平面向 Z=0 接续面映射。
+    cap_before: {master: [82], slave: [85]}
+    master: [84]
+    slave: [78]
+    round: [61, 82, 83, 85]
+    source_quads: 30
+    source_divisions: {239: 3, 326: 10, 327: 3, 331: 10}
+    sweep_layers: 18
+    expected_elements: {CHEXA: 540}
+interfaces:
+  - {interface_id: F47, historical_face_id: 47, sides: {V3: round, V12: round}, cons_segments: {79: 18, 172: 3, 183: 3, 186: 18}, lattice: [3, 18], expected_quads: 54}
+  - {interface_id: F52, historical_face_id: 52, sides: {V3: slave, V18: master}, cons_segments: {172: 3, 203: 10, 205: 10, 206: 3}, lattice: [3, 10], expected_quads: 30}
+  - {interface_id: F61, historical_face_id: 61, sides: {V4: round, V11: round}, cons_segments: {135: 18, 220: 3, 237: 18, 239: 3}, lattice: [3, 18], expected_quads: 54}
+  - {interface_id: F65, historical_face_id: 65, sides: {V3: round, V8: round}, cons_segments: {206: 3, 249: 18, 253: 3, 258: 18}, lattice: [3, 18], expected_quads: 54}
+  - {interface_id: F78, historical_face_id: 78, sides: {V4: slave, V17: master}, cons_segments: {220: 3, 303: 10, 309: 3, 310: 10}, lattice: [3, 10], expected_quads: 30}
+  - {interface_id: F83, historical_face_id: 83, sides: {V4: round, V7: round}, cons_segments: {309: 3, 323: 18, 327: 3, 330: 18}, lattice: [3, 18], expected_quads: 54}
+constraints:
+  deck: NASTRAN
+  length_unit: mm
+  element_types_in_reviewed_blocks: [CHEXA]
+  element_types_in_executed_assembly: [CHEXA, CPENTA]
+  interface_rule: 既有原生 FACE 共享同一套面网格，按实际种子分布继承节点，两侧完整单元面和 GRID 连接须匹配。
+  quality_profile: {analysis_type: linear, element_family: solid, ASPECT_max: 8.0, JACOB_min: 0.5}
+  quality_scope: 历史 i10 试划的项目内判据，用于核对本次全部新增实体。
+  reference_case:
+    case_id: i03-V14
+    lesson: 固定边界逐面匹配仍可能出现体单元质量失败。验收分别核对共形与质量，失败时不移交该试网格，保留上一个验证过的检查点。
+    evidence: runtime/meshing-knowledge/356640658/i03-continue-20261030b/292-remaining-volume-trial.json
+    observed: {matched_boundary_facets: 531, required_boundary_facets: 531, failed_elements: 12, ASPECT_max: 64.06535722743628, JACOB_min: 0.18524462279547357}
+    previous_checkpoint: runtime/meshing-knowledge/356640658/i03-practice-20261029/163-left-half-transition-group.ansa
+    previous_checkpoint_sha256: '4890b753d9d651573cfb669eff2b41969495292083105ef246349374ed9649dd'
+checks:
+  - {check_id: caps_and_seeds, scope: V3 和 V4 及其共享边链, criterion: 两块端盖和边链符合计划并保持至重开, evidence: surface_readback + fill_receipt + reopened_audit}
+  - {check_id: filled_and_owned, scope: 历史填充的 30 个块, criterion: 实际逐块填充且实体归属完整，V3 和 V4 各 540 CHEXA, evidence: reopened_audit}
+  - {check_id: interface_connectivity, scope: 六张交接面及装配其余共形界面, criterion: 完整面片和节点连接通过且无漏配跨体面片, evidence: reopened_audit}
+  - {check_id: solid_quality, scope: 本次新增实体全集, criterion: 约定质量报告完整且零失败零未知, evidence: native_quality + comparison}
+  - {check_id: checkpoint_reopen, scope: 最终保存检查点, criterion: 重开后端盖、节点坐标、实体连接和共享面归属保持, evidence: reopen_receipt + reopened_audit + comparison}

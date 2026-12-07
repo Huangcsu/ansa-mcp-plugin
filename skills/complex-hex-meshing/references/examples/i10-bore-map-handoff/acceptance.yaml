@@ -1,0 +1,86 @@
+# 与同目录 plan.yaml 配对。通过状态仅用于该 i10 历史试划的实体填充及约定检查。
+schema_version: 1
+group_id: i10-bore-upper-v3-v4
+stage: fill
+plan_revision: 1
+status: passed
+checkpoint:
+  model_file: runtime/verification/i10o-weknora-20261203-01a239ee/i10o_simp-optimized.ansa
+  sha256: '8bbc635bc3a5e83db60e0aa5a23165ca051a69a9835d66ae882682560d89abaa'
+evidence:
+  execution_context:
+    deck: NASTRAN
+    deck_id: 1
+    length_unit: mm
+    fill_epoch: 4
+    reopened_epoch: 5
+    binding_source: 原任务回执的 target 与 model。继续任务时重新核对当前会话和模型代次。
+  operations:
+    - tool: ansa_script_execute
+      role: 原生面网格与端盖准备
+      operation_id: i10o-opt-native-surface-01a239ee
+      task_id: 2f71c7f0-f5bc-427d-a951-c2ef187f6a56
+      receipt: runtime/verification/i10o-weknora-20261203-01a239ee/opt-native-surface-receipt.json
+    - tool: ansa_script_execute
+      role: 历史原生 VolumesRemesh 联合填充
+      operation_id: i10o-opt-native-fill-01a239ee
+      task_id: ec2ab459-cb3f-4572-9b22-1bfda72a0d7f
+      receipt: runtime/verification/i10o-weknora-20261203-01a239ee/opt-native-fill-receipt.json
+    - tool: ansa_mesh_quality_report
+      role: 检查新实体全集
+      operation_id: i10o-opt-native-quality-01a239ee
+      task_id: 95c08c1c-cc05-4471-894a-9648f90c306c
+      receipt: runtime/verification/i10o-weknora-20261203-01a239ee/opt-native-quality-receipt.json
+    - tool: ansa_model_open
+      role: 重开最终检查点
+      operation_id: i10o-opt-open-final-01a239ee
+      task_id: f850cd9c-ddb0-4526-9aae-c4db37ea27f2
+      receipt: runtime/verification/i10o-weknora-20261203-01a239ee/opt-native-final-open.json
+    - tool: ansa_script_execute
+      role: 重开后独立核对实体归属、连接、节点和接口
+      operation_id: i10o-opt-final-audit-01a239ee
+      task_id: 1485192f-78b3-4ca6-92e0-3117152221e5
+      receipt: runtime/verification/i10o-weknora-20261203-01a239ee/opt-native-audit-reopened-receipt.json
+  reports:
+    surface_readback: runtime/verification/i10o-weknora-20261203-01a239ee/opt-native-surface-result.json
+    fill_receipt: runtime/verification/i10o-weknora-20261203-01a239ee/opt-native-fill-receipt.json
+    native_quality: runtime/verification/i10o-weknora-20261203-01a239ee/opt-native-quality-receipt.json
+    reopen_receipt: runtime/verification/i10o-weknora-20261203-01a239ee/opt-native-final-open.json
+    reopened_audit: runtime/verification/i10o-weknora-20261203-01a239ee/opt-native-audit-reopened.json
+    comparison: runtime/verification/i10o-weknora-20261203-01a239ee/opt-comparison.json
+checks:
+  - check_id: caps_and_seeds
+    status: passed
+    observed:
+      V3: {master: [64], slave: [52], round: [47, 63, 65, 66]}
+      V4: {master: [84], slave: [78], round: [61, 82, 83, 85]}
+      sweep_layers: 18
+      surface_connectivity_retained: true
+      surface_frozen_restored: true
+    evidence: [surface_readback, fill_receipt, reopened_audit, comparison]
+  - check_id: filled_and_owned
+    status: passed
+    observed: {filled_blocks: 30, audited_blocks: 30, CHEXA: 4410, CPENTA: 6, V3_CHEXA: 540, V4_CHEXA: 540, all_solid_ids_accounted_for: true}
+    evidence: [reopened_audit]
+  - check_id: interface_connectivity
+    status: passed
+    observed: {reviewed_interfaces_matched: 6, assembly_interfaces_matched: 50, assembly_interfaces_expected: 50, matching_interface_facets: 1304, unmatched_cross_volume_facets: 0}
+    evidence: [reopened_audit]
+  - check_id: solid_quality
+    status: passed
+    observed: {checked_solids: 4416, failed_count: 0, unknown_count: 0, ASPECT_max: 5.003293762601362, JACOB_min: 0.7357683808972666}
+    evidence: [native_quality, comparison]
+  - check_id: checkpoint_reopen
+    status: passed
+    observed: {grid_coordinate_changes: 0, solid_connectivity_changes: 0, shared_face_ownership_changes: 0, cap_changes: 0}
+    evidence: [reopen_receipt, reopened_audit, comparison]
+interfaces:
+  - {interface_id: F47, historical_volume_ids: [3, 12], status: matched, matched_facets: 54, matched_nodes: 76, evidence: reopened_audit}
+  - {interface_id: F52, historical_volume_ids: [3, 18], status: matched, matched_facets: 30, matched_nodes: 44, evidence: reopened_audit}
+  - {interface_id: F61, historical_volume_ids: [4, 11], status: matched, matched_facets: 54, matched_nodes: 76, evidence: reopened_audit}
+  - {interface_id: F65, historical_volume_ids: [3, 8], status: matched, matched_facets: 54, matched_nodes: 76, evidence: reopened_audit}
+  - {interface_id: F78, historical_volume_ids: [4, 17], status: matched, matched_facets: 30, matched_nodes: 44, evidence: reopened_audit}
+  - {interface_id: F83, historical_volume_ids: [4, 7], status: matched, matched_facets: 54, matched_nodes: 76, evidence: reopened_audit}
+remaining:
+  - 新一轮需要接续或返工时，先校验检查点哈希，重取块和公共面映射，并回读依赖的网格与保护范围。
+  - 连续 CAD 完整覆盖、其他项目质量准则或全六面体交付按各自要求另行验收。

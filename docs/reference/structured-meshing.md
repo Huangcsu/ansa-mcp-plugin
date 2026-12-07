@@ -81,7 +81,7 @@ plan只读，绑定完整模型/CAD导出、配置及目标上下文，返回 `p
 
 2026.1.0 原生探针表明，MapBlock 可在生成面网格的同时新增 PSOLID、MAT1 和 VOLUME，并改变源 CONS 种子、FACE 体计数、PSHELL 单元计数及源 Part 汇总量。仅凭“返回一个体”不足以确认生成正确。以下首版受控准备入口逐项核验这些副作用；通用复杂几何的自动分块尚未开放。
 
-多条边链约束同时欠定时，可将 `ansa_mesh_block_plan` 的回执保存为 JSON，再运行 `python -m ansa_mcp_plugin.seed_suggestions <plan-result.json> <targets.json>`。命令在指定整数范围内提出建议，保留已有固定分段。把候选 `proposed_seed_constraints` 回填计划并再次调用 `ansa_mesh_block_plan` 核对。
+多条边链约束同时欠定时，可将 `ansa_mesh_block_plan` 的回执保存为 JSON，再运行 `python -m ansa_mcp_plugin.seed_suggestions <plan-result.json> <targets.json>`。命令在指定整数范围内提出建议，保留已有固定分段。把候选 `proposed_seed_constraints` 回填计划并再次调用 `ansa_mesh_block_plan` 核对。 [整数分段预检](../../skills/complex-hex-meshing/references/sweep-and-interface-planning.md#整数分段预检)
 
 ## 受控 MapBlock 准备
 

@@ -136,6 +136,8 @@ Windows 路径可使用 `/` 或转义后的 `\\`；占位符不会自动展开�
 
 ## 使用示例
 
+不知道该选哪个 Skill 或 MCP 工具时，使用 [ANSA 前处理导览](skills/ansa-best-practices/SKILL.md) 并直接描述需求。将仓库 `skills/` 加入所用宿主的 Agent Skills 搜索路径，保留各技能目录和支持文件。导览根据当前模型状态和实际工具清单选择工作流。复杂六面体任务加载 [complex-hex-meshing](skills/complex-hex-meshing/SKILL.md)，需要实景取证、切分或单块试映射时加载 [ansa-view-and-partition](skills/ansa-view-and-partition/SKILL.md)。
+
 从干净 STEP 开始进行复杂件半自动分块时，可用 `ansa_cad_partition` 调用 CadQuery/OpenCascade 试切并检查共享拓扑。要使用独立 CAD Python，在 MCP 启动参数里加 `--cad-python` 和绝对 Python 路径。见[外部 STEP 分块](docs/reference/cad-partition.md)。
 
 描述任务时，给出目标实体、单位与工程参数，便于 AI 选择工具并核对结果。
