@@ -12,6 +12,8 @@ import sys
 import threading
 import traceback
 
+from ansa_mcp_shared.identity import same_process_alive
+
 from .shared_client import (
     BackendUnavailableError,
     _PROTOCOL,
@@ -40,6 +42,20 @@ _RPC_METHODS = frozenset({
 _CONTROL_METHODS = frozenset({"daemon.ping", "daemon.shutdown"})
 
 
+def _blocks_shutdown(record):
+    if record.get("state") != "unknown" or record.get("dispatch") != "sent":
+        return True
+    identity = record.get("task", {}).get("identity", {})
+    pid = identity.get("pid")
+    process_start = identity.get("process_start")
+    if type(pid) is not int or pid <= 0 or not isinstance(process_start, str) or not process_start.isdecimal():
+        return True
+    try:
+        return same_process_alive(pid, process_start) is not False
+    except (OSError, ValueError):
+        return True
+
+
 class _DaemonState:
     def __init__(self, service, endpoint):
         self.service = service
@@ -66,10 +82,11 @@ class _DaemonState:
                 if self.active_queries:
                     raise BackendUnavailableError("BUSY", "Backend has active task queries and cannot stop safely")
                 pending = self.service.tasks.pending()
-                if pending:
+                if any(_blocks_shutdown(record) for record in pending):
                     raise BackendUnavailableError("BUSY", "Backend has pending tasks and cannot stop safely")
+                # Persisted unknown outcomes remain queryable by their original IDs.
                 self.accepting = False
-                return {"shutdown": True, "pending": 0}
+                return {"shutdown": True, "pending": 0, "historical_unknown": len(pending)}
 
         if method not in _RPC_METHODS:
             raise ValueError("Unsupported shared backend method")

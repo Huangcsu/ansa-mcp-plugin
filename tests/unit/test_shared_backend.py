@@ -196,6 +196,25 @@ class SharedRpcTests(unittest.TestCase):
             self.request()
         self.service.status.assert_not_called()
 
+    def test_shutdown_preserves_unknown_task_after_verified_executor_exit(self):
+        record = {"state": "unknown", "dispatch": "sent", "cancel_pending": True,
+                  "task": {"identity": {"pid": 42, "process_start": "123"}}}
+        self.service.tasks.pending.return_value = [record]
+        with patch.object(daemon, "same_process_alive") as alive:
+            alive.return_value = True
+            with self.assertRaisesRegex(client.BackendUnavailableError, "pending tasks"):
+                self.request("daemon.shutdown")
+            alive.side_effect = PermissionError("process unavailable")
+            with self.assertRaisesRegex(client.BackendUnavailableError, "pending tasks"):
+                self.request("daemon.shutdown")
+            self.assertTrue(self.state.accepting)
+            alive.side_effect = None
+            alive.return_value = False
+            self.assertEqual(self.request("daemon.shutdown"),
+                             {"shutdown": True, "pending": 0, "historical_unknown": 1})
+            alive.assert_called_with(42, "123")
+        self.assertEqual(self.service.tasks.mock_calls, [unittest.mock.call.pending()] * 3)
+        self.assertEqual(record["state"], "unknown")
 
 
 class SharedFrontendTests(unittest.TestCase):
