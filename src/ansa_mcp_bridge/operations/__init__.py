@@ -6,6 +6,8 @@ import os
 import stat
 from pathlib import Path, PureWindowsPath
 
+from ansa_mcp_shared.operations import validate_surface_mesh_request
+
 from . import entities
 
 
@@ -143,7 +145,11 @@ def execute(state, tool, params):
     if tool == "mesh_surface_remesh":
         from . import surface_remesh
         return surface_remesh.execute(state, tool, params)
+    if tool == "mesh_mapped_surface":
+        from . import mapped_surface
+        return mapped_surface.mapped_surface(state, params)
     if tool in {"mesh_faces", "mesh_surface", "mesh_delete"}:
+        validate_surface_mesh_request(tool, params)
         from . import meshing
         return meshing.execute(state, tool, params)
     if tool in {"mesh_scope_read", "mesh_freeze"}:

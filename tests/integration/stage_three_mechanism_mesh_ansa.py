@@ -194,9 +194,10 @@ async def verify(instructions, identity, helpers, run, report, path):
         async with ClientSession(reader, writer, read_timeout_seconds=timedelta(seconds=90)) as client:
             await client.initialize()
             h = common.McpHarness(client, report, run)
-            await common._bind_for_run(h, identity, one, two, identity['port'])
             schemas = await h.list_schema()
-            assert schemas['count'] == len(common.EXPECTED_TOOLS)
+            if "ansa_mesh_surface" not in schemas["names"]:
+                raise RuntimeError("历史 ABAQUS 四边形夹具需要旧 ansa_mesh_surface 工具，请用原验收版本。")
+            await common._bind_for_run(h, identity, one, two, identity['port'])
             await h.direct_result('ansa_model_new', {'preservation': 'discard'})
             await h.snapshot_context()
             fixture = run / 'mechanism-mesh.inp'

@@ -26,9 +26,9 @@ READ_ONLY_TOOLS = frozenset({
     "mesh_scope_read",
     "model_features_status", "model_features_list", "model_features_recognize_plan",
     "batchmesh_session_read", "batchmesh_session_plan", "batchmesh_session_create_plan",
+    "batchmesh_shell_plan",
     "feature_treatment_plan", "hole_fill_plan",
     "batchmesh_run_plan",
-    "batchmesh_shell_plan",
     "rigid_dependencies",
     "connection_list",
     "connection_check",
@@ -56,7 +56,7 @@ TASK_TOOLS = READ_ONLY_TOOLS | MODEL_CHANGE_TOOLS | frozenset({
     "geometry_boundary_prepare", "mesh_seed_apply", "mesh_seed_edit",
     "mesh_cad_map_apply", "mesh_map_block_apply", "mesh_map_block_fill_apply",
     "mesh_map_block_caps_apply",
-    "mesh_map_block_local_apply", "mesh_map_block_rework_apply",
+    "mesh_map_block_local_apply", "mesh_map_block_rework_apply", "mesh_mapped_surface",
     "mesh_map_blocks_apply", "mesh_annular_source_apply",
     "mesh_workflow",
     "quality_locate", "quality_repair",
@@ -72,6 +72,15 @@ def writes_model(tool):
 
 # A verified model lifetime may permit only a small subset of write operations.
 LIMITED_WRITE_TOOLS = frozenset({"quality_locate", "quality_repair"})
+
+
+def validate_surface_mesh_request(tool, params):
+    """Keep the durable remesh key while retiring initial meshing requests."""
+    if tool == "mesh_surface" and (type(params) is not dict or params.get("method") != "remesh_by_length"):
+        raise ValueError(
+            "Use ansa_batchmesh_shell for initial whole-Part meshing, "
+            "or ansa_batchmesh_run for an existing Session"
+        )
 
 
 def model_write_allowed(model, tool):

@@ -6,7 +6,9 @@ import sqlite3
 import time
 
 from .tasks import TaskStore, task_query_wait_complete, task_result_persisted
-from ansa_mcp_shared.operations import TASK_TOOLS, model_write_allowed, writes_model
+from ansa_mcp_shared.operations import (
+    TASK_TOOLS, model_write_allowed, validate_surface_mesh_request, writes_model,
+)
 
 TERMINAL = frozenset({"succeeded", "failed", "cancelled", "expired"})
 TOOLS = TASK_TOOLS
@@ -44,6 +46,7 @@ class TaskScheduler:
                 raise RuntimeError("Backend admission is stopped")
             if tool not in TOOLS:
                 raise ValueError("Unsupported controlled operation")
+            validate_surface_mesh_request(tool, params)
             snapshot = self.model_snapshot(expected_target)
             if snapshot.get("stopped"):
                 raise RuntimeError("The ANSA panel has stopped task admission")

@@ -24,7 +24,7 @@ NEW_TOOLS = {
     "ansa_geometry_boundary_prepare", "ansa_mesh_seed_read", "ansa_mesh_seed_apply",
     "ansa_mesh_cad_map", "ansa_geometry_sweep_candidates", "ansa_mesh_map_block_inspect",
     "ansa_mesh_map_block_prepare", "ansa_mesh_map_block_fill", "ansa_mesh_map_blocks_prepare",
-    "ansa_mesh_annular_source_prepare", "ansa_mesh_map_block_rework",
+    "ansa_mesh_annular_source_prepare", "ansa_mesh_mapped_surface", "ansa_mesh_map_block_rework",
 }
 
 
@@ -318,11 +318,11 @@ class StructuredMeshingTests(unittest.TestCase):
         server = create_server(SimpleNamespace())
         tools = asyncio.run(server.list_tools())
         self.assertTrue(NEW_TOOLS <= {item.name for item in tools})
-        self.assertEqual(len(NEW_TOOLS), 22)
+        self.assertEqual(len(NEW_TOOLS), 23)
         for name in NEW_TOOLS - {"ansa_mesh_cad_map", "ansa_mesh_map_block_prepare", "ansa_mesh_map_block_fill", "ansa_mesh_map_blocks_prepare", "ansa_mesh_annular_source_prepare", "ansa_mesh_map_block_rework"}:
             self.assertEqual(writes_model(name.removeprefix("ansa_")),
                              name in {"ansa_geometry_partition_apply", "ansa_mesh_sweep",
-                                      "ansa_geometry_boundary_prepare", "ansa_mesh_seed_apply"})
+                                      "ansa_geometry_boundary_prepare", "ansa_mesh_seed_apply", "ansa_mesh_mapped_surface"})
         self.assertFalse(writes_model("mesh_map_block_rework_plan"))
         self.assertTrue(writes_model("mesh_map_block_rework_apply"))
         self.assertIn("mesh_provenance", READ_ONLY_TOOLS)

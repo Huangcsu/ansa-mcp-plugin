@@ -1,5 +1,6 @@
 """Schema, routing and release contracts for existing-shell surface remeshing."""
 
+from contextlib import nullcontext
 import importlib.util
 from pathlib import Path
 import sys
@@ -13,6 +14,7 @@ from pydantic import ValidationError
 
 import ansa_mcp_bridge.operations as bridge_operations
 from ansa_mcp_plugin.__main__ import create_server
+from ansa_mcp_plugin.backend.scheduler import TaskScheduler
 from ansa_mcp_plugin.mcp.meshing import SurfaceRemeshOptions, register
 from ansa_mcp_plugin.mcp.schemas import ToolResult
 from ansa_mcp_shared.operations import READ_ONLY_TOOLS, TASK_TOOLS, writes_model
@@ -67,14 +69,6 @@ class SurfaceRemeshSchemaTests(unittest.IsolatedAsyncioTestCase):
             "backup_path": r"F:\backups\surface-remesh.ansa",
         }
 
-    def seed_scope(self):
-        return {
-            "face_ids": [11],
-            "cons_ids": [31, 32, 33, 34],
-            "expected_seed_snapshot_sha256": "b" * 64,
-            "backup_path": r"F:\backups\mapped-surface.ansa",
-        }
-
     def test_remesh_options_are_strict_complete_and_require_mapped_quad(self):
         remesh = self.remesh()
         validated = SurfaceRemeshOptions.model_validate(remesh)
@@ -125,7 +119,7 @@ class SurfaceRemeshSchemaTests(unittest.IsolatedAsyncioTestCase):
             "ttl_seconds": 41,
         }
 
-        result = await self.server.call_tool("ansa_mesh_surface", args)
+        result = await self.server.call_tool("ansa_mesh_surface_remesh", args)
 
         self.assertFalse(result.isError)
         self.assertEqual(len(self.submitted), 1)
@@ -141,7 +135,7 @@ class SurfaceRemeshSchemaTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(model.model_dump(), args["expected_model"])
         self.assertEqual(ttl, 41)
 
-    async def test_dedicated_length_mode_forwards_original_mesh_surface_payload(self):
+    async def test_remesh_by_length_forwards_explicit_payload(self):
         backup = str(Path.cwd() / "surface-remesh-by-length.ansa")
         args = {
             **self.args(),
@@ -172,93 +166,42 @@ class SurfaceRemeshSchemaTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(model.model_dump(), args["expected_model"])
         self.assertEqual(ttl, 42)
 
-    async def test_dedicated_preserve_mode_uses_existing_remesh_operation(self):
-        remesh = self.remesh()
+    async def test_remesh_by_length_rejects_missing_backup(self):
         args = {
-            **self.args(),
-            "method": "remesh_existing",
-            "deck": 1,
-            "remesh": remesh,
-        }
-
-        result = await self.server.call_tool("ansa_mesh_surface_remesh", args)
-
-        self.assertFalse(result.isError)
-        self.assertEqual(self.submitted[0][:2], (
-            "mesh_surface_remesh",
-            {"deck": 1, "faces": args["faces"], "remesh": remesh},
-        ))
-
-    async def test_dedicated_length_mode_rejects_missing_or_unsafe_arguments(self):
-        valid = {
             **self.args(),
             "method": "remesh_by_length",
             "deck": 1,
             "target_length": 2.5,
-            "element_type": "mixed",
-            "backup_path": str(Path.cwd() / "surface-remesh-by-length.ansa"),
+            "element_type": "quad",
         }
-        missing = dict(valid)
-        del missing["backup_path"]
-        result = await self.server.call_tool("ansa_mesh_surface_remesh", missing)
-        self.assertTrue(result.isError)
-        self.assertIn("backup_path", result.structuredContent["error"]["message"])
 
-        invalid = (
-            {**valid, "backup_path": "relative.ansa"},
-            {**valid, "backup_path": str(Path.cwd() / "surface-remesh.step")},
-            {**valid, "target_length": True},
-            {**valid, "deck": True},
-            {**valid, "method": "length"},
-            {**valid, "unexpected": True},
+        result = await self.server.call_tool("ansa_mesh_surface_remesh", args)
+
+        self.assertTrue(result.isError)
+        self.assertEqual(
+            result.structuredContent["error"]["code"],
+            "MESH_SURFACE_REJECTED",
         )
-        for changed in invalid:
-            with self.subTest(changed=changed), self.assertRaises(ToolError):
-                await self.server.call_tool("ansa_mesh_surface_remesh", changed)
+        self.assertIn("backup_path", result.structuredContent["error"]["message"])
         self.assertEqual(self.submitted, [])
 
-    async def test_legacy_modes_keep_exact_payloads_and_reject_remesh(self):
-        base = self.args()
-        length = {**base, "deck": 1, "target_length": 2.5}
-        mapped = {
+    async def test_initial_modes_and_empty_faces_do_not_submit(self):
+        base = {**self.args(), "deck": 1}
+        for method in ("length", "mapped_existing_seeds"):
+            with self.subTest(method=method), self.assertRaises(ToolError):
+                await self.server.call_tool("ansa_mesh_surface_remesh", {
+                    **base, "method": method,
+                })
+
+        result = await self.server.call_tool("ansa_mesh_surface_remesh", {
             **base,
-            "method": "mapped_existing_seeds",
-            "element_type": "quad",
-            "seed_scope": self.seed_scope(),
-        }
-
-        await self.server.call_tool("ansa_mesh_surface", length)
-        await self.server.call_tool("ansa_mesh_surface", mapped)
-        self.assertEqual(self.submitted[0][:2], (
-            "mesh_surface",
-            {
-                "faces": base["faces"],
-                "target_length": 2.5,
-                "element_type": "tria",
-                "deck": 1,
-            },
-        ))
-        self.assertEqual(self.submitted[1][:2], (
-            "mesh_surface",
-            {
-                "faces": base["faces"],
-                "element_type": "quad",
-                "method": "mapped_existing_seeds",
-                "seed_scope": mapped["seed_scope"],
-            },
-        ))
-
-        for legacy in (length, mapped):
-            with self.subTest(method=legacy.get("method", "length")):
-                result = await self.server.call_tool(
-                    "ansa_mesh_surface", {**legacy, "remesh": self.remesh()}
-                )
-                self.assertTrue(result.isError)
-                self.assertEqual(
-                    result.structuredContent["error"]["code"],
-                    "MESH_SURFACE_REJECTED",
-                )
-        self.assertEqual(len(self.submitted), 2)
+            "method": "remesh_existing",
+            "faces": [{**base["faces"][0], "expected_shell_ids": []}],
+            "remesh": self.remesh(),
+        })
+        self.assertTrue(result.isError)
+        self.assertIn("ansa_batchmesh_run", result.structuredContent["error"]["message"])
+        self.assertEqual(self.submitted, [])
 
     async def test_remesh_mode_rejects_missing_required_and_mixed_outer_fields(self):
         base = {
@@ -269,26 +212,29 @@ class SurfaceRemeshSchemaTests(unittest.IsolatedAsyncioTestCase):
         }
         invalid = (
             {**base, "remesh": None},
-            {**base, "deck": None},
-            {**base, "deck": 0},
             {**base, "target_length": 2.5},
-            {**base, "seed_scope": self.seed_scope()},
+            {**base, "backup_path": str(Path.cwd() / "backup.ansa")},
             {**base, "element_type": "quad"},
         )
 
         for changed in invalid:
             with self.subTest(changed=changed):
-                result = await self.server.call_tool("ansa_mesh_surface", changed)
+                result = await self.server.call_tool("ansa_mesh_surface_remesh", changed)
                 self.assertTrue(result.isError)
                 self.assertEqual(
                     result.structuredContent["error"]["code"],
                     "MESH_SURFACE_REJECTED",
                 )
 
+        for invalid_deck in (True, None, 0):
+            with self.subTest(invalid_deck=invalid_deck), self.assertRaises(ToolError):
+                await self.server.call_tool("ansa_mesh_surface_remesh", {
+                    **base, "deck": invalid_deck,
+                })
         with self.assertRaises(ToolError):
-            await self.server.call_tool("ansa_mesh_surface", {**base, "deck": True})
+            await self.server.call_tool("ansa_mesh_surface_remesh", {**base, "seed_scope": {}})
         with self.assertRaises(ToolError):
-            await self.server.call_tool("ansa_mesh_surface", {
+            await self.server.call_tool("ansa_mesh_surface_remesh", {
                 **base,
                 "remesh": {
                     **self.remesh(),
@@ -301,19 +247,15 @@ class SurfaceRemeshSchemaTests(unittest.IsolatedAsyncioTestCase):
     async def test_registration_write_classification_and_actual_bridge_module_dispatch(self):
         tools = await create_server(object()).list_tools()
         by_name = {tool.name: tool for tool in tools}
-        self.assertIn("ansa_mesh_surface", by_name)
-        self.assertIn("ansa_mesh_surface_remesh", by_name)
-        self.assertEqual(set(by_name["ansa_mesh_surface"].inputSchema["properties"]["method"]["enum"]), {
-            "length", "mapped_existing_seeds", "remesh_existing",
-        })
-        dedicated = by_name["ansa_mesh_surface_remesh"].inputSchema
-        self.assertEqual(set(dedicated["properties"]["method"]["enum"]), {
+        self.assertNotIn("ansa_mesh_surface", by_name)
+        self.assertIn("ansa_batchmesh_run", by_name)
+        schema = by_name["ansa_mesh_surface_remesh"].inputSchema
+        self.assertEqual(set(schema["properties"]["method"]["enum"]), {
             "remesh_existing", "remesh_by_length",
         })
-        self.assertIn("method", dedicated["required"])
-        self.assertNotIn("seed_scope", dedicated["properties"])
+        self.assertIn("method", schema["required"])
+        self.assertNotIn("seed_scope", schema["properties"])
 
-        self.assertIn("mesh_surface", TASK_TOOLS)
         self.assertIn("mesh_surface_remesh", TASK_TOOLS)
         self.assertNotIn("mesh_surface_remesh", READ_ONLY_TOOLS)
         self.assertTrue(writes_model("mesh_surface_remesh"))
@@ -328,64 +270,47 @@ class SurfaceRemeshSchemaTests(unittest.IsolatedAsyncioTestCase):
             stage_native_release.SOURCE_FILES,
         )
 
-        with patch.dict(
-            sys.modules,
-            {"ansa": types.SimpleNamespace(base=object(), constants=object())},
-        ):
-            from ansa_mcp_bridge.operations import surface_remesh
-
         result = {"routed": True}
         params = {"deck": 1, "faces": [], "remesh": {}}
         state = types.SimpleNamespace(assert_main=Mock())
-        with patch.object(surface_remesh, "execute", return_value=result) as dispatch:
-            self.assertIs(
-                bridge_operations.execute(state, "mesh_surface_remesh", params),
-                result,
-            )
-        dispatch.assert_called_once_with(state, "mesh_surface_remesh", params)
+        with patch.dict(sys.modules, {
+            "ansa": types.SimpleNamespace(base=object(), constants=object()),
+        }):
+            from ansa_mcp_bridge.operations import meshing, surface_remesh
 
-    def test_bridge_dispatch_keeps_legacy_modes_and_adds_length_remesh(self):
-        base = types.SimpleNamespace(CurrentDeck=Mock(return_value=1))
-        ansa = types.SimpleNamespace(base=base, constants=object(), mesh=object(), calc=object())
-        state = types.SimpleNamespace(assert_main=Mock())
-        result = {"routed": True}
+            with patch.object(surface_remesh, "execute", return_value=result) as dispatch:
+                self.assertIs(bridge_operations.execute(state, "mesh_surface_remesh", params), result)
+            dispatch.assert_called_once_with(state, "mesh_surface_remesh", params)
 
-        with patch.dict(sys.modules, {"ansa": ansa}):
-            from ansa_mcp_bridge.operations import meshing, structured_meshing
-            from ansa_mcp_bridge.operations import surface_remesh_by_length
+            with patch.object(meshing, "execute", return_value=result) as dispatch:
+                for first_mesh in ({}, {"method": "length"}, {"method": "mapped_existing_seeds"}):
+                    with self.subTest(first_mesh=first_mesh), self.assertRaisesRegex(
+                        ValueError, "ansa_batchmesh_run",
+                    ):
+                        bridge_operations.execute(state, "mesh_surface", first_mesh)
+                length_remesh = {"deck": 1, "method": "remesh_by_length"}
+                self.assertIs(bridge_operations.execute(state, "mesh_surface", length_remesh), result)
+            dispatch.assert_called_once_with(state, "mesh_surface", length_remesh)
 
-            length_params = {
-                "deck": 1,
-                "method": "remesh_by_length",
-                "faces": [],
-                "target_length": 2.5,
-                "element_type": "mixed",
-                "backup_path": str(Path.cwd() / "surface-remesh.ansa"),
-            }
-            with (
-                patch.object(surface_remesh_by_length, "apply", return_value=result) as apply,
-                patch.object(structured_meshing, "_bounded_operation_result", side_effect=lambda _s, _d, value: value),
-            ):
-                self.assertIs(bridge_operations.execute(state, "mesh_surface", length_params), result)
-            apply.assert_called_once_with(
-                state, ansa.base, ansa.mesh, ansa.calc, ansa.constants, length_params
-            )
+    def test_scheduler_rejects_retired_requests_but_returns_existing_receipts(self):
+        scheduler = TaskScheduler()
+        scheduler._lock = nullcontext()
+        scheduler.tasks = Mock()
+        scheduler.tasks.lookup.return_value = None
+        scheduler.model_snapshot = Mock()
+        scheduler.closed = scheduler.dispatch_blocked = False
+        args = self.args()
+        retired = ("mesh_surface", {"target_length": 5}, args["operation_id"],
+                   args["expected_target"], args["expected_model"])
 
-            legacy = {"deck": 1, "faces": self.args()["faces"], "target_length": 2.5,
-                      "element_type": "tria"}
-            with patch.object(meshing, "_mesh_surface", return_value=result) as legacy_dispatch:
-                self.assertIs(bridge_operations.execute(state, "mesh_surface", legacy), result)
-            legacy_dispatch.assert_called_once_with(
-                state, ansa.base, ansa.mesh, ansa.constants, 1, legacy
-            )
+        with self.assertRaisesRegex(ValueError, "ansa_batchmesh_run"):
+            scheduler.submit_task(*retired)
 
-            mapped = {"deck": 1, "faces": [], "element_type": "quad",
-                      "method": "mapped_existing_seeds", "seed_scope": {}}
-            with patch.object(structured_meshing, "_with_operation_ledger", return_value=result) as mapped_dispatch:
-                self.assertIs(bridge_operations.execute(state, "mesh_surface", mapped), result)
-            mapped_dispatch.assert_called_once_with(
-                state, 1, "mesh_surface", mapped
-            )
+        existing = {"task_id": "prior-initial-mesh", "state": "succeeded"}
+        scheduler.tasks.lookup.return_value = existing
+        self.assertIs(scheduler.submit_task(*retired), existing)
+        scheduler.model_snapshot.assert_not_called()
+        scheduler.tasks.create.assert_not_called()
 
 
 if __name__ == "__main__":

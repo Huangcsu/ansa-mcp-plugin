@@ -1,6 +1,6 @@
 # 原生 Batch Mesh 与 Feature Treatment
 
-本文说明工作源码中的 Batch Mesh 接口。命名 Session 创建与 Part 分配、Session 参数配置及整 Part 初始壳网格共用 ANSA 原生 Batch 流程。`deck` 用于核对当前模型并适配实体回读。一般写入和整 Part Batch Mesh 的公开验收覆盖 NASTRAN、ABAQUS、LS-DYNA。标准圆孔和限定圆角的单特征规则另见本页对应契约。执行遵循[任务与恢复](tasks-api.md)及[架构约束](../architecture.md)。
+本文说明工作源码中的 Batch Mesh 接口。简单整 Part 初划优先使用 `ansa_batchmesh_shell` 的 `plan/apply`。命名 Session 创建与 Part 分配、Session 参数配置及整 Part 初始壳网格共用 ANSA 原生 Batch 流程。`deck` 用于核对当前模型并适配实体回读。一般写入和整 Part Batch Mesh 的公开验收覆盖 NASTRAN、ABAQUS、LS-DYNA。标准圆孔和限定圆角的单特征规则另见本页对应契约。执行遵循[任务与恢复](tasks-api.md)及[架构约束](../architecture.md)。
 
 ## 整 Part 初始壳网格
 
@@ -10,10 +10,12 @@
 
 复合应用使用首个写入前的同一份经验证备份。回执的 `face_coverage` 汇总各目标面的新增壳单元，`timings_ms` 分别记录预检、备份、创建、配置、原生 `RunSession`、回读和配置恢复，用于定位流程耗时。回读指标用于核对网格结果，工程质量按项目准则执行。
 
-现有 Session 或需要单独配置 Feature Treatment 时，使用下文的分段入口。常规初划可按以下顺序调用。
+### 何时使用分段入口
 
-1. 查询当前目标。用模型摘要和 Part 清单确认范围及已有 FE，在 ANSA 中检查 Features 状态。
-2. 提交 Session 创建、配置和执行各自的 `plan/apply`。配置计划已包含原参数，只有单独审计现有设置时才调用 `action="read"`。
+需要配置自定义规则或执行已有命名 Session 时，调用下文的分段工具。
+
+1. 查询当前目标。用模型摘要、Part 清单和 Features 状态确认范围、已有 FE 和识别状态。
+2. 需要新建时创建 Session。按需配置 Session 参数或单个 Feature，再对指定 Session 提交执行计划和应用。配置计划已包含原参数，只有单独审计现有设置时才调用 `action="read"`。
 3. 用逐面壳单元和可见性回读确认交付。工程验收按[项目质量准则](mesh-quality.md#模板与准则来源)检查目标壳单元。
 
 ## 新建 Session 与分配 Part

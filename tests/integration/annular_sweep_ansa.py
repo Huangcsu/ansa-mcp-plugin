@@ -56,6 +56,9 @@ async def verify(run,cfg,identity,helpers,r):
     case=r.get('case_params',{'center':[0.,0.,0.],'axis':[0.,0.,1.],'u':[1.,0.,0.],'v':[0.,1.,0.],
              'inner_radius':10.,'outer_radius':20.,'distance':10.,'steps':2})
     async with harness(run,cfg,identity,helpers,r) as h:
+        tools = await h.client.list_tools()
+        if not any(item.name == "ansa_mesh_surface" for item in tools.tools):
+            raise RuntimeError("历史孔环扫掠的初次映射需要旧 ansa_mesh_surface 工具，请用原验收版本。")
         async def call(name,fields):
             op='annular-sweep-'+uuid.uuid4().hex;r['pending']={'tool':name,'operation_id':op};stage._json_write(out,r)
             sub=await h.call(name,{'operation_id':op,'expected_target':h.target,'expected_model':h.model,**fields},allow_error=True)

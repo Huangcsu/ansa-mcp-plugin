@@ -14,6 +14,22 @@ _ROUNDING_MM = 1e-12
 _PROJECTION_MM = 1e-7
 
 
+def mapped_surface(state, params):
+    """Run the guarded mapped source operation through the historical ledger path."""
+    state.assert_main()
+    from ansa import base
+
+    request = {
+        key: value for key, value in params.items()
+        if not (key == "deck" and value is None)
+    }
+    deck = catalog._deck(base, request)
+    request["deck"] = deck
+    from .structured_meshing import _with_operation_ledger
+
+    return _with_operation_ledger(state, deck, "mesh_surface", request)
+
+
 def preflight(state, base, mesh, constants, params):
     state.assert_main()
     inspection._params(params, ("deck", "faces", "element_type", "method", "seed_scope"))

@@ -1,6 +1,6 @@
 # 工具功能映射
 
-更新：2026-11-27。以 2026-10-12 留存的旧主服务注册源码快照中的 79 项为功能基线；独立 `ansa-api` 的 1 项另列兼容映射。当前新服务注册 105 个 MCP 工具，口径不同；79 项映射为79 项限定验收、0 项部分实现、0 项待实现。
+更新：2026-12-08。以 2026-10-12 留存的旧主服务注册源码快照中的 79 项为功能基线；独立 `ansa-api` 的 1 项另列兼容映射。当前新服务注册 105 个 MCP 工具，口径不同；79 项映射为77 项限定验收、2 项部分实现、0 项待实现。
 
 新入口可合并多个旧功能；规划入口尚未注册，不能调用。普通脚本能力不能代替每项业务工具的实现或验收。`已实现` 不等于所有实体类型或场景均已真机验收。
 
@@ -31,7 +31,7 @@
 | `restore_model` | ansa_model_open | 换模 | 已验收：.ansa 默认备份及独立回读 |
 | `save_model_as_ws` | ansa_model_save | 文件写入 | 已验收；路径不再限定旧工作区 |
 | `check_mesh_quality` | ansa_model_inspect: mesh_quality | 只读 | 已验收：NASTRAN 选定 FACE 只读质量报告，不自动修复；SHELL/PSHELL及其他质量场景待验收 |
-| `surface_mesh` | ansa_batchmesh_shell / ansa_mesh_faces + ansa_mesh_surface | 只读/写入 | 已验收：原NASTRAN单FACE Tria长度模式；mapped_existing_seeds保留整数CONS种子，i10两个源面各32 CQUAD4的格点/归属/原节点保护、质量、幂等及保存重开通过。remesh_existing在毫米NASTRAN相邻单FACE Macro夹具中验证FREE Quad/Mixed/Tria及mapped Quad、共享边/邻面FE/配置保护与保存重开；连接或INCLUDE模型、VOLUME返工和任意复杂源面不支持，详见surface-remesh契约 |
+| `surface_mesh` | ansa_batchmesh_shell / ansa_batchmesh_run / ansa_mesh_faces + ansa_mesh_surface_remesh / ansa_mesh_mapped_surface | 只读/写入 | 部分实现：已识别、含 CAD FACE 且无 FE 的整 Part 走原生 Batch Mesh。已有网格重划按独立契约适配。 指定未划四边 FACE 使用保留分段的原生映射。 |
 | `export_solver_deck` | ansa_model_export | 文件写入 | 已验收：NASTRAN/ABAQUS/LSDYNA 单文件导出、独立内容及 SHA-256 回读 |
 | `batch_benchmark_test` | ansa_benchmark_run | 写入/换模/文件 | 已验收（限定范围）：当前 NASTRAN 的 .ansa/.step/.stp 文件集，按大小/路径排序、严格最多10项及1000扫描条目，输入SHA保留；新备份实际重开核对、逐case计数/最大面积/最高中心Z排名、私有JSON/CSV与真实SHA、严格拒绝/原回执和后端恢复六组真机通过。成功结束实际打开备份；Open失败/身份未知停止，不自动恢复，保留备份及实际状态；验收的额外显式model_open恢复另行记录。未规范化新模型的默认Part计数差异仍严格拒绝；不是FPS/网格性能测试，不含其他格式/deck或画布 |
 | `read_last_log` | ansa_log_read | 后端读取/附件写入 | 已验收：当前私有运行目录最新持久result/error及已有stdout、无正文不回退、最近200模型任务审计投影、严格1-65536字符正文预览、完整SHA256私有JSON附件/防覆盖/重启复用；五组真实MCP/SQLite与已有ANSA八对象结果读取通过，46原任务记录语义未变；不执行ANSA或读取任意路径，不冒充全局控制审计或恢复未持久输出 |
@@ -71,9 +71,9 @@
 | `check_sharp_edges` | ansa_mesh_check: sharp_edges | 模型只读 | 已验收：NASTRAN 显式 CQUAD4/CTRIA3，共边连接卡片/坐标独立法向核算、80/120角度阈值、混合与三角子集、隐藏单元、范围外排除、报告叶统计、严格拒绝、幂等、保存重开及主窗口补验；固定原生枚举0/0、保留检查历史，不修复；其他deck、凸边/混合边、高阶/非平面/三重边及其他模式待验收 |
 | `check_rigid_dependencies` | ansa_rigid_dependencies | 模型只读 | 已验收：NASTRAN 显式 RBE2，GN/CM/全部GM及GRID连接闭包核验、故障/干净/分离自由度/多从节点与单张子集、隐藏、严格拒绝、幂等和保存重开6项核心通过；修复后5个范围回归、原任务查询/所属主窗口及独立回读续验通过，原报告和文件指纹保留；固定NastranDependency工厂、保留历史、不修复，叶问题数与去重RBE2/GRID分开；其他类型/deck/复杂依赖及修复未完成 |
 | `calc_mesh_quality` | ansa_model_inspect: mesh_quality | 只读 | 已验收：NASTRAN FACE 固定只读检查报告；其他类型及完整统计待验收 |
-| `mesh_shells` | ansa_batchmesh_shell / ansa_mesh_surface | 写入 | 已验收（限定范围）：原长度模式为NASTRAN单个显式未网格FACE完整宏、Tria/1st Order、尺寸2及44 CTRIA3。已有SHELL重划由remesh_existing提供，FREE显式quad/mixed/tria或mapped quad，需完整Macro条件、双指纹与新备份；相邻双Macro夹具及保护/持久性通过。多目标Macro、任意复杂源面和其他deck未验收；旧空entity_ids全可见模式不纳入入口 |
+| `mesh_shells` | ansa_batchmesh_shell / ansa_batchmesh_run / ansa_mesh_surface_remesh / ansa_mesh_mapped_surface | 写入 | 部分实现：整 Part 初始划分走原生 Batch Mesh，已有壳网格可保留周界或按尺寸重铺，各入口按契约备份及回读。 指定未划四边 FACE 使用保留分段的原生映射。 |
 | `mesh_volume` | ansa_mesh_volume | 写入 | 已验收（限定范围）：NASTRAN 单个已有未网格 VOLUME，六个 CQUAD4/八角轴对齐封闭盒体、既有 PSOLID/已定义 MAT1，先验证新 .ansa 备份，再单次 TETRA RAPID；真实输出六个 PYRAMID 和一个内部 GRID，边界/完整 FE 与节点卡/属性材料定义、拓扑闭合和体积独立核对，六组真机通过，含实际备份恢复、保存重开及后端原回执。API 名称不表示纯四面体，内部节点不要求几何中心；不创建 VOLUME，不含复杂几何、其他 deck 或画布验收 |
-| `set_shell_mesh_params` | ansa_mesh_settings；ansa_mesh_surface 临时设置 | 只读/设置写入 | 已验收：会话内 absolute 尺寸、类型与阶次，完整当前值前置条件、备份回读、幂等、后端重启及 GUI；不写用户默认配置、不自动生成网格 |
+| `set_shell_mesh_params` | ansa_mesh_settings；ansa_mesh_surface_remesh 临时设置 | 只读/设置写入 | 已验收：会话内 absolute 尺寸、类型与阶次，完整当前值前置条件、备份回读、幂等、后端重启及 GUI；不写用户默认配置、不自动生成网格 |
 | `delete_mesh` | ansa_mesh_delete | 写入 | 已验收：NASTRAN 指定 SHELL 前置字段、精确删除/幂等、其他 SHELL及节点/几何保留；其他类型待验收 |
 | `run_batch_mesh` | ansa_script_execute: UTF-8 文件内容 + function_name=main | 写入/脚本 | 已验收（限定范围）：旧入口实际读取 UTF-8 Python 文件并执行可选同步零实参 main，不是专门的 batchmesh 求解接口；合并为客户端明确读取文件内容后提交命名脚本。NASTRAN 单 FACE 真实 mesh.Mesh、64 CTRIA3/35 GRID、尺寸2及原参数恢复、原操作回执/冲突/失败 main 无重划、保存同路径重开/陈旧模型及后端重启五组通过；脚本自行导入模块，不保留旧预注入 mesh/connections/json 或 __batch__ 名称，无画布、多模型批量或任意外部脚本验收 |
 | `apply_connectors` | ansa_connection_apply | 写入 | 已验收（限定范围）：NASTRAN 单个显式未实现 SpotweldPoint_Type、两个明确单 CQUAD4 Part、正厚度/零 NSM PSHELL 和已定义正密度 MAT1、新备份和固定九项 RBAR 设置；单次实现、两投影 GRID、两个四三角形扇形、一个 RBAR 及八个单侧 FE PERIMETER 完整卡片/关联壳范围独立回读；严格拒绝、原回执不重放、实际备份恢复、保存同路径重开和后端重启六组通过。不含已有目标边界、非默认角点厚度、其它连接类型/复杂几何/deck或画布 |
@@ -88,6 +88,6 @@
 
 独立 `search_ansa_api` 合并到 `ansa_api_reference: search`。版本匹配的官方帮助、运行时回退及11个模块的边界见[任务与API](tasks-api.md)。
 
-新增显式 CAD 几何特征读取、CAD Map 受控网格、ABAQUS四边形、Map六面体、机构、接触及网格后续操作见[ABAQUS契约](abaqus.md)与专项参考，不加入原79项历史映射的分母。
+新增显式 CAD 几何特征读取、CAD Map 受控网格、ABAQUS Map六面体、机构、接触及网格后续操作见[ABAQUS契约](abaqus.md)与专项参考，不加入原79项历史映射的分母。
 
 当前入口见[工具参考](../tools.md)，模型、几何、检查和连接的范围见[通用操作](operations.md)。机器清单见[tool-mapping.json](../tool-mapping.json)，验证边界见[验证范围](../acceptance.md)。本页由 `scripts/update_tool_mapping.py` 生成。

@@ -129,7 +129,12 @@ async def verify(run, instructions, identity, helpers, report, previous=None):
             async with ClientSession(reader, writer, read_timeout_seconds=timedelta(seconds=30)) as client:
                 await client.initialize()
                 h = stage.McpHarness(client, report, run)
-                record("registered_tool_schemas", await h.list_schema())
+                schema = await h.list_schema()
+                if previous is None and "ansa_mesh_surface" not in schema["names"]:
+                    raise RuntimeError(
+                        "历史首次面网格夹具需要旧 ansa_mesh_surface 工具，请用原验收版本。"
+                    )
+                record("registered_tool_schemas", schema)
                 for _ in range(100):
                     status = await h.call("ansa_connection_status")
                     if any(item["instance_id"] == identity["instance_id"] for item in status["data"].get("instances", [])):

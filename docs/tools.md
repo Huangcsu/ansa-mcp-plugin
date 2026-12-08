@@ -15,7 +15,13 @@
 
 三个专用组共用连接和模型状态、任务查询与取消、打开与保存、实体查找、特征与几何读取、证据分页和质量工具。质量报告、分页、定位和修复只在公共清单定义一次。两个网格组还共用 FACE 网格读取、分段、冻结、自由节点和相交检查。每个工具在同一前端只公布一次。质量检查和修改仍要求各自契约指定的 deck、实体范围和前置条件。
 
-功能注册表提供 `ansa_model_features_status` 或 `ansa_model_features_list` 时，各专用组会公开已注册的查询。Surface Mesh 公开已有壳网格重铺和原有面网格入口。
+功能注册表提供 `ansa_model_features_status` 或 `ansa_model_features_list` 时，各专用组会公开已注册的查询。Surface Mesh 公开 `ansa_mesh_surface_remesh`。两个网格组均公开 `ansa_mesh_mapped_surface`。
+
+### 面网格入口迁移
+
+旧 `ansa_mesh_surface` 已退役，包括显式传 `method="length"` 和省略 `method` 的局部初划调用。符合条件的无 FE 整 Part 初划使用 `ansa_batchmesh_shell`。原来按 FACE 指定范围的局部初划没有等价的专用 MCP 入口，迁移时应核对实际划分范围。
+
+旧 `mapped_existing_seeds` 调用改用 `ansa_mesh_mapped_surface`，传明确的 `deck`、`faces` 和 `seed_scope`。已有壳网格使用 `ansa_mesh_surface_remesh` 的 `remesh_existing` 或 `remesh_by_length`。查询历史操作使用原 `task_id` 或 `operation_id`。 [四边映射源面](reference/structured-meshing.md#保留整数-cons-种子的四边映射源面) · [已有壳网格重划](reference/surface-remesh.md)
 
 ## 当前入口
 
@@ -44,8 +50,8 @@
 | 连接（4） | `ansa_connection_list`、`ansa_connection_create`、`ansa_connection_check`、`ansa_connection_apply` |
 | 元素类型（1） | `ansa_element_change_type` |
 | Part/SET（3） | `ansa_part_create`、`ansa_set_members`、`ansa_set_add` |
-| 网格（10） | `ansa_mesh_scope_read`、`ansa_mesh_freeze`、`ansa_mesh_faces`、`ansa_mesh_surface`、`ansa_mesh_surface_remesh`、`ansa_mesh_delete`、`ansa_mesh_settings`、`ansa_mesh_volume`、`ansa_mesh_hex_map`、`ansa_mesh_workflow` |
-| 结构化网格（23） | `ansa_mesh_interface_audit`、`ansa_mesh_block_plan`、`ansa_mesh_source_audit`、`ansa_geometry_partition_plan`、`ansa_geometry_partition_apply`、`ansa_mesh_sweep`、`ansa_mesh_provenance`、`ansa_mesh_evidence_page`、`ansa_mesh_seed_plan`、`ansa_mesh_sweep_prepare`、`ansa_geometry_features`、`ansa_geometry_boundary_prepare`、`ansa_mesh_seed_read`、`ansa_mesh_seed_apply`、`ansa_mesh_cad_map`、`ansa_geometry_sweep_candidates`、`ansa_mesh_map_block_inspect`、`ansa_mesh_map_block_prepare`、`ansa_mesh_map_blocks_prepare`、`ansa_mesh_map_block_fill`、`ansa_mesh_map_block_caps`、`ansa_mesh_map_block_rework`、`ansa_mesh_annular_source_prepare` |
+| 网格（9） | `ansa_mesh_scope_read`、`ansa_mesh_freeze`、`ansa_mesh_faces`、`ansa_mesh_surface_remesh`、`ansa_mesh_delete`、`ansa_mesh_settings`、`ansa_mesh_volume`、`ansa_mesh_hex_map`、`ansa_mesh_workflow` |
+| 结构化网格（24） | `ansa_mesh_interface_audit`、`ansa_mesh_block_plan`、`ansa_mesh_source_audit`、`ansa_geometry_partition_plan`、`ansa_geometry_partition_apply`、`ansa_mesh_sweep`、`ansa_mesh_provenance`、`ansa_mesh_evidence_page`、`ansa_mesh_seed_plan`、`ansa_mesh_sweep_prepare`、`ansa_geometry_features`、`ansa_geometry_boundary_prepare`、`ansa_mesh_seed_read`、`ansa_mesh_seed_apply`、`ansa_mesh_cad_map`、`ansa_geometry_sweep_candidates`、`ansa_mesh_map_block_inspect`、`ansa_mesh_map_block_prepare`、`ansa_mesh_map_blocks_prepare`、`ansa_mesh_map_block_fill`、`ansa_mesh_map_block_caps`、`ansa_mesh_annular_source_prepare`、`ansa_mesh_mapped_surface`、`ansa_mesh_map_block_rework` |
 | 机构（4） | `ansa_kinematics_body_create`、`ansa_kinematics_joint_create`、`ansa_kinematics_config_create`、`ansa_kinematics_inspect` |
 | 接触（1） | `ansa_contact_inspect` |
 | 几何（5） | `ansa_cad_partition`、`ansa_geometry_select`、`ansa_geometry_preview`、`ansa_geometry_delete`、`ansa_hole_fill` |
@@ -59,7 +65,7 @@
 
 `ansa_mesh_seed_apply`的可选`edit`提供[已有边界重新分段、定长和分布对齐](reference/perimeter-edit.md)，保留旧首次分段模式；已有面网格须先显式处理。
 
-`ansa_mesh_surface(method="remesh_existing")`提供[已有面网格重划](reference/surface-remesh.md)：完整单FACE Macro范围、显式FREE或mapped及单元类型，保护周界、邻面FE和工程引用，并恢复全局配置。
+`ansa_mesh_surface_remesh(method="remesh_existing")`提供[已有面网格重划](reference/surface-remesh.md)：完整单FACE Macro范围、显式FREE或mapped及单元类型，保护周界、邻面FE和工程引用，并恢复全局配置。
 
 `ansa_mesh_surface_remesh(method="remesh_by_length")` 在完整的显式 CAD FACE 范围按指定尺寸重铺已有壳网格，回读共享边节点、CAD 与非目标网格。范围及原有工程引用门禁见[按指定尺寸重铺](reference/surface-remesh.md#按指定尺寸重铺)。
 
@@ -107,8 +113,6 @@
   }
 }
 ```
-
-`ansa_mesh_surface` 的 `method="mapped_existing_seeds"` 复用原生四边映射生成器，保留已有 CONS 整数种子；用独立 `seed_scope` 表达邻接保护范围，`faces` 表达实际源面。默认长度模式保留原契约，详细限制见[结构化网格说明](reference/structured-meshing.md#保留整数-cons-种子的四边映射源面)。
 
 `ansa_geometry_features` 可选 `sweep_options` 诊断显式六面域的源面、目标面及四侧壁对应。拓扑通过仍保持连续 CAD 几何未验证和整体 `incomplete`，不授权实体生成；输入、证据分页和适用范围见[有限六面直扫对应诊断](reference/structured-meshing.md#有限六面直扫对应诊断)。
 

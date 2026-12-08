@@ -79,7 +79,8 @@ SET 直接成员最多 200 项。分页读取不能替代写入所需的完整�
 | `ansa_grid_create`、`ansa_grid_read`、`ansa_grid_update`、`ansa_grid_delete` | 仅 NASTRAN GRID；创建/读取/更新/删除使用显式坐标，更新和删除要求当前 `expected_position`；回读实体身份和坐标 |
 | `ansa_mesh_settings` | `action="read"` 或 `"update"`；更新必须同时给完整 `expected_settings` 和显式变更项；只影响当前 ANSA 会话，不写默认配置 |
 | `ansa_mesh_delete` | 1–200 个显式 SHELL 条件；仅删除这些 SHELL，不清理节点或几何 |
-| `ansa_mesh_surface(method="mapped_existing_seeds")` | 已保存、毫米 NASTRAN；每个源面为单 FACE 未网格宏、四条简单闭环 CONS，相对边整数分段已配对；保留种子，最多 200 CQUAD4，新备份/完整格点/归属/全范围保护；[完整契约](structured-meshing.md#保留整数-cons-种子的四边映射源面) |
+| `ansa_mesh_mapped_surface` | 已保存、毫米 NASTRAN；每个源面为单 FACE 未网格宏、四条简单闭环 CONS，相对边整数分段已配对；保留种子，最多 200 CQUAD4，新备份/完整格点/归属/全范围保护；[完整契约](structured-meshing.md#保留整数-cons-种子的四边映射源面) |
+| `ansa_mesh_surface_remesh` | 对已有一阶壳网格的完整 FACE Macro 保留周界重划或按长度重铺，按模式核对范围并验证新备份。[重划契约](surface-remesh.md) |
 | `ansa_mesh_volume` | 仅已有未网格 NASTRAN VOLUME、六个 CQUAD4 轴对齐封闭盒体、既有 PSOLID/已定义 MAT1；先核实新 `.ansa` 备份，单次 TETRA RAPID，回读完整 FE、拓扑和体积 |
 
 `ansa_mesh_volume` 的原生结果可能包含 PYRAMID 和内部节点，不能按纯四面体或固定单元数量解释。`ansa_grid_*` 和上述网格入口的当前验收范围以其工具映射记录为准。

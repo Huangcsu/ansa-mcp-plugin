@@ -8,6 +8,8 @@ from mcp.types import CallToolResult
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
 from .schemas import ExpectedModel, ExpectedTarget, ToolResult, _forbid_extra_arguments
+from .meshing import BackupPath as MeshBackupPath
+from .meshing import FaceMeshCondition
 
 
 OperationId = Annotated[str, Field(min_length=1, max_length=128)]
@@ -83,6 +85,13 @@ BackupPath = Annotated[
 
 class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class MappedSurfaceSeedScope(StrictModel):
+    face_ids: SeedFaceIds
+    cons_ids: SeedConsIds
+    expected_seed_snapshot_sha256: Digest
+    backup_path: MeshBackupPath
 
 
 class ConsSeedAssignment(StrictModel):
@@ -628,6 +637,25 @@ def register(server, submit):
         return submit(tool, params, operation_id, expected_target, expected_model, ttl_seconds)
 
     @server.tool(structured_output=True)
+    def ansa_mesh_mapped_surface(
+        operation_id: OperationId, expected_target: ExpectedTarget,
+        expected_model: ExpectedModel, deck: Deck,
+        faces: Annotated[list[FaceMeshCondition], Field(min_length=1, max_length=4)],
+        seed_scope: MappedSurfaceSeedScope, ttl_seconds: TTL = 300,
+    ) -> Annotated[CallToolResult, ToolResult]:
+        """在指定的未划 FACE 上生成保留现有 CONS 整数分段的原生四边形网格。
+
+        限 NASTRAN，1..4 个独立单 FACE Macro。faces 来自 ansa_mesh_faces；
+        seed_scope 必须覆盖目标所有 CONS 和邻接 FACE，并使用新鲜种子指纹和新备份。
+        独立回读四边形格点、边界节点身份、相邻网格和范围外几何。
+        """
+        return submit("mesh_mapped_surface", {
+            "deck": deck, "faces": [face.model_dump(mode="json") for face in faces],
+            "element_type": "quad", "method": "mapped_existing_seeds",
+            "seed_scope": seed_scope.model_dump(mode="json"),
+        }, operation_id, expected_target, expected_model, ttl_seconds)
+
+    @server.tool(structured_output=True)
     def ansa_mesh_map_block_rework(
         action: Literal["plan", "apply"], operation_id: OperationId,
         expected_target: ExpectedTarget, expected_model: ExpectedModel, deck: Deck,
@@ -836,5 +864,6 @@ def register(server, submit):
                  "ansa_geometry_boundary_prepare", "ansa_mesh_seed_read", "ansa_mesh_seed_apply",
                  "ansa_mesh_cad_map", "ansa_geometry_sweep_candidates", "ansa_mesh_map_block_inspect",
                  "ansa_mesh_map_block_prepare", "ansa_mesh_map_block_fill", "ansa_mesh_map_block_caps",
-                 "ansa_mesh_annular_source_prepare", "ansa_mesh_map_block_rework"):
+                 "ansa_mesh_annular_source_prepare", "ansa_mesh_mapped_surface",
+                 "ansa_mesh_map_block_rework"):
         _forbid_extra_arguments(server, name)

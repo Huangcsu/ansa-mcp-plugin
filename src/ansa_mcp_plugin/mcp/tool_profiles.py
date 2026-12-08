@@ -40,6 +40,7 @@ _MESH_TOOLS = frozenset({
     "ansa_mesh_seed_plan",
     "ansa_mesh_seed_read",
     "ansa_mesh_seed_apply",
+    "ansa_mesh_mapped_surface",
 })
 
 _GEOMETRY_TOOLS = frozenset({
@@ -61,6 +62,7 @@ _SURFACE_MESH_TOOLS = frozenset({
     "ansa_batchmesh_run",
     "ansa_feature_treatment",
     "ansa_mesh_settings",
+    "ansa_mesh_surface_remesh",
     "ansa_mesh_delete",
     "ansa_mesh_check",
     "ansa_mesh_penetrations",
@@ -103,8 +105,6 @@ def apply_tool_profile(server: FastMCP, profile: str) -> None:
     # synchronously, before serving, including when called from an async client.
     registered = {tool.name for tool in server._tool_manager.list_tools()}
     active = active | (_OPTIONAL_FEATURE_READ_TOOLS & registered)
-    if profile == "surface-mesh":
-        active = active | ({"ansa_mesh_surface", "ansa_mesh_surface_remesh"} & registered)
     missing = active - registered
     if missing:
         raise RuntimeError(f"Tool profile {profile!r} contains unregistered tools: {', '.join(sorted(missing))}")

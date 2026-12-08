@@ -55,7 +55,10 @@ async def verify(run,cfg,identity,helpers,report,output,input_path,prior=None,fr
         async with stdio_client(params,errlog=err) as streams:
             async with ClientSession(*streams,read_timeout_seconds=timedelta(seconds=60)) as client:
                 await client.initialize();h=stage.McpHarness(client,report,run)
-                await h.list_schema();await stage._bind_for_run(h,identity,*helpers[:2],identity['port'])
+                schema = await h.list_schema()
+                if from_cad and "ansa_mesh_surface" not in schema["names"]:
+                    raise RuntimeError("--from-cad 属于历史夹具。当前入口需要已划分边界网格的输入。")
+                await stage._bind_for_run(h,identity,*helpers[:2],identity['port'])
                 if prior is not None:
                     previous=await h.call('ansa_task_query',{'task_id':report['resume_failed_task']},allow_error=True)
                     if previous['status']!='failed' or previous['operation_id']!=prior['pending']['operation_id']:
@@ -164,7 +167,7 @@ async def finalize_persistence(run,cfg,identity,helpers,report):
 def main():
     import argparse
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('run_dir',type=Path);parser.add_argument('--resume-failed-task');parser.add_argument('--from-cad',action='store_true')
+    parser.add_argument('run_dir',type=Path);parser.add_argument('--resume-failed-task');parser.add_argument('--from-cad',action='store_true',help='历史选项，需要旧 ansa_mesh_surface schema')
     parser.add_argument('--input',type=Path,help='absolute existing .ansa input for new and resumed runs')
     parser.add_argument('--finalize-persistence',action='store_true')
     args=parser.parse_args();input_path=resolve_input(args.input,finalize=args.finalize_persistence)

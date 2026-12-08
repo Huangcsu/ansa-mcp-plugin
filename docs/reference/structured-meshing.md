@@ -1,6 +1,6 @@
 # 结构化网格工具契约
 
-本文描述当前工作源码的 23 个结构化网格工具。首期 8 个工具后增加尺寸/曲率种子规划、多块合批预检、显式 CAD 特征读取、受控 CONS 辅助曲线转换、原生 CONS 分段读取和写入，以及有限六面 CAD Map、只读扫掠候选分类、原生 Map Block 准备/填充、显式caps设置和有限孔环源面准备。各阶段受限验收及未覆盖范围见[验收记录](../acceptance.md)，不代表任意工业几何整件网格或发行包验收。
+本文描述当前工作源码的 24 个结构化网格工具。首期 8 个工具后增加尺寸/曲率种子规划、多块合批预检、显式 CAD 特征读取、受控 CONS 辅助曲线转换、原生 CONS 分段读取和写入，以及有限六面 CAD Map、只读扫掠候选分类、原生 MapBlock 准备与填充、端盖编辑、块组返工、四边映射源面和有限孔环源面准备。各阶段受限验收及未覆盖范围见[验收记录](../acceptance.md)。
 
 ## 通用调用约定
 
@@ -37,6 +37,7 @@
 | ansa_mesh_map_block_fill | 已有 MapBlock 计划 / 受控实体填充 | `deck`，且 `volume_id` 或 `volume_ids` 二选一。单块沿用原契约；多块限同一 Part 的完整矩形组合，允许已完成的其他块。边界总计≤400 CQUAD4，全部实体≤5000 SOLID；一次 VolumesRemesh，保护旧块和共享节点。 |
 | ansa_mesh_map_block_prepare | 六面域计划 / 原生 MapBlock 受控准备 | `initial` 用于完整未划六面域。`adjacent` 用于已有矩形 MapBlock 旁的一个共面邻块，继承边界间距并保护原有 FE。plan 绑定有限 CAD 导出域、卡片及配置；apply 备份并生成待填充块。 |
 | ansa_mesh_map_block_rework | 按块组计划并撤回实体网格 | `volume_ids` 显式选中已填一阶 MapBlock。备份并调用原生 `VolumesErase`，核对目标重新可填、公共面与组外网格保持。 |
+| ansa_mesh_mapped_surface | 保留指定 CONS 整数种子的首张四边形源面 | 明确 1–4 张未划面及完整邻接种子条件。备份后调用原生 `Create4SidedMesh`，回读种子、四边形格点、旧节点及相邻网格。 |
 | ansa_mesh_map_blocks_prepare | 矩形多块计划 / 联合 MapBlock 准备 | 2–20 个明确的六 FACE 分组，完整覆盖单 Part CAD，每组为坐标轴对齐矩形体。统一正 target_length、已有 PSOLID；一次 MapBlock，仅生成共享面网格和未填充体。 |
 | ansa_mesh_map_block_inspect | 只读 Map Block 状态与边界回读 | 显式 1–20 个原生 Type=Map Block 的 VOLUME；100 FACE、5000 SHELL、10000 GRID、8 MiB 证据预算。回读 State/Status、端盖、侧壁、原生 FACE 宏网格及节点；原生 ready 不是独立几何/质量验收。 |
 | ansa_mesh_map_block_caps | 计划并受控编辑一个已有 MapBlock 的 caps | 已保存的 NASTRAN 毫米模型，全部 VOLUME 均为 MapBlock。用 `volume_id`、`master_face_ids`、`slave_face_ids` 指定端盖，支持复合面组。目标须为 Ready to Mesh、Unmeshed、未冻结且无 SOLID。允许存在其他已填块。备份后调用原生 `DefineCaps`，独立核验 CAD/FE、其他块及配置。 |
@@ -550,7 +551,7 @@ NASTRAN 原生快照最多捕获 5000 个实体；写入前的全模型保护快
 
 ## 保留整数 CONS 种子的四边映射源面
 
-既有 `ansa_mesh_surface` 增加 `method="mapped_existing_seeds"`，不新增 MCP 工具。默认 `method="length"` 保留原有长度模式；新模式要求 `element_type="quad"`，禁止同时传入 `target_length`，不会调用 `ApplyNewLengthToMacros` 或重新分段。
+`ansa_mesh_mapped_surface` 复用历史上经 ANSA 验证的保留种子路径，为未网格宏生成首张四边形网格。元素类型及原生方法由专用入口固定，调用方提供 FACE 条件和种子范围。
 
 先用 `ansa_mesh_seed_read` / `ansa_mesh_seed_apply` 完成显式分段，再重新读取同一范围的 `seed_snapshot_sha256`。用 `ansa_mesh_faces` 取得源 FACE 的完整 `condition`，作为 `faces` 输入。`seed_scope.face_ids` 包含全部源面及其目标 CONS 的邻接面；`faces` 只包含真正要生成网格的源面。相邻侧壁无需同时网格化。`seed_scope.cons_ids` 必须恰好覆盖所有源面边界。
 
@@ -559,8 +560,6 @@ NASTRAN 原生快照最多捕获 5000 个实体；写入前的全模型保护快
 ```json
 {
   "deck": 1,
-  "method": "mapped_existing_seeds",
-  "element_type": "quad",
   "seed_scope": {
     "face_ids": [1, 2, 3, 8, 10],
     "cons_ids": [38, 40, 41, 50],
@@ -580,7 +579,7 @@ NASTRAN 原生快照最多捕获 5000 个实体；写入前的全模型保护快
 
 结果包括 `seeds_preserved`、`lattice_verified`、`faces_after[].topology`、`created_shell_ids`、节点/连接、投影结果、参数恢复和来源 ledger。ledger 的新 FE 指纹绑定当前模型代次与节点坐标；`provenance_mapping_complete` 不表示已有 CAD→SOLID 全过程映射。新增/删除实体编号在元素类型及质量等后续核验前单独保存；坐标恢复失败也继续独立观察实际增量。失败保留原任务、已知实体、备份和恢复标志，不自动回滚、重开、重新分段或换键重试。
 
-`quality_verified=false` 明确要求再调用质量报告；源节点贴面及完整离散格点不证明连续 CAD 覆盖、曲面弦误差或扫掠体完整性。目标端盖/侧壁对应、分块覆盖和高质量实体网格仍属后续模板验证范围。真实入口为 `tests/integration/mapped_surface_ansa.py <new-owned-run-dir> <i10o_simp.step>`，仅接受新的独立实例运行目录。
+`quality_verified=false` 表示可继续按项目准则调用质量报告。源面回读的证据范围是实际面单元、节点、CAD 投影和格点连接。`tests/integration/mapped_surface_ansa.py <new-owned-run-dir> <i10o_simp.step>` 用独立实例验证新入口的分段保持、格点、原节点保护和保存重开。
 
 ## 限定块组的实体返工
 

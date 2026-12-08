@@ -1,5 +1,10 @@
 # 更新记录
 
+## 2026-12-08 面网格入口迁移（工作源码）
+
+- 退役旧 `ansa_mesh_surface` 和局部 `length` 初划。符合条件的整 Part 初划使用 `ansa_batchmesh_shell`。
+- 未划四边形源面通过 `ansa_mesh_mapped_surface` 保留整数分段，已有网格继续通过 `ansa_mesh_surface_remesh` 重划。 [迁移说明](docs/tools.md#面网格入口迁移)
+
 ## 2026-12-07 跨宿主 ANSA Skills 与块组交接（工作源码）
 
 - 加入 ANSA 前处理导览、实景取证与切分、复杂几何六面体三项 Skill，以及块组交接样例、八张图文案例卡和编写指南。

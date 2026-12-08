@@ -1,4 +1,4 @@
-"""Mesh faces, remesh existing shells and manage mesh settings."""
+"""Read mesh faces, remesh existing shells and manage mesh settings."""
 
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -13,12 +13,9 @@ TTL = Annotated[int, Field(ge=0, le=86400)]
 EntityId = Annotated[int, Field(ge=1, strict=True)]
 FaceIds = Annotated[list[EntityId], Field(min_length=1, max_length=100)]
 ExpectedFields = Annotated[dict[str, Any], Field(min_length=1)]
-TargetLength = Annotated[float, Field(gt=0, allow_inf_nan=False)]
 SettingValue = Annotated[str, Field(strict=True, min_length=1, max_length=128)]
 AbsoluteLength = Annotated[float, Field(strict=True, gt=0, allow_inf_nan=False)]
-Deck = Annotated[int, Field(strict=True)]
-RemeshDeck = Annotated[int, Field(strict=True, ge=1)]
-RemeshTargetLength = Annotated[float, Field(strict=True, gt=0, allow_inf_nan=False)]
+Deck = Annotated[int, Field(strict=True, ge=1)]
 
 
 def _absolute_ansa_path(value):
@@ -80,27 +77,6 @@ FaceConditions = Annotated[list[FaceMeshCondition], Field(min_length=1, max_leng
 ShellConditions = Annotated[list[ShellCondition], Field(min_length=1, max_length=200)]
 
 
-class SurfaceSeedScope(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    face_ids: Annotated[list[EntityId], Field(min_length=1, max_length=20)]
-    cons_ids: Annotated[list[EntityId], Field(min_length=1, max_length=32)]
-    expected_seed_snapshot_sha256: Annotated[
-        str, Field(strict=True, pattern=r"^[0-9a-f]{64}$")
-    ]
-    backup_path: Annotated[str, Field(strict=True, min_length=1)]
-    max_boundary_restore_mm: Annotated[float, Field(strict=True, ge=1e-12, le=1e-5, allow_inf_nan=False)] | None = None
-    allow_unmeshed_tessellation_updates: Annotated[bool, Field(strict=True)] | None = None
-
-    @model_validator(mode="after")
-    def require_distinct_ids(self):
-        if len(self.face_ids) != len(set(self.face_ids)):
-            raise ValueError("seed_scope face_ids must be distinct")
-        if len(self.cons_ids) != len(set(self.cons_ids)):
-            raise ValueError("seed_scope cons_ids must be distinct")
-        return self
-
-
 class SurfaceRemeshOptions(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -145,148 +121,9 @@ def register(server, original_submit):
                         expected_model: ExpectedModel, face_ids: FaceIds,
                         deck: int | None = None,
                         ttl_seconds: TTL = 300) -> Annotated[CallToolResult, ToolResult]:
-        """Read FACE macro membership, attached SHELL IDs and current meshing preconditions without modifying the model."""
+        """Read FACE macro membership and SHELL conditions for mapping or remeshing."""
         return submit("mesh_faces", {"face_ids": face_ids, "deck": deck}, operation_id,
                       expected_target, expected_model, ttl_seconds)
-
-    @server.tool(structured_output=True)
-    def ansa_mesh_surface(operation_id: OperationId, expected_target: ExpectedTarget,
-                          expected_model: ExpectedModel, faces: FaceConditions,
-                          target_length: TargetLength | None = None,
-                          element_type: Literal["tria", "quad"] = "tria",
-                          method: Literal["length", "mapped_existing_seeds", "remesh_existing"] = "length",
-                          seed_scope: SurfaceSeedScope | None = None,
-                          remesh: SurfaceRemeshOptions | None = None,
-                          deck: Deck | None = None,
-                          ttl_seconds: TTL = 300) -> Annotated[CallToolResult, ToolResult]:
-        """Mesh or remesh explicit complete FACE macros and restore temporary parameters afterward.
-
-        NASTRAN keeps the triangular default. ABAQUS quad applies target_length
-        to the explicitly scoped CONS and verifies FACE derived counts, real
-        four-node QUAD topology, node coordinates, positive finite edge lengths
-        capped at 1.5x target, and bounds.
-
-        mapped_existing_seeds is first-order NASTRAN only. It requires quad output
-        and an explicit four-sided FACE macro scope, reuses existing integer CONS
-        seeds, and invokes native Create4SidedMesh with backup and CAD/boundary
-        protection. It does not create a volume mesh or cover arbitrary complex
-        faces.
-
-        remesh_existing replaces existing mesh in 1..4 single-FACE NASTRAN mm
-        macros. Explicit FREE (quad/mixed/tria) or mapped (quad) preserves native
-        perimeters and protects outside FE/engineering references. It requires
-        complete FACE conditions, fresh relationship/seed hashes and a new backup.
-        Omit outer element_type/target_length/seed_scope; select the actual output
-        type and target_length in the complete remesh option object. First-order
-        planar meshes and straight open CONS only. Models containing connections
-        or INCLUDE and VOLUME rework are unsupported in this first adapter.
-        """
-        if method == "remesh_existing":
-            if remesh is None:
-                return reject_surface(
-                    "remesh_existing requires remesh",
-                    operation_id,
-                    expected_target,
-                    expected_model,
-                )
-            if type(deck) is not int or deck <= 0:
-                return reject_surface(
-                    "remesh_existing requires a positive integer deck",
-                    operation_id,
-                    expected_target,
-                    expected_model,
-                )
-            if target_length is not None:
-                return reject_surface(
-                    "remesh_existing does not accept target_length",
-                    operation_id,
-                    expected_target,
-                    expected_model,
-                )
-            if seed_scope is not None:
-                return reject_surface(
-                    "remesh_existing does not accept seed_scope",
-                    operation_id,
-                    expected_target,
-                    expected_model,
-                )
-            if element_type != "tria":
-                return reject_surface(
-                    "remesh_existing requires outer element_type='tria'",
-                    operation_id,
-                    expected_target,
-                    expected_model,
-                )
-            if remesh.algorithm == "mapped" and remesh.element_type != "quad":
-                return reject_surface(
-                    "mapped remesh requires element_type='quad'",
-                    operation_id,
-                    expected_target,
-                    expected_model,
-                )
-            return submit("mesh_surface_remesh", {
-                "deck": deck,
-                "faces": [face.model_dump(mode="json") for face in faces],
-                "remesh": remesh.model_dump(),
-            }, operation_id, expected_target, expected_model, ttl_seconds)
-        if remesh is not None:
-            return reject_surface(
-                f"{method} method does not accept remesh",
-                operation_id,
-                expected_target,
-                expected_model,
-            )
-        if method == "length":
-            if target_length is None:
-                return reject_surface(
-                    "length method requires target_length",
-                    operation_id,
-                    expected_target,
-                    expected_model,
-                )
-            if seed_scope is not None:
-                return reject_surface(
-                    "length method does not accept seed_scope",
-                    operation_id,
-                    expected_target,
-                    expected_model,
-                )
-        else:
-            if element_type != "quad":
-                return reject_surface(
-                    "mapped_existing_seeds requires element_type='quad'",
-                    operation_id,
-                    expected_target,
-                    expected_model,
-                )
-            if seed_scope is None:
-                return reject_surface(
-                    "mapped_existing_seeds requires seed_scope",
-                    operation_id,
-                    expected_target,
-                    expected_model,
-                )
-            if target_length is not None:
-                return reject_surface(
-                    "mapped_existing_seeds does not accept target_length",
-                    operation_id,
-                    expected_target,
-                    expected_model,
-                )
-            return submit("mesh_surface", {
-                "faces": [face.model_dump(mode="json") for face in faces],
-                "element_type": element_type,
-                "method": method,
-                "seed_scope": seed_scope.model_dump(mode="json", exclude_none=True),
-                "deck": deck,
-            }, operation_id, expected_target, expected_model, ttl_seconds)
-
-        return submit("mesh_surface", {
-            "faces": [face.model_dump(mode="json") for face in faces],
-            "target_length": target_length,
-            "element_type": element_type,
-            "deck": deck,
-        }, operation_id, expected_target, expected_model, ttl_seconds)
 
     @server.tool(structured_output=True)
     def ansa_mesh_surface_remesh(
@@ -294,9 +131,9 @@ def register(server, original_submit):
         expected_target: ExpectedTarget,
         expected_model: ExpectedModel,
         faces: FaceConditions,
-        deck: RemeshDeck,
+        deck: Deck,
         method: Literal["remesh_existing", "remesh_by_length"],
-        target_length: RemeshTargetLength | None = None,
+        target_length: AbsoluteLength | None = None,
         element_type: Literal["tria", "quad", "mixed"] | None = None,
         remesh: SurfaceRemeshOptions | None = None,
         backup_path: BackupPath | None = None,
@@ -304,9 +141,9 @@ def register(server, original_submit):
     ) -> Annotated[CallToolResult, ToolResult]:
         """Remesh explicit FACE macros that already have first-order shells with two guarded modes.
 
-        Read complete conditions using ansa_mesh_faces. The existing
-        ansa_mesh_surface entry keeps its legacy length and mapped modes for
-        compatibility.
+        Read complete conditions using ansa_mesh_faces. For initial whole-Part
+        surface meshing, call ansa_batchmesh_shell(action="plan"/"apply"). Use the
+        segmented ansa_batchmesh_* entries for an existing Session or custom rules.
 
         remesh_existing preserves native perimeters on 1..4 planar single-FACE
         macros. Supply the complete remesh object, fresh scope and seed hashes,
@@ -321,8 +158,8 @@ def register(server, original_submit):
         face_conditions = [face.model_dump(mode="json") for face in faces]
         if any(not face.expected_shell_ids for face in faces):
             return reject_surface(
-                "Every selected FACE must have existing shells. Use ansa_batchmesh_run "
-                "for initial meshing or ansa_mesh_surface for the legacy modes.",
+                "Every selected FACE must have existing shells. Use ansa_batchmesh_shell for "
+                "initial whole-Part meshing, or ansa_batchmesh_run for an existing Session.",
                 operation_id, expected_target, expected_model,
             )
         if method == "remesh_existing":
@@ -346,6 +183,7 @@ def register(server, original_submit):
         if remesh is not None:
             return reject_surface("remesh_by_length does not accept remesh",
                                   operation_id, expected_target, expected_model)
+        # Keep the existing task key and payload for idempotent re-submission.
         return submit("mesh_surface", {
             **required,
             "deck": deck,

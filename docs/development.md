@@ -131,13 +131,15 @@ $smokeHome = Join-Path $env:USERPROFILE ('ANSA-MCP-Plugin-Runtime\smoke-' + [gui
 
 从 `tests/integration/` 调用入口前，阅读其 `--help` 和输入要求。部分入口使用已准备的实例及指定检查点，不能把旧报告目录作为新验收覆盖，也不能将整段入口作为失败重试器。离线 CAD 清单审计所需 Gmsh 使用独立 Python 环境，不安装到 ANSA 或正式运行环境。
 
-CAD Map 明确传入现有隔离模型的绝对路径：
+CAD Map 明确传入已有相容边界网格的隔离模型绝对路径。
 
 ```powershell
-.\.venv\Scripts\python.exe -B -X utf8 tests/integration/cad_map_ansa.py "<owned-run-dir>" --input "<原始盒体.ansa绝对路径>" --from-cad
+.\.venv\Scripts\python.exe -B -X utf8 tests/integration/cad_map_ansa.py "<owned-run-dir>" --input "<已有边界网格的盒体.ansa绝对路径>"
 ```
 
 普通及恢复运行也需 `--input`；只读 `--finalize-persistence` 不接受该参数。路径在连接和模型任务前校验，报告记录来源。几何、实体编号和属性等有限夹具前提仍需按脚本契约准备。
+
+`mapped_surface_ansa.py` 使用新入口 `ansa_mesh_mapped_surface` 验证独立 i10 夹具。旧首次划分夹具 `stage_three_mesh_ansa.py`（初次运行）、`stage_three_mechanism_mesh_ansa.py`、`structured_boundary_ansa.py`（生成网格）、`annular_sweep_ansa.py` 和 `cad_map_ansa.py --from-cad` 的复现需要原验收版本的 `ansa_mesh_surface` schema。已有任务查询及独立保存证据仍按原恢复流程读取。
 
 孔环扫掠在保存前和重开后保留完整快照及原生 Part 重算证据，仅在现有持久性核验通过后设置完成状态。原始差异单独记录；已有派生量舍入规则不放宽节点、连接、CAD 或材料的保护。
 

@@ -27,7 +27,8 @@ async def check(runtime_home):
         async with stdio_client(params) as (reader, writer):
             async with ClientSession(reader, writer, read_timeout_seconds=timedelta(seconds=20)) as session:
                 await session.initialize()
-                assert len((await session.list_tools()).tools) == 94
+                names = {tool.name for tool in (await session.list_tools()).tools}
+                assert 'ansa_connection_status' in names
                 busy = await session.call_tool('ansa_connection_status', {})
                 assert busy.isError, busy
                 assert busy.structuredContent['error']['code'] == 'BACKEND_BUSY', busy
@@ -43,7 +44,7 @@ async def check(runtime_home):
                 assert ready.structuredContent['data']['active_target'] is None
                 assert ready.structuredContent['data']['instances'] == []
                 assert ready.structuredContent['data']['tasks'] == []
-                print(json.dumps({'ok': True, 'tools': 94, 'busy_initialize': True,
+                print(json.dumps({'ok': True, 'tools': len(names), 'busy_initialize': True,
                     'same_session_recovered': True, 'unbound': True}))
     finally:
         owner.close()

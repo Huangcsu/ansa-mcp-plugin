@@ -6,13 +6,15 @@
 
 - 调用使用当前绑定目标的 `expected_target`、`expected_model`、显式 `deck` 和唯一 `operation_id`。写操作先核对目标、模型代次和输入卡片条件。
 - 任务型工具的业务回包位于 `data.result`。写操作成功要求独立回读；`scope_verified=true` 表示本次声明的范围已核对，`possible_effects=true` 表示可能已有模型变化或存在未覆盖范围。
-- 需要 `backup_path` 的写工具必须使用指向新文件的绝对 `.ansa` 路径，且不能等于当前模型路径。`ansa_mesh_surface` 另以会话级 `.ansa_mpar` 快照恢复网格参数，该快照不是模型备份。
+- 需要 `backup_path` 的写工具必须使用指向新文件的绝对 `.ansa` 路径，且不能等于当前模型路径。
 - 网格、机构和接触工具不调用 Abaqus 求解器；原生 API 调用成功不能替代模型回读。
 - 结果可能包含 `partial`、`complete`、`errors`、`warnings` 或证据截断字段。调用方须先检查这些字段，再决定是否继续写入。
 
-## 四边形表面网格
+## 四边形表面网格的历史契约
 
-先调用 `ansa_mesh_faces` 读取 1–100 个 FACE 的卡片、完整宏、附着 SHELL 和未网格前置条件，再把返回的条件交给 `ansa_mesh_surface`。
+以下描述已退役的 `ansa_mesh_surface(method="length")` 所用的 ABAQUS 局部初划契约。当前整 Part 初划和可用 deck 见 [Batch Mesh 契约](batch-mesh.md#整-part-初始壳网格)。
+
+旧流程先调用 `ansa_mesh_faces` 读取 1–100 个 FACE 的卡片、完整宏、附着 SHELL 和未网格前置条件，再把返回的条件交给 `ansa_mesh_surface`。
 
 | 参数 | 契约 |
 | --- | --- |

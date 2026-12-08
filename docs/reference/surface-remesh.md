@@ -1,8 +1,6 @@
 # 已有面网格重划
 
-`ansa_mesh_surface_remesh` 专用于已有壳网格，调用时显式选择 `method` 和 `deck`。`remesh_existing` 保留原有周界节点和分段，`remesh_by_length` 对选中 CAD 面的周界重新定尺寸并替换这些面的壳网格。
-
-原有 `ansa_mesh_surface` 的 `length`、`mapped_existing_seeds` 与 `remesh_existing` 模式保持兼容。新任务需要按尺寸重铺已有壳网格时优先使用独立入口，不要求改用未在本切片交付的独立 mapped 工具。
+`ansa_mesh_surface_remesh` 专用于已有壳网格，调用时显式选择 `method` 和 `deck`。常规初次划分使用[原生 Batch Mesh Session](batch-mesh.md#单-session-执行)。`remesh_existing` 保留原有周界节点和分段。`remesh_by_length` 对选中 CAD 面的周界重新定尺寸，替换这些面的壳网格。
 
 ## 按指定尺寸重铺
 

@@ -222,7 +222,7 @@ async def _remesh_task(harness, run_dir, report, request, *, expected="succeeded
     fields = {key: value for key, value in request.items()
               if key not in ("operation_id", "expected_target", "expected_model")}
     return await scope_api._task(
-        harness, run_dir, report, "ansa_mesh_surface", fields,
+        harness, run_dir, report, "ansa_mesh_surface_remesh", fields,
         operation_id=request["operation_id"], expected_status=expected)
 
 
@@ -364,12 +364,12 @@ async def _verify(run_dir, instructions, identity, helpers, report):
             report["cases"][label] = case
             if label == "free-quad":
                 report["pending"] = {
-                    "tool": "ansa_mesh_surface",
+                    "tool": "ansa_mesh_surface_remesh",
                     "operation_id": case["request"]["operation_id"],
                     "task_id": case["task_id"],
                     "idempotency_check": True}
                 scope_api._write_json(run_dir / REPORT_NAME, report)
-                repeated = await h.call("ansa_mesh_surface", case["request"], allow_error=True)
+                repeated = await h.call("ansa_mesh_surface_remesh", case["request"], allow_error=True)
                 if repeated.get("task_id") != case["task_id"]:
                     raise RuntimeError("same operation_id created another task")
                 report["pending"] = None

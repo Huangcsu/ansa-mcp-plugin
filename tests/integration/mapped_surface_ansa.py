@@ -95,19 +95,18 @@ async def verify(run, instructions, identity, helpers, report, source):
                     assert seeded["ok"] and seeded["scope_verified"]
                     fresh = await call("ansa_mesh_seed_read", scope)
                     faces = await call("ansa_mesh_faces", {"deck": 1, "face_ids": [selected["source_face_id"]]})
-                    args = {"deck": 1, "faces": [r["condition"] for r in faces["faces"]],
-                        "element_type": "quad", "method": "mapped_existing_seeds", "seed_scope": {
+                    args = {"deck": 1, "faces": [r["condition"] for r in faces["faces"]], "seed_scope": {
                             "face_ids": scope["face_ids"], "cons_ids": scope["cons_ids"],
                             "expected_seed_snapshot_sha256": old["seed_snapshot_sha256"],
                             "backup_path": str(run / (label + "-stale-must-not-exist.ansa"))}}
                     unchanged = await script(ORACLE)
-                    refused = await call("ansa_mesh_surface", args, "failed")
+                    refused = await call("ansa_mesh_mapped_surface", args, "failed")
                     assert not Path(args["seed_scope"]["backup_path"]).exists()
                     assert unchanged == await script(ORACLE), "stale-seed refusal changed native model"
                     args["seed_scope"].update(expected_seed_snapshot_sha256=fresh["seed_snapshot_sha256"],
                         backup_path=str(run / (label + "-before-map.ansa")))
                     operation = "mapped-surface-" + uuid.uuid4().hex
-                    out = await call("ansa_mesh_surface", args, expected=None, operation=operation)
+                    out = await call("ansa_mesh_mapped_surface", args, expected=None, operation=operation)
                     if out.get("status") == "failed":
                         report["diagnosis"] = out
                         raise AssertionError("mapped native operation failed; preserve original task and backup")
@@ -119,7 +118,7 @@ async def verify(run, instructions, identity, helpers, report, source):
                     old_grid = [r for r in unchanged["rows"] if r["type"] == "GRID"]
                     new_grid = {r["id"]: r for r in after["rows"] if r["type"] == "GRID"}
                     assert all(new_grid[r["id"]] == r for r in old_grid), "original GRID changed"
-                    replay = await call("ansa_mesh_surface", args, operation=operation)
+                    replay = await call("ansa_mesh_mapped_surface", args, operation=operation)
                     assert replay == out and after == await script(ORACLE), "same operation was replayed as a new write"
                     quality = await call("ansa_mesh_quality_report", {"deck": 1, "entity_ids": out["created_shell_ids"],
                         "profile": {"analysis_type": "linear", "element_family": "shell", "criteria": [
@@ -165,7 +164,8 @@ def main():
         "ansa_mcp_bridge/operations/meshing.py", "ansa_mcp_bridge/operations/cons_seed.py",
         "ansa_mcp_bridge/operations/structured_meshing.py", "ansa_mcp_bridge/operations/structured_native.py",
         "ansa_mcp_bridge/operations/geometry_features.py", "ansa_mcp_bridge/operations/geometry_features_iges.py",
-        "ansa_mcp_plugin/mcp/meshing.py", "ansa_mcp_shared/operations.py"))]
+        "ansa_mcp_plugin/mcp/meshing.py", "ansa_mcp_plugin/mcp/structured_meshing.py",
+        "ansa_mcp_bridge/operations/__init__.py", "ansa_mcp_shared/operations.py"))]
     def hashes():
         return {p.relative_to(ROOT).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest() for p in files}
     report = {"complete": False, "pending": None, "calls": [], "cases": [], "source_sha256": hashes(),

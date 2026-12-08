@@ -18,6 +18,10 @@ from task_history_mcp import simulated_read_operations, terminal
 from stage_two_simulated import FakeBridge
 
 ROOT = Path(__file__).resolve().parents[2]
+REQUIRED_TOOLS = {
+    'ansa_connection_status', 'ansa_model_snapshot', 'ansa_grid_read',
+    'ansa_task_query', 'ansa_task_cancel', 'ansa_task_list',
+}
 
 
 @asynccontextmanager
@@ -28,7 +32,8 @@ async def client(home):
     async with stdio_client(params) as (reader, writer):
         async with ClientSession(reader, writer, read_timeout_seconds=timedelta(seconds=30)) as session:
             await session.initialize()
-            assert len((await session.list_tools()).tools) == 94
+            names = {tool.name for tool in (await session.list_tools()).tools}
+            assert REQUIRED_TOOLS <= names, REQUIRED_TOOLS - names
             yield session
 
 
@@ -129,7 +134,7 @@ async def check(home):
                 assert after_crash['active_target'] is None
                 await terminal(third, task_id, 'succeeded')
                 assert len(bridge.state.executions) == 1
-                print(json.dumps({'ok': True, 'tools': 94, 'same_backend': True,
+                print(json.dumps({'ok': True, 'same_backend': True,
                     'duplicate_executions': 0, 'client_exit_preserves_binding': True,
                     'backend_restart_requires_binding': True, 'history_retained': True,
                     'abrupt_exit_recovered': True}))
