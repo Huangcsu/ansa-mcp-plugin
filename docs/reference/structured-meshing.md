@@ -94,8 +94,6 @@ plan只读，绑定完整模型/CAD导出、配置及目标上下文，返回 `p
 
 2026.1.0 原生探针表明，MapBlock 可在生成面网格的同时新增 PSOLID、MAT1 和 VOLUME，并改变源 CONS 种子、FACE 体计数、PSHELL 单元计数及源 Part 汇总量。仅凭“返回一个体”不足以确认生成正确。以下首版受控准备入口逐项核验这些副作用；通用复杂几何的自动分块尚未开放。
 
-多条边链约束同时欠定时，可将 `ansa_mesh_block_plan` 的回执保存为 JSON，再运行 `python -m ansa_mcp_plugin.seed_suggestions <plan-result.json> <targets.json>`。命令在指定整数范围内提出建议，保留已有固定分段。把候选 `proposed_seed_constraints` 回填计划并再次调用 `ansa_mesh_block_plan` 核对。 [整数分段预检](../../skills/complex-hex-meshing/references/sweep-and-interface-planning.md#整数分段预检)
-
 ## 受控 MapBlock 准备
 
 `ansa_mesh_map_block_prepare` 的公共参数为 `action`、`deck`、六个唯一 `face_ids`、不同且属于该范围的 `source_face_id/target_face_id`、非零 `direction`、正 `distance/target_length` 和已有 `property_id`。长度使用毫米；方向会稳定归一化。目标长度不得超过最短边，每边最多 20 个名义分段。首版要求单个非冻结 Part、统一源 PSHELL、十二条非冻结线性一阶 CONS；只接受完整有限六面平面直扫域。指定 PSOLID 引用已定义 MAT1，并要求 RHO 为显式非负有限数，供未填充体质量核验。该门禁是 MCP 当前契约，不能推断 ANSA 其他 deck 或网格算法缺少能力。
@@ -282,7 +280,7 @@ CONS 卡片长度可能为离散近似值，不将其冒充解析弧长。导入
 
 拓扑通过仍返回 `status=incomplete`、`topology_status=pass`、`geometry_status=incomplete`、`native_execution_status=unverified` 和 `cad_surface_geometry_verified=false`。角点面积/预期体积是候选诊断量，不能证明修剪面内部、曲边、原始 CAD 的连续覆盖、实际 Map/扫掠兼容或网格质量。结果不授权写入；`plan_sha256` 绑定当前来源指纹、请求和诊断。通过 `/sweep_plan/correspondence/side_pairs` 等 JSON Pointer 分页时仍执行原有 CAD/拓扑新鲜度检查；同一几何缓存中的不同距离或方向会分别计算诊断。
 
-尺寸种子、共享源面与合批生成的完整流程、输入示例及未覆盖范围见[复杂实体网格复用流程](complex-solid-meshing.md)。
+尺寸种子、共享源面与合批的选用顺序见[复杂六面体网格 Skill](../../skills/complex-hex-meshing/SKILL.md)。
 
 ## 原生 CONS 分段读取与写入
 
@@ -402,6 +400,8 @@ i08 的原 CAD canonical hash 也未变化，但边界点投影误差或范围�
 ~~~
 
 计划要求 blocks、interfaces，可选 seed_constraints。相互矛盾的边分段约束、缺失依赖和依赖环会被拒绝；欠定的整数约束返回 status: "incomplete"。计划结果带 execution_order、plan_sha256、input_origin: "caller_declared_plan" 及 model_geometry_verified: false。
+
+多条边链约束同时欠定时，按 Skill 的[整数分段预检](../../skills/complex-hex-meshing/references/sweep-and-interface-planning.md#整数分段预检)生成建议，再回填计划核对。
 
 ### 平面切分：先预览，再提交
 

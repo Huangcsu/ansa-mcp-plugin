@@ -2,7 +2,7 @@
 
 更新：2026-11-18。本文定义项目目标、开发顺序和交付标准。当前可调用能力见[工具参考](tools.md)，执行边界见[架构](architecture.md)，已有验证范围见[验收记录](acceptance.md)。
 
-近期优先方向：用户随后提出基于已有Features识别增加原生Batch Mesh并配置特征规则，按[Features与Batch Mesh接入方案](reference/feature-batch-mesh-plan.md)的B0→B1/B2→B3推进。Macro Join/Release保留为独立候选，不再作为这项需求的前置批次；原生能力开放的总体目标不变。
+Feature 识别和规则配置的现行范围见[Batch Mesh 契约](reference/batch-mesh.md)，应用步骤见[Feature 与 Batch Session 工作流](../skills/ansa-best-practices/references/workflows.md#feature-与-batch-session)。Macro Join/Release 保留为独立候选。CFD 尾缘规则按专项需求排期。
 
 ## 项目目标与职责
 
@@ -141,7 +141,7 @@ ANSA 自带的高级自动化功能仍属于开放范围，例如原生自动分
 | 原九阶段的7/8 | 分解为R1/R2/R4中的独立原生操作；不按旧阶段序号等待 |
 | 原九阶段的9 | 安装交付随能力批次推进；工业效果评估单独按用途开展 |
 
-旧 Features 局部验证方案保留为历史应用计划，[复杂实体网格流程](reference/complex-solid-meshing.md)保留为Agent工程工作流。它们中的网格策略与工程验收要求，只在相应应用任务中适用。历史验收记录不重写为新的成功结论。
+工程分块、网格策略与方案验收见[复杂六面体网格 Skill](../skills/complex-hex-meshing/SKILL.md)。已完成的独立验证按[验收记录](acceptance.md)中的范围使用。
 
 ## 2026-11-17 Batch 首批进展
 

@@ -50,8 +50,6 @@
 - `association_errors` 与卡片 `errors` 分开保留。
 - `model_revision` 绑定实例/会话、授权、模型代次、声明范围及 `snapshot_sha256`。
 
-contents 含 SHELL 时，首批只接受同 Part 且被直接 FACE 宏完整覆盖的原生附属成员。`cad_contents` 与 `attached_fe` 分开返回。SHELL 只证明成员归属，不提供 FE 坐标、质量或工程覆盖证据。
-
 证据组合 Part 库存与状态、完整 Feature 卡片和 contents、关联 FACE 的 CAD 导出与边界拓扑。直接 CONS 以及 HOT POINT 必须被边界证据覆盖，否则为 `partial/unknown`。`geometry_snapshot_sha256` 和 `cad_export_sha256` 分别保留。该证据只覆盖声明范围与导出精度，不证明识别参数或分类已随当前几何更新。
 
 | `evidence_status` | 含义 |
@@ -68,6 +66,19 @@ contents 含 SHELL 时，首批只接受同 Part 且被直接 FACE 宏完整覆�
 关联详情限完整筛选范围 200 个 Feature、5000 个 contents 引用及 8 MiB 最终详情。分页不会绕过捕获预算。CAD 指纹要求关联 FACE 已有 Part、数据库已保存、当前模型单位为 millimeter 且原生导出可用。条件不足时保留可读内容和原因，证据为 `partial/unknown`。
 
 参数及自适应语义的几何观察、圆心、圆柱轴、特征对距离和厚度取样不在本次交付范围。
+
+### 附属壳单元回读
+
+在 `include_contents=true` 的 CAD 关联查询中，`FILLET`、`CHAMFER`、`HOLE 2D` 的原生 `contents` 可能包含附属壳单元。`contents` 始终保留原生成员。验证通过时，同时返回以下两组字段。
+
+| 字段 | 含义 |
+| --- | --- |
+| `cad_contents` | 原 `contents` 中的 FACE、CONS 和 HOT POINT，用于 CAD 关联取证。 |
+| `attached_fe` | `status="verified_membership"`、实际报告的附属单元引用 `members`、原生宏来源 `macro_sources` 和核对方法。按当前 deck 读取 `SHELL` 或 LS-DYNA 的 `ELEMENT_SHELL`。 |
+
+原生回读要求每个涉及的宏由该 Feature 的直接 FACE 完整覆盖。每个报告的壳单元须由这些宏返回，且与 Feature 属于同一 Part。成员越界、宏不完整或归属无法核对时，检查 `errors.geometry` 与 `evidence_status`；此时没有已验证的附属清单。无附属壳单元的 CAD 查询沿用原结果形态。
+
+`attached_fe` 的验收范围限于原生归属。获取网格坐标、连接、质量和连续 CAD 覆盖需要对应的独立证据。成员和宏归属随关联快照一起复核。
 
 ## 受控特征识别
 

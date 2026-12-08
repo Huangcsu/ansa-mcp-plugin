@@ -14,6 +14,12 @@
 2. 要复用指定的 Batch Session 或设置特定 Feature Treatment 时，根据任务使用 `ansa_batchmesh_session_create`、`ansa_batchmesh_session`、`ansa_feature_treatment` 和 `ansa_batchmesh_run`。局部 FACE 或 Macro 的请求先核对公开 Session 的作用范围，按用户要求保留局部范围。
 3. 回读目标 FACE 覆盖、单元类型与尺寸，检查约定的质量。若最终目标是结构化体网格，先用其工作流协调源面、公共边和种子，再选匹配的面网格方法。
 
+### Feature 与 Batch Session
+
+1. 用 `ansa_model_features_status` 查识别状态，再用 `ansa_model_features_list` 确认目标 Part、Feature 和直接 FACE。需要核对网格后的 Feature 归属时，在清单查询中指定 `include_contents=true`，读取 `cad_contents` 与已验证的 `attached_fe`。单元形状、连接和质量另行回读。
+2. 同类特征共用的过滤条件和规则顺序用 `ansa_batchmesh_session` 管理。按工具契约读取规则、Treatment 及引用关系。只给某个特征覆盖规则时，用当前类型支持的 `ansa_feature_treatment`，保存提交与回读状态。
+3. 执行前核对 Session 实际 Part 归属、已有网格处理、周界保护和拓扑变更授权。用 `ansa_batchmesh_run` 计划和执行，按目标 Part 和受影响邻接范围核对保护。配置回读、原生运行回执和实际孔周节点、环带连接或圆角行数分别记录；工程质量按用户准则验收。
+
 ## 已有壳网格重划
 
 1. 用 `ansa_mesh_faces` 或适用的 `ansa_mesh_scope_read` 回读目标、完整 Macro、相邻面、周界及冻结状态。把支承面、公共节点、已有特征网格与连接作为保护条件。

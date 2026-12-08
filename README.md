@@ -163,7 +163,7 @@ Windows 路径可使用 `/` 或转义后的 `\\`；占位符不会自动展开�
 | [原生能力开放路线](docs/roadmap.md) | 了解项目边界、能力缺口、后续批次及交付标准 |
 | [网格质量](docs/reference/mesh-quality.md) | 配置质量模板、定位问题与受控修复 |
 | [结构化网格](docs/reference/structured-meshing.md) | 查阅分块、边分段、映射与扫掠的接口契约 |
-| [复杂实体网格流程](docs/reference/complex-solid-meshing.md) | 组织分块方案、共享接口和多步网格任务 |
+| [复杂六面体网格 Skill](skills/complex-hex-meshing/SKILL.md) | 组织分块方案、共享接口和多步网格任务 |
 | [架构说明](docs/architecture.md) | 了解客户端、共享后端与 ANSA 桥接的协作方式 |
 | [开发说明](docs/development.md) | 搭建开发环境、扩展工具与选择验证入口 |
 | [验证范围](docs/acceptance.md) · [更新记录](CHANGELOG.md) | 核对已验证能力、已知限制与版本变化 |

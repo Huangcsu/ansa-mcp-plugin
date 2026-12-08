@@ -24,6 +24,7 @@ description: >-
 | 已绑定 ANSA 模型、已有验收 FE、冻结公共面或局部返工 | 加载 [ansa-view-and-partition](../ansa-view-and-partition/SKILL.md)，沿用现有 ANSA 范围保护、切分、MapBlock 和 rework 操作。 |
 | 清除明确的多余面、简化小孔或做指定切分 | [几何诊断与清理](references/workflows.md#几何诊断与清理)，按缺陷和保护范围选择原生操作。 |
 | 给尚无 FE 的 Part 第一次划常规面网格 | [壳网格初划](references/workflows.md#壳网格初划)，优先原生 Batch Mesh。 |
+| 配置圆孔节点、Washer、圆角行数或倒角处理 | [Feature 与 Batch Session](references/workflows.md#feature-与-batch-session)，按 Session 规则或受支持的实例覆盖处理。 |
 | 已有面网格，需要保留周界重划或改尺寸 | [已有壳网格重划](references/workflows.md#已有壳网格重划)，按周界要求选择模式。 |
 | 结构化六面体、MapBlock、孔环或多块扫掠 | [结构化体网格](references/workflows.md#结构化体网格)，复杂件加载 `complex-hex-meshing`。 |
 | 比较已分块 STEP 的结构化试划或边分段方案 | 由 [complex-hex-meshing](../complex-hex-meshing/SKILL.md#可选的-gmsh-试划)选择独立 Gmsh 试划，明确方案可直接在 ANSA 验证。 |

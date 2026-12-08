@@ -92,6 +92,8 @@
 
 `ansa_model_features_status` 只读查询已有识别状态，`ansa_model_features_list` 可读取原生成员及实际 Part、FACE、CONS 关系，并为关联证据提供模型快照指纹和分页时效复核。见[只读关联与生命周期基础](reference/model-features.md#基础只读关联)。
 
+`ansa_model_features_list(include_contents=true)` 在指定 CAD Feature 含附属壳单元，且原生宏与 Part 归属核对通过时，分别提供 `cad_contents` 和 `attached_fe`。附属壳单元回读只验证成员归属。 [附属壳单元回读](reference/model-features.md#附属壳单元回读) · [限定验收记录](acceptance.md#2026-11-11-feature-附属壳单元与局部网格)
+
 整 Part 初始壳网格使用 [`ansa_batchmesh_shell`](reference/batch-mesh.md#整-part-初始壳网格)。Batch Mesh 另提供命名 Session 创建、特征规则配置、单 Feature Treatment 及受控执行。Round 圆孔支持设置、覆盖和清除实例规则，完整实例参数的读取仍待核实。见 [Batch Mesh 契约](reference/batch-mesh.md)。
 
 `ansa_hole_fill` 在显式 Part 范围内按孔径预览和填充已识别的圆形内孔，支持排除 Feature。见[按直径阈值填小孔](reference/batch-mesh.md#按直径阈值填小孔)。
@@ -143,7 +145,7 @@
 | [模型与操作](reference/operations.md) | 模型文件、实体、组织、几何、检查和连接 |
 | [网格质量](reference/mesh-quality.md) | 四类原生模板、ANSA 项目准则、报告／定位／受控修复与旧 profile 兼容 |
 | [结构化网格](reference/structured-meshing.md) | NASTRAN 显式块规划、CAD 特征读取、整数分段、合批预检、接口审计、受控分割与直线扫掠、来源阶段记录和证据分页 |
-| [复杂实体网格复用流程](reference/complex-solid-meshing.md) | 将分块、种子、共形源面和安全合批串联为可复用操作流程 |
+| [复杂六面体网格 Skill](../skills/complex-hex-meshing/SKILL.md) | 分块、种子、共形源面和受控合批的工程工作流 |
 | [任务、脚本及 API](reference/tasks-api.md) | 状态、幂等、取消、恢复、日志、记忆和脚本 |
 | [验证范围](acceptance.md) | 当前环境、既有证据和未验证范围 |
 

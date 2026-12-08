@@ -149,7 +149,7 @@ LS-DYNA 在同一六面夹具上通过公开 MCP 准备 88 个 `ELEMENT_SHELL` �
 
 复现入口为 `tests/integration/meshing_reuse_ansa.py <new-owned-run-dir>`。最终报告为本机 `runtime/verification/stage-three-f6383c870a2f440e96513bbf3f820f10/meshing-reuse-report.json`，包含源码 SHA256；验证前后源码一致，完成后核对 PID/参数并关闭自建实例。早期验证的失败目录保留，不对未知写操作换键重放。用户工作窗口未热更新或修改。
 
-本阶段不重划 S25，不宣称端到端耗时提升百分比、工业案例全验收或任意复杂 CAD 自动分块。默认允许的 CPENTA 比例仅为接口上限；工程计划应显式指定。尚未实现原生曲率自动提取、O-grid 自动构造、未来源面串接、多组统一恢复执行器或正式发行包安装；完整流程见[复用说明](reference/complex-solid-meshing.md)。
+本阶段不重划 S25，不宣称端到端耗时提升百分比、工业案例全验收或任意复杂 CAD 自动分块。默认允许的 CPENTA 比例仅为接口上限；工程计划应显式指定。尚未实现原生曲率自动提取、O-grid 自动构造、未来源面串接、多组统一恢复执行器或正式发行包安装；现行流程见[复杂六面体网格 Skill](../skills/complex-hex-meshing/SKILL.md)。
 
 ### 2026-10-24 CAD 裁剪域与实体交叠阶段
 
@@ -986,6 +986,10 @@ Session 参数和 Batch 执行的 23 项定向单元测试通过。倒角 `sharp
 原始报告分别为`runtime/verification/stage-three-6c8d5406c7f04e9b9b1ad1f04bfa27af/associations-report.json`与`runtime/verification/stage-three-3285f055c440425aad46a60d07b229ca/associations-report.json`，均`complete=true`；一次性驱动保留在`runtime/research/features-associations-20261110/verify.py`，正式回归为`tests/unit/test_model_feature_associations.py`及既有清单/schema用例。
 
 本轮确认的是范围内数据关联与证据时效，不是原生Feature历史分类的重新验证。历史识别参数/正确性明确unknown，CAD导出指纹只达到声明精度；没有实现永久实体ID或全局实时几何版本系统。其他类别/FE表示、工业规模、所属窗口画布、质量及求解未新增验收；已有416三角形质量仍保持原来的incomplete。新增来源字段仅为元数据，最终静态检查后未重复无关原生流程。
+
+## 2026-11-11 Feature 附属壳单元与局部网格
+
+独立圆角、倒角夹具通过公开 MCP 回读 102 个附属壳单元引用。保存重开后，CAD 成员、壳单元引用及节点连接保持，CAD 导出指纹一致。原生报告的工程质量状态为 `unknown`。 [附属壳单元回读契约](reference/model-features.md#附属壳单元回读)
 
 ## 2026-11-22 已有 CAD 壳网格按尺寸重铺
 

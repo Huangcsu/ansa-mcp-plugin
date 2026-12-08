@@ -43,13 +43,9 @@ py -3.12 -m venv .venv
 
 正式运行源码放在 `src/`。一次性探针、专项恢复、临时分析工具、用户模型及原始报告保留在被忽略的本机档案中。
 
-## 几何前处理第一步：检查对称性
+## 应用任务中的几何对称性
 
-几何清理、切分、分块和网格设计前，先只读核对镜面对称、旋转／周期和回转特征，记录轴或平面、周期角、重复关系、容差和未知项。核对范围包括外形、孔道、厚度、局部特征与实体关系；材料、连接及已知载荷和约束单独判断。
-
-确认对称且任务允许后，先备份整件，选择最小代表域或扇区，完成并验证后再复制。多个镜面或与旋转周期组合时，核对实际重复关系和变换顺序；未确认的几何保留原状。几何和网格可复制不自动授权半模型求解。
-
-复制前核对对称／周期边界，复制后检查完整接口连接、单元方向、重复节点和单元、几何覆盖及保存重开。仅合并已确认对应的节点。具体块组设计、冻结和返工规则见[复杂实体网格流程](reference/complex-solid-meshing.md#关联块组执行规则)。
+复杂几何方案中的对称性、代表域选择和网格验收按[复杂六面体网格 Skill](../skills/complex-hex-meshing/SKILL.md#确定处理范围)执行。开发及调用单项原生操作时，按该工具的实际输入范围和副作用验证前置条件。
 
 ## 原生能力优先
 
@@ -58,11 +54,13 @@ py -3.12 -m venv .venv
 1. 核对当前版本 ANSA 的原生功能、Python API 和已有 MCP 工具，确认签名、参数、返回值、deck 及实体字段。文档缺项或函数名称不能直接证明能力有无。
 2. 原生能力可用时直接调用或做薄封装，复用任务、范围、备份、配置恢复和独立回读。
 3. 文档与运行时行为不一致时，使用独立最小夹具验证；API、序列化和配置问题先在离线环境解决。
-4. 确认原生能力及已有实现不能满足需求后，再增加必要的自定义算法或外部依赖，并记录具体缺口和实现范围。
+4. 确认原生能力及已有实现不能满足需求后，先判断缺口属于必要接口适配、可独立复用的派生能力，还是工程应用策略。只有前两类且价值与范围明确时才增加自定义算法或外部依赖；工程策略放在 Agent／工作流中。
 
 ANSA API、GUI 和模型探测均在所属 ANSA 主线程执行，通信线程只校验、收发和排队。看似只读的原生集合查询也可能实例化节点，须先核对实际副作用。实体卡片读取先查 `card_fields`，再显式读取字段；缺失值不能当作零。
 
 网格生成复用原生算法，参数规划、拓扑审计和回读负责界定输入与验证实际结果。原生派生的面积、重心或质量汇总发生变化时，先确认其物理含义与重算证据；允许的显示或舍入差异须有明确字段范围，不能扩展到坐标、连接、材料或工程定义。
+
+测量、识别、显示及设置分别标注模型/会话副作用。原生测量需要创建实体时可设计显式写接口，不隐藏在只读工具内，也不以“必须无副作用”为理由默认另造几何算法。参数区分原生默认、GUI设置和插件默认；实际影响、原生返回语义和独立回读一并核对。
 
 ## 求解器无关的几何与网格核心
 
@@ -80,6 +78,7 @@ Geometry、Surface Mesh 和 Volume Mesh 的通用流程按几何范围、网格�
 
 开始前明确目标、修改范围、最小验收和停止条件，检查 Git 状态并保留已有改动。工具变更同时检查：
 
+- 当前原生版本与文档依据、已有操作入口、输入对象和单位、必要副作用、结果与后续工具的衔接。
 - MCP 参数和结果 schema。
 - `ansa_mcp_shared/operations.py` 中的读写、模型变更和 deck 分类。
 - 桥接分派、执行前门禁、备份、配置恢复、失败回读及原操作幂等。
@@ -87,6 +86,8 @@ Geometry、Surface Mesh 和 Volume Mesh 的通用流程按几何范围、网格�
 - [工具参考](tools.md)及对应专项契约。
 
 几何及网格操作的输入边界分别见[结构化网格](reference/structured-meshing.md)、[关联范围与冻结](reference/mesh-scope.md)、[已有边界编辑](reference/perimeter-edit.md)、[已有面网格重划](reference/surface-remesh.md)和[质量工作流](reference/mesh-quality.md)。使用案例用于发现缺口和限定验证，通用工具中不写死案例编号、尺寸或分块方案。
+
+验收分别报告接口行为、原生操作效果、组合调用、工程应用和安装状态。新增操作按实际副作用选择必要保护和回读；不把一般厚度、完整特征解析或项目工程质量变成所有工具的统一前置条件。已有保护的调整须单独解释风险与验证依据，不能借目标收敛直接删除。
 
 ## 最小验证
 
@@ -121,9 +122,9 @@ $smokeHome = Join-Path $env:USERPROFILE ('ANSA-MCP-Plugin-Runtime\smoke-' + [gui
 | --- | --- |
 | `stage_three_ansa.py` | 准备、绑定与核验独立 ANSA 实例 |
 | `geometry_features_ansa.py`、`geometry_boundary_ansa.py` | 几何特征、辅助边界与独立回读 |
-| `cons_seed_ansa.py`、`mapped_surface_ansa.py` | 原始边界整数分段与四边映射 |
+| `cons_seed_ansa.py` | 原始边界整数分段 |
 | `cad_map_ansa.py`、`map_block_prepare_ansa.py`、`map_block_fill_ansa.py` | 有限 CAD Map、MapBlock 准备与填充 |
-| `annular_freeze_mcp_ansa.py`、`annular_map_fill_ansa.py`、`annular_sweep_ansa.py` | 有限孔环的源面、冻结、填充与扫掠 |
+| `annular_freeze_mcp_ansa.py`、`annular_map_fill_ansa.py` | 有限孔环的源面、冻结与填充 |
 | `mesh_scope_ansa.py`、`perimeter_edit_ansa.py`、`surface_remesh_ansa.py` | 关联范围、冻结、边界编辑与已有面网格重划 |
 | `quality_workflow_ansa.py`、`quality_templates_ansa.py`、`quality_mcp_ansa.py`、`quality_large_ansa.py` | 原生质量、模板、公开 MCP 及分页报告 |
 | `stage_three_ribbon_lifecycle.py` | 所属窗口的原生面板生命周期 |
