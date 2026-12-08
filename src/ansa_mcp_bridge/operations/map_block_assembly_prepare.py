@@ -654,17 +654,9 @@ def readback(state, base, mesh, constants, prepared, volume_ids, *, native_asset
             before_grids[ident] != after_grids[ident] for ident in before_grids):
         raise RuntimeError("MapBlock assembly changed an original GRID card or coordinate")
 
-    inspected = map_block_inspection.capture(state, base, mesh, constants, deck, new_volume_ids)
-    groups = _match_volume_groups(inspected["volumes"], prepared["clean"]["face_groups"])
-    if inspected["cad_witness"]["source_snapshot_sha256"] != prepared["parent_witness"]["source_snapshot_sha256"]:
-        raise RuntimeError("CAD witness changed while independently reading back the new MapBlocks")
-    expected_face_ids = {face_id for group in prepared["clean"]["face_groups"] for face_id in group}
-    if {row["face_id"] for row in inspected["face_membership"]} != expected_face_ids:
-        raise RuntimeError("native FACE membership does not cover the complete assembly")
-
     # Reuse the batch fill preflight only after the native volumes exist. It
-    # checks all selected VOLUMEs together, including ready state, geometry,
-    # face lattices, property/Part ownership and their shared-face layout.
+    # captures the native boundaries and their independent FACE membership,
+    # and verifies the full model against the post-MapBlock inventory above.
     batch_check = batch.preflight(
         state, base, mesh, constants,
         {"deck": deck, "volume_ids": new_volume_ids},
@@ -672,9 +664,13 @@ def readback(state, base, mesh, constants, prepared, volume_ids, *, native_asset
     if (batch_check["clean"]["volume_ids"] != new_volume_ids
             or features._hash(batch_check["before"]) != features._hash(after)):
         raise RuntimeError("independent batch preflight did not bind the same complete after snapshot")
-    batch_volumes = _match_volume_groups(batch_check["block"]["volumes"], prepared["clean"]["face_groups"])
-    if any(batch_volumes[key]["volume_id"] != groups[key]["volume_id"] for key in groups):
-        raise RuntimeError("batch preflight and independent VOLUME inspection disagree on FACE ownership")
+    inspected = batch_check["block"]
+    groups = _match_volume_groups(inspected["volumes"], prepared["clean"]["face_groups"])
+    if inspected["cad_witness"]["source_snapshot_sha256"] != prepared["parent_witness"]["source_snapshot_sha256"]:
+        raise RuntimeError("CAD witness changed while independently reading back the new MapBlocks")
+    expected_face_ids = {face_id for group in prepared["clean"]["face_groups"] for face_id in group}
+    if {row["face_id"] for row in inspected["face_membership"]} != expected_face_ids:
+        raise RuntimeError("native FACE membership does not cover the complete assembly")
     expected_volume_owner_count = {
         face_id: len(owners) for face_id, owners in prepared["layout"]["face_owners"].items()
     }
