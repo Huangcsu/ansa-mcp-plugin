@@ -98,7 +98,7 @@ def register(server, submit):
         backup_path: BackupPath | None = None,
         ttl_seconds: TTL = 300,
     ) -> Annotated[CallToolResult, ToolResult]:
-        """使用 ANSA 原生 Batch Mesh Session 为整 Part 的 CAD 面生成壳网格。
+        """使用原生 RunSession 执行既有命名 Batch Mesh Session。整 Part 初划使用 ansa_batchmesh_shell。
 
         part_ids 必须与 GetPartsFromSession 的真实 ANSAPART 成员完全一致；
         time_limit_minutes 严格为 1–60。plan 只读导出并绑定完整计划；apply
@@ -195,11 +195,12 @@ def register(server, submit):
         backup_path: BackupPath | None = None,
         ttl_seconds: TTL = 300,
     ) -> Annotated[CallToolResult, ToolResult]:
-        """一次完成整 Part 的 ANSA 原生 Batch Mesh 初始壳网格。
+        """使用 plan/apply 完成整 Part 的原生 Batch Mesh 初始壳网格。
 
         part_ids 必须是 1–1000 个唯一、已识别、含 CAD FACE 且无既有 FE 的
-        完整 ANSAPART 成员。工具拒绝同名 Session，以及已属于其他 Batch Mesh
-        Session 的目标 Part。target_length 使用当前模型长度单位。
+        完整 ANSAPART 成员。工具拒绝同名 Session。目标 Part 可继续属于已有 Session，
+        计划和回执通过 existing_sessions 记录原归属。apply 新建并只执行指定 Session。
+        target_length 使用当前模型长度单位。
         element_type 仅接受小写 mixed、quad、tria，并映射为 ANSA 原生
         Mixed、Quad、Tria。time_limit_minutes 严格为 1–60。
 

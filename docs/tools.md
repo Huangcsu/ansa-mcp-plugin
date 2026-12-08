@@ -27,6 +27,8 @@
 
 | 任务和起始状态 | 优先入口 |
 | --- | --- |
+| 已识别、无 FE 的整 Part 初次划分壳网格 | [`ansa_batchmesh_shell`](reference/batch-mesh.md#整-part-初始壳网格) |
+| 执行已有命名 Session，或需要单独配置特征规则 | [`ansa_batchmesh_run` 和分段 Batch Mesh 工具](reference/batch-mesh.md#单-session-执行) |
 | 查找 FACE 或准备删除 | 查找用 `ansa_geometry_select`。准备删除直接用 `ansa_geometry_preview(include_delete_conditions=true)`。 [几何排序、预览与删除](reference/operations.md#几何排序预览与删除) |
 | 检查网格质量、锐边或自由节点 | 通用质量用 `ansa_mesh_quality_report`，锐边用 `ansa_mesh_check(check="sharp_edges")`，自由节点用 `ansa_check_run(check="free_nodes")`。 [检查工具](reference/operations.md#检查工具) |
 | 已有未网格的 NASTRAN 封闭盒体，需要 TETRA RAPID | `ansa_mesh_volume`，要求轴对齐且边界为六个 CQUAD4。 |

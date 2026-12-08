@@ -8,6 +8,8 @@
 
 执行在一个 ANSA 主线程任务内创建命名 Session、配置并回读参数、调用原生 Batch Mesh、核对实际壳网格及其 CAD 面归属。原生执行仅针对新建的 Session，并核对既有 Session 和 Part 归属。基础设置保留已有 Features、方向和已连接周界，关闭额外的 Feature Treatment。任务回执区分执行阶段、备份和实际 FE 结果。任务超时、部分完成或断线时，用原操作 ID 查询并回读现场。
 
+目标 Part 已有 Session 归属时，计划和回执通过 `existing_sessions` 列明原归属。
+
 复合应用使用首个写入前的同一份经验证备份。回执的 `face_coverage` 汇总各目标面的新增壳单元，`timings_ms` 分别记录预检、备份、创建、配置、原生 `RunSession`、回读和配置恢复，用于定位流程耗时。回读指标用于核对网格结果，工程质量按项目准则执行。
 
 ### 何时使用分段入口
@@ -218,6 +220,8 @@ handler.set_custom_treatment(
 
 清除时，工具向同一原生方法传入 `{"treatment_hole_2d": None}`，并设置 `apply_treatment=False`。目标孔在下一次 Batch 中按适用的 Session 规则处理，其他孔的独立覆盖保留。NASTRAN 双孔夹具已验证清除一个覆盖并保存重开后，孔周节点数由 10、12 变为 16、12。ANSA 的 `Mesh Treatment → Edit` 可在 GUI 查看规则。当前运行时尚未找到可靠的 Python 完整读回入口。[单圆孔清除验收](../acceptance.md#2026-11-27-单圆孔-treatment-清除)
 
+对照已保存的覆盖与清除状态，Feature 卡片和成员、Session 参数以及完整 `.ansa_mpar` 导出均一致。这些读取无法确认单个圆孔的实例覆盖值或是否启用。[实例读回对照](../acceptance.md#2026-11-29-单圆孔-treatment-只读对照)
+
 成功回包中的含义如下：
 
 | 字段 | 含义 |
@@ -240,7 +244,7 @@ handler.set_custom_treatment(
 
 ## 单 Session 执行
 
-常规初始壳网格使用本入口。直接重划已有壳网格见 [`ansa_mesh_surface(method="remesh_existing")`](surface-remesh.md)。当前公开执行使用命名 Session，适用范围如下。
+使用 `ansa_batchmesh_run` 执行已有命名 Session。简单整 Part 初划使用 `ansa_batchmesh_shell`，已有壳网格重划使用 `ansa_mesh_surface_remesh`。 [整 Part 初始壳网格](#整-part-初始壳网格) · [已有壳网格重划](surface-remesh.md)
 
 `ansa_batchmesh_run` 对一个已有 Session 提供 `plan/apply`。必填 `session_id`、与原生 Session 成员完全一致的 `part_ids` 及 `time_limit_minutes`（1–60）。`apply` 另需新备份和计划 SHA。目标为已识别、无 FE 且包含 CAD FACE 的整 Part。Existing Features 为 `Keep`，Existing Mesh 为 `Erase`，方向和已连接周界策略为 `Keep`。已有网格的重划使用独立入口。
 

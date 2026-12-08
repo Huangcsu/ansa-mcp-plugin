@@ -971,3 +971,11 @@ Session 参数和 Batch 执行的 23 项定向单元测试通过。倒角 `sharp
 本机证据位于 `runtime/verification/stage-three-d461d592466544a292f7a0b64c02619b/`。重铺与重开回执见 `length-remesh-report.json`，重开后的质检见 `quality-reopened.json`，写前备份和验收结果分别为 `before.ansa` 与 `after.ansa`。接口见[按指定尺寸重铺](reference/surface-remesh.md#按指定尺寸重铺)。
 
 当前专用入口为 `ansa_mesh_surface_remesh(method="remesh_by_length")`。上述原生证据沿用既有重铺操作的测试，专用入口以当前源码注册和离线调用检查为证据。
+
+## 2026-11-29 单圆孔 Treatment 只读对照
+
+在独立 ANSA 2026.1.0 / NASTRAN 开发窗口打开双孔验收的两份已保存副本。一份保留两个圆孔的实例覆盖，另一份仅清除 Part 1 的 `HOLE 2D 1`。此前的网格回读分别为 10、12 与 16、12 个孔周节点，Session 默认值均为 16。
+
+本轮用原生 Python 对照两孔的全部可见卡片字段、CAD 成员和可见 Treatment 相关属性。两状态回读一致，Session 参数及完整 `.ansa_mpar` 导出的 SHA-256 也一致。探针前后核对了 CAD 面与壳单元计数、实例身份、Session 参数和输入文件哈希。本机 `FeatureHandler` 暴露 `set_custom_treatment` 与 `apply_treatment`，此次核对的公开读取路径无法区分两种实例状态。工具继续以 `binding_readback="unknown"` 报告实例读回。
+
+本机探针及回执分别见 `runtime/verification/treatment-readback-20261129/probe.py` 和 `runtime/verification/verify-dev/feature-readback-20261129/run-e16e759229084a59b28e43abf411f663/report.json`。

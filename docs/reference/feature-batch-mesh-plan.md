@@ -93,7 +93,9 @@ B0可并行核对会话规则与实例规则。B1可独立交付，但其能力�
 
 ## 当前结论与未完成项
 
-2026-11-17 已接入 Session 成对规则参数读写、单 Round 孔规则提交和单 Session 执行。2026-11-18 已接入命名 Session 创建与 Part 分配，验证了 Round 孔规则覆盖与限定圆角固定行数。完整实例读取的 Python API 仍待查明。Batch 执行使用显式拓扑策略并回读实际变化。Macro Join/Release 单独排期。证据见[验收记录](../acceptance.md)。
+2026-11-17 已接入 Session 成对规则参数读写、单 Round 孔规则提交和单 Session 执行。2026-11-18 已接入命名 Session 创建与 Part 分配，验证了 Round 孔规则覆盖与限定圆角固定行数。完整实例读取的 Python API 仍待查明。Batch 执行使用显式拓扑策略并回读实际变化。Macro Join/Release 单独排期。证据见[验收记录](../acceptance.md)。 单圆孔覆盖清除已于 2026-11-27 通过原生验收。
+
+已有 Session 的归属可在整 Part 初划期间保留。基础整 Part 初划使用 `ansa_batchmesh_shell`，执行已配置 Session 使用 `ansa_batchmesh_run`。 [Batch Mesh 入口](batch-mesh.md#整-part-初始壳网格)
 
 2026-11-26 的壳 Batch Session 扩展先验收圆孔分档和圆角固定行数，随后通过第二批二维翻边宽度筛选及固定行数／目标尺寸、第三批倒角 `off` 及平顶冲压固定行数、第四批锐边间距／Freeze 及边带。尾缘和三维孔按专项需求排期，锐化、切分、冲压移除及 DM 表示应用按独立几何操作验收。入口见 [Batch Mesh 参数契约](batch-mesh.md#二维翻边按宽度配置)，有限夹具证据见 [第二至第四批验收](../acceptance.md#2026-11-26-二维翻边倒角冲压与特殊周界)。
 
