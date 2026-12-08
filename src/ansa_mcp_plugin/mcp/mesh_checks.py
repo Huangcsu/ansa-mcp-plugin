@@ -28,8 +28,9 @@ def register(server, submit):
         angle: Angle = 120.0,
         ttl_seconds: TTL = 300,
     ) -> Annotated[CallToolResult, ToolResult]:
-        """只读检查 1–200 个显式 NASTRAN SHELL ID；目前仅支持 CQUAD4 和 CTRIA3。
+        """只读执行 1–200 个显式 NASTRAN SHELL ID 的锐边检查，支持 CQUAD4 和 CTRIA3。
 
+        通用质量评分使用 ansa_mesh_quality_report，自由节点检查使用 ansa_check_run。
         angle 默认 120.0，必须是有限数值且满足 0 < angle < 180。
         已验收的两壳共边夹具按法向夹角大于阈值报告：平面为 0°、直角折壳为 90°。
         桥接固定设置 sharp_edges_type=0、exclude_edges=0，只配置这三个选项；

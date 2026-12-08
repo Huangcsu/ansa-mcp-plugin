@@ -65,7 +65,11 @@ def register(server, submit):
         backup_path: BackupPath,
         ttl_seconds: TTL = 300,
     ) -> Annotated[CallToolResult, ToolResult]:
-        """Mesh one existing unmeshed NASTRAN volume using TETRA RAPID and verify its bounded model changes."""
+        """对已有未网格 NASTRAN VOLUME 调用一次 TETRA RAPID 并回读有界模型变化。
+
+        本入口只接受六个 CQUAD4 组成的轴对齐封闭盒体、既有 PSOLID 和已定义
+        MAT1，以及新的绝对 .ansa 备份路径。已有 MapBlock 使用 ansa_mesh_map_block_fill。
+        """
         params = {
             "deck": deck,
             "volume_id": volume_id,

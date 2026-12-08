@@ -34,7 +34,18 @@ def register(server, submit):
                              face_ids: FaceIds | None = None, point: Point | None = None,
                              limit: Limit = 5, ttl_seconds: TTL = 300
                              ) -> Annotated[CallToolResult, ToolResult]:
-        """Rank FACE candidates by area, centroid Z, centroid distance, or normalized face-normal Z. normal_pos_z sorts the unit normal's Z component descending; normal_neg_z sorts it ascending. Both include all signs, return the unit normal on each candidate, and use ascending FACE ID for ties. Read-only: no ANSA selection or visibility changes. Omitted face_ids scans the whole model, rejecting more than 10,000 candidates; an explicit empty list is invalid. nearest_center requires point; other queries reject it. Values use current model units."""
+        """Rank FACE candidates by area, centroid Z, centroid distance, or unit-normal Z.
+
+        This read-only query preserves the model, selection, and visibility. To
+        prepare FACE deletion, call ansa_geometry_preview with
+        include_delete_conditions=true.
+        normal_pos_z sorts unit-normal Z descending and normal_neg_z sorts it
+        ascending. Both include all signs and return the unit normal per face.
+        Ties use ascending FACE ID.
+        Omit face_ids to scan the whole model (up to 10,000 faces). An explicit
+        empty list is invalid. nearest_center requires point and measures distance
+        to the FACE centroid. Other queries reject point. Values use model units.
+        """
         return submit("geometry_select", {"deck": deck, "query": query, "face_ids": face_ids,
                                            "point": point, "limit": limit},
                       operation_id, expected_target, expected_model, ttl_seconds)
@@ -47,7 +58,15 @@ def register(server, submit):
                               include_delete_conditions: Annotated[bool, Field(strict=True)] = False,
                               ttl_seconds: TTL = 300
                               ) -> Annotated[CallToolResult, ToolResult]:
-        """Return ranked FACE candidates, proposed deletion IDs, area and bounds without model or UI changes. normal_pos_z sorts normalized face-normal Z descending; normal_neg_z sorts it ascending, returning each unit normal with all signs included and FACE ID as the tie-breaker. include_delete_conditions adds prepared deletion conditions and limits limit to 100. Preview grants no write authority: an actual deletion is a separate operation requiring freshly read preconditions. nearest_center means distance to the FACE centroid, not to its surface."""
+        """Preview FACE deletion by returning ranked candidates, proposed deletion IDs,
+        total area, and bounds without changing the model, selection, or visibility.
+
+        Set include_delete_conditions=true to obtain current preconditions for a
+        separate ansa_geometry_delete call. With deletion conditions, limit is at most 100.
+        normal_pos_z sorts unit-normal Z descending and normal_neg_z sorts it
+        ascending. Both include all signs and return the unit normal per face.
+        Ties use ascending FACE ID. nearest_center measures distance to the FACE centroid.
+        """
         if include_delete_conditions and limit > 100:
             raise ValueError("limit must be at most 100 when include_delete_conditions is true")
         return submit("geometry_preview", {"deck": deck, "query": query, "face_ids": face_ids,

@@ -19,6 +19,16 @@
 
 ## 当前入口
 
+| 任务和起始状态 | 优先入口 |
+| --- | --- |
+| 查找 FACE 或准备删除 | 查找用 `ansa_geometry_select`。准备删除直接用 `ansa_geometry_preview(include_delete_conditions=true)`。 [几何排序、预览与删除](reference/operations.md#几何排序预览与删除) |
+| 检查网格质量、锐边或自由节点 | 通用质量用 `ansa_mesh_quality_report`，锐边用 `ansa_mesh_check(check="sharp_edges")`，自由节点用 `ansa_check_run(check="free_nodes")`。 [检查工具](reference/operations.md#检查工具) |
+| 已有未网格的 NASTRAN 封闭盒体，需要 TETRA RAPID | `ansa_mesh_volume`，要求轴对齐且边界为六个 CQUAD4。 |
+| 六面 CAD 需要准备 MapBlock，或已有待填充 MapBlock | 按单块或块组用 `ansa_mesh_map_block_prepare` 或 `ansa_mesh_map_blocks_prepare`。已有待填充块先用 `ansa_mesh_map_block_inspect` 回读端盖和侧壁，再用 `ansa_mesh_map_block_fill`。 |
+| 已有规则边界或壳源面，需要映射或扫掠 | 按 deck 和输入范围选择 CAD Map、Hex Map 或直线扫掠。 [体网格入口选择](reference/structured-meshing.md#体网格入口选择) |
+
+### 工具清单
+
 | 分组 | 工具 |
 | --- | --- |
 | 连接与面板（3） | `ansa_connection_status`、`ansa_model_snapshot`、`ansa_panel_show` |

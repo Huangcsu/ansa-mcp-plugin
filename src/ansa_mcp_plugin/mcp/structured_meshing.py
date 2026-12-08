@@ -392,6 +392,7 @@ def register(server, submit):
     ) -> Annotated[CallToolResult, ToolResult]:
         """受控NASTRAN直线扫掠：四边形源面生成CHEXA8，三角形源面生成CPENTA6。
 
+        多个已就绪源面块先用ansa_mesh_sweep_prepare做合并预检，再按返回组调用本入口。
         只接受明确源SHELL、PSOLID及新鲜源面指纹，先备份；检查新FE和范围外不变性。
         不自动粘接既有目标，不使用TETRA/Hexa Fit；完整CAD覆盖和求解器精度另验。
         """
@@ -471,6 +472,9 @@ def register(server, submit):
         annular_options: dict[str, Any] | None = None,
     ) -> Annotated[CallToolResult, ToolResult]:
         """通过原生VolumesRemesh填充已有MapBlock，保留原边界网格。
+
+        工程流程要求填充前用 ansa_mesh_map_block_inspect 回读源面、目标面和侧面，
+        按预期流向、层数和接口分段核对选面。需要调整时显式设置 caps，回读后重新计划。
 
         volume_id沿用单块契约；volume_ids选择完整单Part矩形块组中的待填充块，
         允许保留其他已填充块。二者须且只能给一个。组模式检查共享FACE/GRID、
@@ -655,6 +659,9 @@ def register(server, submit):
     ) -> Annotated[CallToolResult, ToolResult]:
         """只读回读现有Map Block体的原生状态、端盖/侧壁和完整边界面网格。
 
+        在冻结或填充前，将 master/slave/round 与预期流向及共享边分段比较。
+        Ready to Mesh 表示原生状态，选面的工程适用性仍须核对。
+
         最多20体、100 FACE、5000 SHELL、10000 GRID。区分Ready to Mesh与Non Mappable，
         不调用MapBlock或生成实体；原生ready不代表几何覆盖、共形或质量通过。
         分页重新绑定CAD及面网格，首版限已保存NASTRAN毫米模型。
@@ -784,7 +791,7 @@ def register(server, submit):
         backup_path: BackupPath | None = None,
         ttl_seconds: TTL = 300,
     ) -> Annotated[CallToolResult, ToolResult]:
-        """对毫米制、已保存的 NASTRAN 六面直扫域执行计划或原生 Map 六面体生成。
+        """对已有 CQUAD4 边界的 NASTRAN 六面直扫域计划或生成原生 Map 六面体。
 
         六个 FACE ID 必须唯一且为正整数；source_face_id 与 target_face_id 必须不同，
         且都包含在 face_ids 中。六面须已有相容规则 CQUAD4；首版拒绝模型中已有 SOLID/VOLUME。

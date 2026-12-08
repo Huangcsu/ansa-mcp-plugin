@@ -84,17 +84,23 @@ SET 直接成员最多 200 项。分页读取不能替代写入所需的完整�
 
 `ansa_mesh_volume` 的原生结果可能包含 PYRAMID 和内部节点，不能按纯四面体或固定单元数量解释。`ansa_grid_*` 和上述网格入口的当前验收范围以其工具映射记录为准。
 
+准备 MapBlock、映射六面体或扫掠前，先核对 deck 和起始几何或网格条件。 [体网格入口选择](structured-meshing.md#体网格入口选择)
+
 ## 几何排序、预览与删除
 
 `ansa_geometry_select` 和 `ansa_geometry_preview` 支持 `largest_area`、`smallest_area`、`highest_z`、`lowest_z`、`nearest_center`、`normal_pos_z`、`normal_neg_z`。显式 `face_ids` 最多 10000 个；省略时扫描全模型，超过上限拒绝。`limit` 为 1–200；`nearest_center` 必须给 `point`，该点是面中心距离，不是面表面距离。
 
-预览返回候选 FACE、面积、中心、分数、可选单位法向、拟删除 ID、总面积和包围盒。`include_delete_conditions=true` 时 `limit` 最多 100，并附加完整删除条件；预览不改变模型、选择或显示。
+按面积、位置或法向查找候选 FACE 时用 `ansa_geometry_select`。准备删除时，直接用 `ansa_geometry_preview(include_delete_conditions=true)` 取得同一次排序的候选 FACE、面积、中心、分数、可选单位法向、拟删除 ID、总面积、包围盒和删除条件。此时 `limit` 最多 100。两种读取都保持模型、选择和显示状态。确认范围后，另行调用 `ansa_geometry_delete` 提交最新条件。
 
 `ansa_geometry_delete` 接受 1–100 个由预览取得的完整条件。每个 FACE 必须是 NASTRAN 中独立、未冻结、未网格且边界 CONS 不邻接其他 FACE 的单面宏。删除使用 `force=false/compress=false`，回读指定 FACE、范围外 FACE、边界 CONS 及受保护实体身份。
 
 回包包括 `requested_face_ids`、删除前后 FACE 数、残留/新增/范围外变化、CONS 变化、`scope_verified` 和 `possible_effects`。失败后可能存在部分删除；先查询原任务并回读，不能改键重放。
 
 ## 检查工具
+
+通用质量检查用 `ansa_mesh_quality_report`，通过 `profile` 指定准则，并传 `entity_ids` 或 `scope="all"`／`scope="visible"` 选择范围。无法读取的质量指标记为 `unknown`。 [质量报告契约](mesh-quality.md)
+
+指定 NASTRAN 壳单元的锐边使用 `ansa_mesh_check(check="sharp_edges")`，指定 NASTRAN GRID 的自由节点使用 `ansa_check_run(check="free_nodes")`。仅需当前 ANSA 会话准则下少量壳单元的失败统计时，使用 `ansa_mesh_failed_elements`。
 
 | 工具 | 显式范围 | 回包与语义 |
 | --- | --- | --- |
@@ -107,7 +113,7 @@ SET 直接成员最多 200 项。分页读取不能替代写入所需的完整�
 | `ansa_model_inspect(action="geometry_check")` | 1–100 个 NASTRAN FACE；`check="basic"`，严格布尔 `single_cons` | 核验边界 CONS 归属，返回完整报告树、问题叶、`failed_cons_ids`、`affected_face_ids` |
 | `ansa_model_inspect(action="mesh_quality")` | 显式 FACE/SHELL/PSHELL 选择 | 只返回原生质量报告；不自动修复 |
 
-检查成功表示检查已执行。调用方须读取 `issue_counts`、`failed_entity_ids` 和 `reports` 判断问题；零问题仅适用于显式范围。所有检查拒绝全模型或隐含可见集，不修复、不改变显示，也不写入模型文件。
+表中检查均要求显式范围，保持模型和显示状态。检查成功表示操作已执行，调用方须读取 `issue_counts`、`failed_entity_ids` 和 `reports` 判断问题。零问题只适用于本次已检查的范围。
 
 ## 显示与文件集基准
 

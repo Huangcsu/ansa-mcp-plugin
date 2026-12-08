@@ -17,6 +17,18 @@
 
 大型审计和计划结果会存入所属私有会话，工具先返回有界描述符，再用 `ansa_mesh_evidence_page` 读取完整记录。证据带模型上下文及校验和，`usable_for_mutation` 固定为 `false`；历史 `report_id`、证据摘要或哈希都不是模型修改授权令牌。分页读取 `mesh_seed_read` 证据时会重新核验来源范围，但仍不收集 CONS 的 GRID。
 
+## 体网格入口选择
+
+| 当前输入 | 入口和结果 |
+| --- | --- |
+| 已有未网格的 NASTRAN 轴对齐封闭 VOLUME，外皮为六个 CQUAD4 | `ansa_mesh_volume` 对该体执行 TETRA RAPID。要求既有 PSOLID/已定义 MAT1 和新备份。 |
+| 单个未网格的 NASTRAN 六面平面直扫 CAD 域 | `ansa_mesh_map_block_prepare` 准备外皮及待填充 MapBlock。 |
+| 单个 NASTRAN Part 内 2–20 个显式轴对齐矩形块，共面接口使用同一 FACE | `ansa_mesh_map_blocks_prepare` 为整组准备共享面网格和待填充 MapBlock。 |
+| 已准备的 `Ready to Mesh` 并且 `Unmeshed` 的 MapBlock | 先用 `ansa_mesh_map_block_inspect` 回读原生端盖和侧壁，核对流向、层数和接口分段。按需用 `ansa_mesh_map_block_caps` 调整未冻结目标块并重新回读，再用 `ansa_mesh_map_block_fill`。单块用 `volume_id`，符合对应契约的块组用 `volume_ids`。 |
+| 已有相容的六面 CQUAD4 边界，且有独立空输出 Part 的 NASTRAN 六面直扫域 | `ansa_mesh_cad_map` 创建新的 Map 体及六面体单元，模型须无 SOLID/VOLUME。 |
+| ABAQUS 显式 `master`、`slave`、`round` SHELL 区域 | `ansa_mesh_hex_map` 创建并划分 Map 体，按条件提供 `steps` 或 `target_length`。 |
+| 已有 NASTRAN 壳源面，且明确扫掠方向、距离和层数 | 单组用 `ansa_mesh_sweep`。多组先用 `ansa_mesh_sweep_prepare` 合批预检，再按返回组逐次扫掠。 |
+
 ## 工具和参数边界
 
 | 工具 | 行为 | 主要输入与边界 |
@@ -27,7 +39,7 @@
 | ansa_mesh_map_block_rework | 按块组计划并撤回实体网格 | `volume_ids` 显式选中已填一阶 MapBlock。备份并调用原生 `VolumesErase`，核对目标重新可填、公共面与组外网格保持。 |
 | ansa_mesh_map_blocks_prepare | 矩形多块计划 / 联合 MapBlock 准备 | 2–20 个明确的六 FACE 分组，完整覆盖单 Part CAD，每组为坐标轴对齐矩形体。统一正 target_length、已有 PSOLID；一次 MapBlock，仅生成共享面网格和未填充体。 |
 | ansa_mesh_map_block_inspect | 只读 Map Block 状态与边界回读 | 显式 1–20 个原生 Type=Map Block 的 VOLUME；100 FACE、5000 SHELL、10000 GRID、8 MiB 证据预算。回读 State/Status、端盖、侧壁、原生 FACE 宏网格及节点；原生 ready 不是独立几何/质量验收。 |
-| ansa_mesh_map_block_caps | 计划并受控编辑一个已有MapBlock的caps | 显式volume_id、master_face_ids、slave_face_ids，支持复合面组；已保存NASTRAN毫米、无SOLID，目标Ready/Unmeshed且未冻结。备份后调用一次DefineCaps，独立保护FE/CAD、其他块及配置。 |
+| ansa_mesh_map_block_caps | 计划并受控编辑一个已有 MapBlock 的 caps | 已保存的 NASTRAN 毫米模型，全部 VOLUME 均为 MapBlock。用 `volume_id`、`master_face_ids`、`slave_face_ids` 指定端盖，支持复合面组。目标须为 Ready to Mesh、Unmeshed、未冻结且无 SOLID。允许存在其他已填块。备份后调用原生 `DefineCaps`，独立核验 CAD/FE、其他块及配置。 |
 | ansa_geometry_sweep_candidates | 只读有限候选分类 | 显式 1–100 个 FACE、正 target_length；全部 CONS 连通组件逐项分类，六面闭域验证有限连续导出域，返回全部可用无序端盖对及相容分段建议；不分割、不生成网格、不调用 MapBlock。 |
 | ansa_mesh_cad_map | 六面 CAD Map 计划 / 受控实体生成 | plan 验证有限导出域、整数种子、相容的六面规则 CQUAD4 及独立空输出 Part；apply 重新核验计划，先备份，再调用原生 VolumesMap，独立回读 GRID、SHELL、SOLID、VOLUME、输出 Part 和 CAD 归属。首版仅限 NASTRAN 毫米制，模型不得已有 SOLID/VOLUME。 |
 | ansa_mesh_seed_plan | 只读种子规划 | 显式边长、目标长度及圆弧半径/弦误差；协调共享边等分组和倍数，输出整数约束；不自动读取或写入 CAD 边分段。 |

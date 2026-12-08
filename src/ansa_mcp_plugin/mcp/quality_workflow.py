@@ -272,7 +272,7 @@ def register(server, submit):
         max_seconds: Annotated[int, Field(strict=True, ge=1, le=86400)] = 120,
         max_report_megabytes: Annotated[int, Field(strict=True, ge=1, le=4096)] = 256,
     ) -> Annotated[CallToolResult, ToolResult]:
-        """只读检查网格质量；总单元数不设固定上限。
+        """对显式范围或 all/visible 范围生成只读 MeshQuality 质量报告，总单元数不设固定上限。
 
         原生 profile 选择四模板，以当前会话或 quality_criteria 中的 ANSA 原生准则
         执行 MeshQuality；缺必检项不通过。legacy profile 继续读取调用方显式上下界。

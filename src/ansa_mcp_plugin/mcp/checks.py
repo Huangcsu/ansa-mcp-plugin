@@ -27,8 +27,10 @@ def register(server, submit):
         consider_nodes_with_mass_free: MassFree = True,
         ttl_seconds: TTL = 300,
     ) -> Annotated[CallToolResult, ToolResult]:
-        """Check 1-200 explicit NASTRAN GRID IDs using the modern FreeNodes API.
+        """Check 1-200 explicit NASTRAN GRID IDs for free nodes using the modern FreeNodes API.
 
+        Use ansa_mesh_quality_report for general quality scoring and ansa_mesh_check
+        for sharp edges.
         Whole-model and implicit visible scopes are not accepted. A connection to a hidden element
         still counts as a connection. NodesToElements supplies attached elements/BCs and their node
         context (at most 10,000 entities); reports retain requested nodes and their related entities.
