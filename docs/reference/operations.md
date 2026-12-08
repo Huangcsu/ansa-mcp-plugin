@@ -81,7 +81,7 @@ SET 直接成员最多 200 项。分页读取不能替代写入所需的完整�
 | `ansa_mesh_delete` | 1–200 个显式 SHELL 条件；仅删除这些 SHELL，不清理节点或几何 |
 | `ansa_mesh_mapped_surface` | 已保存、毫米 NASTRAN；每个源面为单 FACE 未网格宏、四条简单闭环 CONS，相对边整数分段已配对；保留种子，最多 200 CQUAD4，新备份/完整格点/归属/全范围保护；[完整契约](structured-meshing.md#保留整数-cons-种子的四边映射源面) |
 | `ansa_mesh_surface_remesh` | 对已有一阶壳网格的完整 FACE Macro 保留周界重划或按长度重铺，按模式核对范围并验证新备份。[重划契约](surface-remesh.md) |
-| `ansa_mesh_volume` | 仅已有未网格 NASTRAN VOLUME、六个 CQUAD4 轴对齐封闭盒体、既有 PSOLID/已定义 MAT1；先核实新 `.ansa` 备份，单次 TETRA RAPID，回读完整 FE、拓扑和体积 |
+| `ansa_mesh_volume` | 已有未网格 VOLUME，边界为六个一阶四边形的轴对齐封闭盒体。验证既有实体属性、材料的正密度及新备份，执行一次 TETRA RAPID 并回读完整 FE、拓扑和体积。 |
 
 `ansa_mesh_volume` 的原生结果可能包含 PYRAMID 和内部节点，不能按纯四面体或固定单元数量解释。`ansa_grid_*` 和上述网格入口的当前验收范围以其工具映射记录为准。
 
@@ -93,7 +93,7 @@ SET 直接成员最多 200 项。分页读取不能替代写入所需的完整�
 
 按面积、位置或法向查找候选 FACE 时用 `ansa_geometry_select`。准备删除时，直接用 `ansa_geometry_preview(include_delete_conditions=true)` 取得同一次排序的候选 FACE、面积、中心、分数、可选单位法向、拟删除 ID、总面积、包围盒和删除条件。此时 `limit` 最多 100。两种读取都保持模型、选择和显示状态。确认范围后，另行调用 `ansa_geometry_delete` 提交最新条件。
 
-`ansa_geometry_delete` 接受 1–100 个由预览取得的完整条件。每个 FACE 必须是 NASTRAN 中独立、未冻结、未网格且边界 CONS 不邻接其他 FACE 的单面宏。删除使用 `force=false/compress=false`，回读指定 FACE、范围外 FACE、边界 CONS 及受保护实体身份。
+`ansa_geometry_delete` 接受 1–100 个由预览取得的完整条件。每个 FACE 必须是独立、未冻结、未网格且边界 CONS 不邻接其他 FACE 的单面宏。支持 NASTRAN、ABAQUS 和 LS-DYNA。删除使用 `force=false/compress=false`，回读目标、范围外 FACE/CONS 及受保护原生实体和卡片。
 
 回包包括 `requested_face_ids`、删除前后 FACE 数、残留/新增/范围外变化、CONS 变化、`scope_verified` 和 `possible_effects`。失败后可能存在部分删除；先查询原任务并回读，不能改键重放。
 
@@ -101,17 +101,17 @@ SET 直接成员最多 200 项。分页读取不能替代写入所需的完整�
 
 通用质量检查用 `ansa_mesh_quality_report`，通过 `profile` 指定准则，并传 `entity_ids` 或 `scope="all"`／`scope="visible"` 选择范围。无法读取的质量指标记为 `unknown`。 [质量报告契约](mesh-quality.md)
 
-指定 NASTRAN 壳单元的锐边使用 `ansa_mesh_check(check="sharp_edges")`，指定 NASTRAN GRID 的自由节点使用 `ansa_check_run(check="free_nodes")`。仅需当前 ANSA 会话准则下少量壳单元的失败统计时，使用 `ansa_mesh_failed_elements`。
+锐边检查使用 `ansa_mesh_check(check="sharp_edges")`，自由节点检查使用 `ansa_check_run(check="free_nodes")`。当前会话准则下的壳单元失败统计使用 `ansa_mesh_failed_elements`。这些网格检查使用 NASTRAN、ABAQUS 或 LS-DYNA 的原生节点和单元。
 
 | 工具 | 显式范围 | 回包与语义 |
 | --- | --- | --- |
-| `ansa_check_run` | 1–200 个 NASTRAN GRID；`consider_nodes_with_mass_free` 为严格布尔值 | FreeNodes 静默检查；`issue_counts`、`failed_entity_ids`、连接上下文和报告树 |
-| `ansa_mesh_check` | 1–200 个 NASTRAN CQUAD4/CTRIA3；`angle` 满足 `0 < angle < 180`，默认 120 | 固定 `sharp_edges_type=0/exclude_edges=0`；返回叶问题统计和失败 SHELL ID |
-| `ansa_mesh_failed_elements` | 1–200 个 NASTRAN CQUAD4/CTRIA3 | 使用当前会话全局 MeshQuality 准则，返回准则全文/SHA-256、问题统计和去重失败 ID；零值只适用于本次范围 |
-| `ansa_mesh_intersections` | 两组各 1–200 个唯一 NASTRAN 单元，组间不重叠；`entity_type=SHELL/SOLID`，默认 SHELL | SHELL 支持 CQUAD4/CTRIA3，SOLID 支持 CHEXA8/CPENTA6；只检查组间，原生计数、列表项数与去重实体分别返回；不读无关 VOLUME 成员 |
-| `ansa_mesh_penetrations` | 两组各 1–200 个唯一 NASTRAN SHELL；`thickness_mode=property/user`，`factor` 为正有限数 | 两组 PSHELL 属性集合不能相交；分别返回相交、穿透和并集实体；类别可以重叠 |
+| `ansa_check_run` | 1–200 个 GRID 或 NODE，`consider_nodes_with_mass_free` 为严格布尔值 | FreeNodes 静默检查，返回问题统计、失败 ID、连接上下文和报告树 |
+| `ansa_mesh_check` | 1–200 个一阶四边形或三角形壳单元，`angle` 满足 `0 < angle < 180`，默认 120 | 固定 `sharp_edges_type=0/exclude_edges=0`，返回叶问题统计及失败单元 ID |
+| `ansa_mesh_failed_elements` | 1–200 个一阶四边形或三角形壳单元 | 返回当前会话 MeshQuality 准则和 SHA-256、问题统计和去重失败 ID |
+| `ansa_mesh_intersections` | 两组各 1–200 个唯一单元，组间不重叠，`entity_type=SHELL/SOLID` 默认 SHELL | 支持一阶四边形、三角形、六面体和五面体。只检查组间，原生计数、列表项数与去重实体分别返回。 |
+| `ansa_mesh_penetrations` | 两组各 1–200 个唯一壳单元，`factor` 为正有限数 | 两组壳属性集合不得相交。`user` 支持三个 deck，`property` 限 NASTRAN PSHELL。 |
 | `ansa_rigid_dependencies` | 1–200 个 NASTRAN RBE2 | 核实 GN、GM、CM 和 GRID 连接闭包；返回问题叶、去重 RBE2/GRID 和报告树 |
-| `ansa_model_inspect(action="geometry_check")` | 1–100 个 NASTRAN FACE；`check="basic"`，严格布尔 `single_cons` | 核验边界 CONS 归属，返回完整报告树、问题叶、`failed_cons_ids`、`affected_face_ids` |
+| `ansa_model_inspect(action="geometry_check")` | 1–100 个活动 deck 的 FACE，原生 Basic 须可用。`single_cons` 为严格布尔值。 | 核验 CONS 归属，返回报告树、问题叶、`failed_cons_ids` 和 `affected_face_ids`。 |
 | `ansa_model_inspect(action="mesh_quality")` | 显式 FACE/SHELL/PSHELL 选择 | 只返回原生质量报告；不自动修复 |
 
 表中检查均要求显式范围，保持模型和显示状态。检查成功表示操作已执行，调用方须读取 `issue_counts`、`failed_entity_ids` 和 `reports` 判断问题。零问题只适用于本次已检查的范围。

@@ -44,8 +44,8 @@ def _references(base, deck, entities, entity_type, label):
     return references
 
 
-def _all_shell_ids(base, deck):
-    references = _references(base, deck, base.CollectEntities(deck, None, "SHELL"), "SHELL", "CollectEntities")
+def _all_shell_ids(base, deck, shell_type="SHELL"):
+    references = _references(base, deck, base.CollectEntities(deck, None, shell_type), shell_type, "CollectEntities")
     return {reference["id"] for reference in references}
 
 
@@ -199,6 +199,8 @@ def _cons_scope(base, deck, faces, selected_face_ids):
 
 
 def _face_snapshot(base, mesh, deck, entity_id):
+    from .structured_native import _shell_kind
+
     face, reference = catalog._get_entity(base, deck, "FACE", entity_id)
     fields = catalog._read_card(
         base, deck, face, reference,
@@ -216,7 +218,7 @@ def _face_snapshot(base, mesh, deck, entity_id):
     # ANSA 2026.1 returns integer 0, rather than [], for an unmeshed macro.
     if type(shells) is int and shells == 0:
         shells = []
-    shell_ids = sorted(item["id"] for item in _references(base, deck, shells, "SHELL", "GetMacroShells"))
+    shell_ids = sorted(item["id"] for item in _references(base, deck, shells, _shell_kind(deck), "GetMacroShells"))
     return face, {
         "entity": reference,
         "fields": fields,
@@ -539,6 +541,11 @@ def _mesh_surface(state, base, mesh, constants, deck, params):
 
 
 def _mesh_delete(base, deck, params):
+    from ..deck_adapter import mesh_cards
+    cards = mesh_cards(deck)
+    if not cards.model_write_validated:
+        raise NotImplementedError("no validated mesh write layout for this deck")
+    shell_type = cards.shell_type
     conditions = params["entities"]
     if type(conditions) is not list or not 1 <= len(conditions) <= 200:
         raise ValueError("entities must contain 1 to 200 SHELL preconditions")
@@ -549,17 +556,17 @@ def _mesh_delete(base, deck, params):
     requested = set(_ids([item["entity_id"] for item in converted], "entities.id", 200))
     # Complete the batch's preflight before entering the possible-effects block.
     for item in converted:
-        catalog._validate_entity_values(base, deck, "SHELL", item["entity_id"], item["expected_fields"])
-    before_ids = _all_shell_ids(base, deck)
+        catalog._validate_entity_values(base, deck, shell_type, item["entity_id"], item["expected_fields"])
+    before_ids = _all_shell_ids(base, deck, shell_type)
     result = {"deck": deck, "shell_count_before": len(before_ids), "requested_shell_ids": sorted(requested),
               "scope_verified": False, "node_cleanup": False, "geometry_cleanup": False}
     errors = []
     try:
-        result.update(catalog._entity_delete(base, deck, {"entity_type": "SHELL", "entities": converted}))
+        result.update(catalog._entity_delete(base, deck, {"entity_type": shell_type, "entities": converted}))
     except Exception as exc:
         errors.append(_error(exc))
     try:
-        after_ids = _all_shell_ids(base, deck)
+        after_ids = _all_shell_ids(base, deck, shell_type)
         deleted = before_ids - after_ids
         outside = sorted(deleted - requested)
         added = sorted(after_ids - before_ids)

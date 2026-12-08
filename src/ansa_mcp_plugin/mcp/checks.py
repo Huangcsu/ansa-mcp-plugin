@@ -27,7 +27,7 @@ def register(server, submit):
         consider_nodes_with_mass_free: MassFree = True,
         ttl_seconds: TTL = 300,
     ) -> Annotated[CallToolResult, ToolResult]:
-        """Check 1-200 explicit NASTRAN GRID IDs for free nodes using the modern FreeNodes API.
+        """Check 1-200 explicit native node IDs for free nodes in NASTRAN, ABAQUS or LS-DYNA.
 
         Use ansa_mesh_quality_report for general quality scoring and ansa_mesh_check
         for sharp edges.

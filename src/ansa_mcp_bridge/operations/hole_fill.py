@@ -223,8 +223,9 @@ def execute(state, tool, params):
     applying = tool == "hole_fill_apply"
     clean = _normalise(params, applying)
     deck = catalog._deck(base, clean)
-    if deck not in (constants.NASTRAN, constants.ABAQUS):
-        raise ValueError("hole fill supports NASTRAN and ABAQUS")
+    cards = native.mesh_cards(deck, constants)
+    if applying and not cards.model_write_validated:
+        raise NotImplementedError("no validated mesh write layout for this deck")
     fill = inspection._require_api(base, "FillHoleGeom", "ansa.base.FillHoleGeom")
     before, context, plan = _prepare(state, base, mesh, deck, clean)
     if not applying:

@@ -1,4 +1,4 @@
-"""Guarded ABAQUS Map-volume meshing from explicit SHELL regions."""
+"""Guarded deck-adapted Map-volume meshing from explicit SHELL regions."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ from pathlib import Path
 
 from ansa_mcp_shared.framing import MAX_FRAME_BYTES
 
+from ..deck_adapter import mesh_cards
 from . import element_types, entity_catalog as catalog, model_files, volume_meshing
 
 
@@ -21,9 +22,6 @@ _SNAPSHOT_BUDGET = MAX_FRAME_BYTES // 4
 _REQUEST_BUDGET = MAX_FRAME_BYTES // 8
 _VOLUME_REL_TOL = 1e-6
 
-_SHELL_NODE_FIELDS = tuple(f"G{index}" for index in range(1, 5))
-_SOLID_NODE_FIELDS = tuple(f"G{index}" for index in range(1, 9))
-_HIGHER_ORDER_FIELDS = tuple(f"G{index}" for index in range(9, 29))
 _DERIVED_FIELDS = frozenset({"numelem"})
 _GAUSS = 1.0 / math.sqrt(3.0)
 _HEXA_NATURAL = (
@@ -41,28 +39,6 @@ _HEXA_EDGES = (
     (4, 5), (5, 6), (6, 7), (7, 4),
     (0, 4), (1, 5), (2, 6), (3, 7),
 )
-_REQUIRED_LABELS = {
-    "NODE": ("X", "Y", "Z"),
-    "SHELL": ("PID", *_SHELL_NODE_FIELDS),
-    "SOLID": ("type", "EID", "PID", *_SOLID_NODE_FIELDS),
-    "VOLUME": ("ID", "PID", "Type", "Status"),
-    # FACE cards are read leniently for whole-model scope. This batch does
-    # not accept FACE as a selected Map region.
-    "FACE": (),
-    "ANSAPART": ("Name",),
-    "SOLID_SECTION": ("MID",),
-    "MATERIAL": ("Name",),
-}
-_CATEGORY_TYPES = {
-    "nodes": ("NODE", "NODE"),
-    "shells": ("SHELL", "SHELL"),
-    "solids": ("SOLID", "SOLID"),
-    "volumes": ("VOLUME", "VOLUME"),
-    "faces": ("FACE", "FACE"),
-    "parts": ("ANSAPART", "ANSAPART"),
-    "sections": ("SOLID_SECTION", "SOLID_SECTION"),
-    "materials": ("MATERIAL", "MATERIAL"),
-}
 
 
 def _error(exc):
@@ -75,6 +51,75 @@ def _encoded(value):
 
 def _field_key(name):
     return "".join(char.casefold() for char in name if char.isalnum())
+
+
+def _node_fields(cards, count):
+    return tuple(
+        f"{cards.connectivity_prefix}{index}" for index in range(1, count + 1)
+    )
+
+
+def _node_required_fields(cards):
+    return tuple(dict.fromkeys((
+        cards.node_id_field,
+        *cards.basic_coordinate_fields,
+        *cards.xyz_fields,
+    )))
+
+
+def _required_labels(kind, cards):
+    if kind == "NODE":
+        return _node_required_fields(cards)
+    if kind == "SHELL":
+        return (
+            cards.shell_id_field,
+            "PID",
+            *_node_fields(cards, 4),
+        )
+    if kind == "SOLID":
+        return ("type", "EID", "PID", *_node_fields(cards, 8))
+    if kind == "VOLUME":
+        return ("ID", "PID", "Type", "Status")
+    if kind == "FACE":
+        # FACE cards are read leniently for whole-model scope. This batch
+        # does not accept FACE as a selected Map region.
+        return ()
+    if kind == "ANSAPART":
+        return ("Name",)
+    if kind == "SOLID_SECTION":
+        return ("MID",)
+    if kind == "MATERIAL":
+        return ("Name",) if cards.material_type == "MATERIAL" else ("MID",)
+    raise ValueError(f"unsupported entity category: {kind}")
+
+
+def _category_types(cards):
+    return {
+        "nodes": (cards.node_type, cards.node_type, "NODE"),
+        "shells": (cards.shell_type, cards.shell_type, "SHELL"),
+        "solids": (cards.solid_type, cards.solid_type, "SOLID"),
+        "volumes": ("VOLUME", "VOLUME", "VOLUME"),
+        "faces": ("FACE", "FACE", "FACE"),
+        "parts": ("ANSAPART", "ANSAPART", "ANSAPART"),
+        "sections": (
+            cards.solid_property,
+            cards.solid_property,
+            "SOLID_SECTION",
+        ),
+        "materials": (cards.material_type, cards.material_type, "MATERIAL"),
+    }
+
+
+def _mesh_card_evidence(cards):
+    return {
+        "node": cards.node_type,
+        "shell": cards.shell_type,
+        "solid": cards.solid_type,
+        "solid_property": cards.solid_property,
+        "material": cards.material_type,
+        "xyz_fields": list(cards.xyz_fields),
+        "connectivity_prefix": cards.connectivity_prefix,
+    }
 
 
 def _positive_int(value, label):
@@ -117,9 +162,9 @@ def _stable_fields(kind, labels):
     return tuple(name for name in labels if _field_key(name) not in _DERIVED_FIELDS)
 
 
-def _row(base, deck, entity, reference, kind):
+def _row(base, deck, entity, reference, kind, cards):
     labels = _labels(entity, deck, f"{kind} {reference['id']}")
-    missing = sorted(set(_REQUIRED_LABELS[kind]) - set(labels))
+    missing = sorted(set(_required_labels(kind, cards)) - set(labels))
     if missing:
         raise NotImplementedError(
             f"{kind} {reference['id']} lacks required card field(s): {', '.join(missing)}"
@@ -169,18 +214,20 @@ def _collect(base, deck, entity_type, expected_type=None):
     return pairs
 
 
-def _capture_snapshot(base, deck):
+def _capture_snapshot(base, deck, cards):
     all_pairs = _collect(base, deck, "__ALL_ENTITIES__")
     all_refs = [reference for _, reference in all_pairs]
     all_keys = {(reference["type"], reference["id"]) for reference in all_refs}
+    category_types = _category_types(cards)
 
     snapshot = {
         "complete": True,
         "deck": deck,
         "entity_count": len(all_refs),
         "entity_references": all_refs,
+        "mesh_card_types": _mesh_card_evidence(cards),
     }
-    for category, (entity_type, expected_type) in _CATEGORY_TYPES.items():
+    for category, (entity_type, expected_type, kind) in category_types.items():
         pairs = _collect(base, deck, entity_type, expected_type)
         for _entity, reference in pairs:
             if (reference["type"], reference["id"]) not in all_keys:
@@ -193,12 +240,13 @@ def _capture_snapshot(base, deck):
                 deck,
                 entity,
                 reference,
-                expected_type,
+                kind,
+                cards,
             )
             for entity, reference in pairs
         ]
     snapshot["counts"] = {
-        category: len(snapshot[category]) for category in _CATEGORY_TYPES
+        category: len(snapshot[category]) for category in category_types
     }
     return snapshot
 
@@ -208,9 +256,9 @@ def _normalise_region(value, label):
         raise TypeError(f"{label} must be an object")
     catalog._object(value, ("type", "id", "expected_fields"), label=label)
     entity_type = value["type"]
-    if entity_type != "SHELL":
+    if entity_type not in ("SHELL", "ELEMENT_SHELL"):
         raise ValueError(
-            f"{label}.type must be SHELL; FACE regions are not supported in this batch"
+            f"{label}.type must be SHELL or ELEMENT_SHELL; FACE regions are not supported"
         )
     entity_id = _positive_int(value["id"], f"{label}.id")
     expected = value["expected_fields"]
@@ -218,7 +266,7 @@ def _normalise_region(value, label):
         raise ValueError(f"{label}.expected_fields must contain 1 to 100 card values")
     if any(type(name) is not str or not name for name in expected):
         raise ValueError(f"{label}.expected_fields keys must be non-empty strings")
-    required = {"PID", *_SHELL_NODE_FIELDS}
+    required = {"PID"}
     missing = sorted(required - expected.keys())
     if missing:
         raise ValueError(
@@ -303,7 +351,7 @@ def _validate_inputs(params):
         raise ValueError(
             f"master, slave and round may contain at most {_MAX_TOTAL_REGION_ITEMS} entities"
         )
-    if entity_types != {"SHELL"}:
+    if len(entity_types) != 1:
         raise ValueError(
             "master, slave and round must use SHELL entities only in this batch"
         )
@@ -329,7 +377,11 @@ def _validate_inputs(params):
         part = _normalise_entity_ref(part, "part", "ANSAPART")
         if part["deck"] != params["deck"]:
             raise ValueError("part.deck must match params.deck")
-    prop = _normalise_entity_ref(params["property"], "property", "SOLID_SECTION")
+    prop_value = params["property"]
+    prop_type = prop_value.get("type") if type(prop_value) is dict else None
+    if prop_type not in ("PSOLID", "SOLID_SECTION", "SECTION_SOLID"):
+        raise ValueError("property.type must be PSOLID, SOLID_SECTION or SECTION_SOLID")
+    prop = _normalise_entity_ref(prop_value, "property", prop_type)
     if prop["deck"] != params["deck"]:
         raise ValueError("property.deck must match params.deck")
     if "MID" not in prop["expected_fields"]:
@@ -384,26 +436,44 @@ def _validate_freeze_fields(base, deck, entity, reference, label):
             raise ValueError(f"{label} is frozen or has an unknown {name} state")
 
 
-def _resolve_conditions(base, deck, params, snapshot):
+def _resolve_conditions(base, deck, params, snapshot, cards):
     node_ids = {row["entity"]["id"] for row in snapshot["nodes"]}
     resolved = {"master": [], "slave": [], "round": []}
     source_nodes = set()
+    shell_node_fields = _node_fields(cards, 4)
     for name in ("master", "slave", "round"):
         for item in params[name]:
+            missing_expected = {"PID", *shell_node_fields} - item[
+                "expected_fields"
+            ].keys()
+            if missing_expected:
+                raise ValueError(
+                    f"{name} SHELL {item['id']} expected_fields must include: "
+                    + ", ".join(sorted(missing_expected))
+                )
             entity, reference, _expected, _ignored_labels = catalog._validate_entity_values(
                 base,
                 deck,
-                item["type"],
+                cards.shell_type,
                 item["id"],
                 item["expected_fields"],
             )
             fields = catalog._read_card(
-                base, deck, entity, reference, ("PID", *_SHELL_NODE_FIELDS)
+                base,
+                deck,
+                entity,
+                reference,
+                (cards.shell_id_field, "PID", *shell_node_fields),
             )
+            if fields[cards.shell_id_field] != reference["id"]:
+                raise RuntimeError(
+                    f"{cards.shell_type} {reference['id']} "
+                    f"{cards.shell_id_field} does not match its entity ID"
+                )
             _positive_int(fields["PID"], f"SHELL {reference['id']} PID")
             nodes = [
                 _positive_int(fields[field], f"SHELL {reference['id']} {field}")
-                for field in _SHELL_NODE_FIELDS
+                for field in shell_node_fields
             ]
             if len(set(nodes)) != 4:
                 raise ValueError(
@@ -417,7 +487,11 @@ def _resolve_conditions(base, deck, params, snapshot):
                 )
             source_nodes.update(nodes)
             _validate_freeze_fields(
-                base, deck, entity, reference, f"SHELL {reference['id']}"
+                base,
+                deck,
+                entity,
+                reference,
+                f"{cards.shell_type} {reference['id']}",
             )
             resolved[name].append((entity, reference))
 
@@ -437,28 +511,45 @@ def _resolve_conditions(base, deck, params, snapshot):
     prop_entity, prop_reference, _expected, _ignored_labels = catalog._validate_entity_values(
         base,
         deck,
-        "SOLID_SECTION",
+        cards.solid_property,
         prop_item["id"],
         prop_item["expected_fields"],
     )
+    prop_fields = catalog._read_card(
+        base, deck, prop_entity, prop_reference, ("PID", "MID")
+    )
+    if prop_fields["PID"] != prop_reference["id"]:
+        raise RuntimeError(
+            f"{cards.solid_property} {prop_reference['id']} PID "
+            "does not match its entity ID"
+        )
     mid = _positive_int(
-        catalog._read_card(base, deck, prop_entity, prop_reference, ("MID",))["MID"],
-        "SOLID_SECTION MID",
+        prop_fields["MID"],
+        f"{cards.solid_property} MID",
     )
-    material_entity, material_reference = catalog._get_entity(
-        base, deck, "MATERIAL", mid
-    )
-    _labels(material_entity, deck, f"MATERIAL {material_reference['id']}")
+    material_row = _row_map(snapshot["materials"]).get(mid)
+    if material_row is None:
+        raise LookupError(
+            f"{cards.solid_property} MID {mid} does not resolve to an "
+            f"existing {cards.material_type}"
+        )
+    material_reference = material_row["entity"]
+    if "MID" in material_row["card_fields"]:
+        if material_row["fields"]["MID"] != material_reference["id"]:
+            raise RuntimeError(
+                f"{cards.material_type} {material_reference['id']} MID "
+                "does not match its entity ID"
+            )
     return {
         "regions": resolved,
         "part": part,
         "property": (prop_entity, prop_reference),
-        "material": (material_entity, material_reference),
+        "material": (None, material_reference),
         "source_nodes": sorted(source_nodes),
     }
 
 
-def _reject_existing_boundary(base, deck, snapshot, region_keys):
+def _reject_existing_boundary(base, deck, snapshot, region_keys, cards):
     if len(snapshot["volumes"]) > _MAX_VOLUMES_FOR_OVERLAP_CHECK:
         raise ValueError(
             f"existing VOLUME count exceeds the {_MAX_VOLUMES_FOR_OVERLAP_CHECK}-volume overlap-check limit"
@@ -467,7 +558,7 @@ def _reject_existing_boundary(base, deck, snapshot, region_keys):
         volume, _reference = catalog._get_entity(
             base, deck, "VOLUME", row["entity"]["id"]
         )
-        shells = base.CollectEntities(deck, volume, "SHELL")
+        shells = base.CollectEntities(deck, volume, cards.shell_type)
         if shells is None or (type(shells) is int and shells == 0):
             continue
         if type(shells) not in (list, tuple):
@@ -475,35 +566,59 @@ def _reject_existing_boundary(base, deck, snapshot, region_keys):
                 f"existing VOLUME {row['entity']['id']} boundary is not a SHELL list"
             )
         for shell in shells:
-            reference = catalog._entity_reference(base, deck, shell, "SHELL")
+            reference = catalog._entity_reference(
+                base, deck, shell, cards.shell_type
+            )
             if (reference["type"], reference["id"]) in region_keys:
                 raise ValueError(
-                    f"SHELL {reference['id']} already belongs to existing VOLUME "
+                    f"{cards.shell_type} {reference['id']} already belongs to "
+                    "existing VOLUME "
                     f"{row['entity']['id']}"
                 )
 
 
-def _node_coordinates(snapshot):
+def _node_coordinates(snapshot, cards, coordinate_node_ids):
     result = {}
     for row in snapshot["nodes"]:
+        entity_id = row["entity"]["id"]
         fields = row["fields"]
-        result[row["entity"]["id"]] = tuple(
-            _finite_number(fields[name], f"NODE {row['entity']['id']} {name}")
-            for name in ("X", "Y", "Z")
+        if fields[cards.node_id_field] != entity_id:
+            raise RuntimeError(
+                f"{cards.node_type} {entity_id} {cards.node_id_field} "
+                "does not match its entity ID"
+            )
+        if entity_id in coordinate_node_ids:
+            for name in cards.basic_coordinate_fields:
+                value = fields[name]
+                if not (
+                    value is None
+                    or value == ""
+                    or (type(value) in (int, float) and value == 0)
+                ):
+                    raise ValueError(
+                        f"{cards.node_type} {entity_id} must use the basic "
+                        f"coordinate system field {name}"
+                    )
+        result[entity_id] = tuple(
+            _finite_number(
+                fields[name], f"{cards.node_type} {entity_id} {name}"
+            )
+            for name in cards.xyz_fields
         )
     return result
 
 
-def _region_points(base, deck, entities, coordinates):
+def _region_points(base, deck, entities, coordinates, cards):
     points = []
     centers = []
+    shell_node_fields = _node_fields(cards, 4)
     for entity, reference in entities:
         fields = catalog._read_card(
-            base, deck, entity, reference, _SHELL_NODE_FIELDS
+            base, deck, entity, reference, shell_node_fields
         )
         nodes = [
             _positive_int(fields[field], f"SHELL {reference['id']} {field}")
-            for field in _SHELL_NODE_FIELDS
+            for field in shell_node_fields
         ]
         shell_points = []
         for node_id in nodes:
@@ -543,8 +658,10 @@ def _projection_span(points, direction):
     return max(projections) - min(projections)
 
 
-def _derive_steps(base, deck, params, resolved, snapshot):
+def _derive_steps(base, deck, params, resolved, snapshot, cards):
+    coordinate_node_ids = set(resolved["source_nodes"])
     if params["steps"] is not None:
+        _node_coordinates(snapshot, cards, coordinate_node_ids)
         return {
             "source": "steps",
             "steps": params["steps"],
@@ -552,12 +669,12 @@ def _derive_steps(base, deck, params, resolved, snapshot):
             "sweep_length": None,
             "planarity": None,
         }
-    coordinates = _node_coordinates(snapshot)
+    coordinates = _node_coordinates(snapshot, cards, coordinate_node_ids)
     master_points, _master_centers = _region_points(
-        base, deck, resolved["regions"]["master"], coordinates
+        base, deck, resolved["regions"]["master"], coordinates, cards
     )
     slave_points, _slave_centers = _region_points(
-        base, deck, resolved["regions"]["slave"], coordinates
+        base, deck, resolved["regions"]["slave"], coordinates, cards
     )
     master_center = _average(master_points)
     slave_center = _average(slave_points)
@@ -685,7 +802,7 @@ def _is_hexa8_type(value):
     if type(value) is not str:
         return False
     kind = value.strip().upper()
-    return kind in {"HEXA", "HEXA8"} or (
+    return kind in {"HEXA", "HEXA8", "CHEXA", "CHEXA8"} or (
         kind.startswith("C3D8") and not kind.startswith("C3D20")
     )
 
@@ -712,8 +829,9 @@ def _row_map(rows):
     return result
 
 
-def _validate_scope(base, deck, before, after, params, resolved, steps_info):
+def _validate_scope(base, deck, before, after, params, resolved, steps_info, cards):
     errors = []
+    category_types = _category_types(cards)
     before_keys = {
         (item["type"], item["id"]) for item in before["entity_references"]
     }
@@ -727,7 +845,7 @@ def _validate_scope(base, deck, before, after, params, resolved, steps_info):
             + ", ".join(f"{kind} {entity_id}" for kind, entity_id in removed[:20])
         )
 
-    for category in _CATEGORY_TYPES:
+    for category in category_types:
         old = _row_map(before[category])
         new = _row_map(after[category])
         for entity_id, row in old.items():
@@ -744,8 +862,8 @@ def _validate_scope(base, deck, before, after, params, resolved, steps_info):
     new_node_ids = {row["entity"]["id"] for row in new_nodes}
     allowed_new = (
         {("VOLUME", entity_id) for entity_id in new_volume_ids}
-        | {("SOLID", entity_id) for entity_id in new_solid_ids}
-        | {("NODE", entity_id) for entity_id in new_node_ids}
+        | {(cards.solid_type, entity_id) for entity_id in new_solid_ids}
+        | {(cards.node_type, entity_id) for entity_id in new_node_ids}
     )
     unexpected_new = sorted(after_keys - before_keys - allowed_new)
     if unexpected_new:
@@ -760,17 +878,23 @@ def _validate_scope(base, deck, before, after, params, resolved, steps_info):
         errors.append("VolumesMap created no SOLID entities")
 
     property_id = params["property"]["id"]
-    coordinates = _node_coordinates(after)
+    coordinates = _node_coordinates(
+        after,
+        cards,
+        new_node_ids | set(resolved["source_nodes"]),
+    )
     used_nodes = set()
     solid_types = set()
     volume_sum = 0.0
     volume_scale_sum = 0.0
+    solid_node_fields = _node_fields(cards, 8)
+    higher_order_fields = _node_fields(cards, 28)[8:]
     for row in new_solids:
         entity_id = row["entity"]["id"]
         fields = row["fields"]
         labels = set(row["card_fields"])
         missing = {
-            "type", "EID", "PID", *_SOLID_NODE_FIELDS
+            "type", "EID", "PID", *solid_node_fields
         } - labels
         if missing:
             errors.append(
@@ -791,7 +915,7 @@ def _validate_scope(base, deck, before, after, params, resolved, steps_info):
                 f"SOLID {entity_id} PID {fields['PID']!r} does not match SOLID_SECTION {property_id}"
             )
         nodes = []
-        for field in _SOLID_NODE_FIELDS:
+        for field in solid_node_fields:
             try:
                 nodes.append(_positive_int(fields[field], f"SOLID {entity_id} {field}"))
             except Exception as exc:
@@ -799,7 +923,7 @@ def _validate_scope(base, deck, before, after, params, resolved, steps_info):
         if len(nodes) != 8 or len(set(nodes)) != 8:
             errors.append(f"SOLID {entity_id} does not have eight unique node IDs")
             continue
-        for field in _HIGHER_ORDER_FIELDS:
+        for field in higher_order_fields:
             if field in fields and fields[field] not in (None, "", 0, "0"):
                 errors.append(
                     f"SOLID {entity_id} has non-empty higher-order field {field}"
@@ -849,9 +973,10 @@ def _validate_scope(base, deck, before, after, params, resolved, steps_info):
         "volume_sum": volume_sum,
         "property_id": property_id,
         "material_id": resolved["material"][1]["id"],
+        "mesh_card_types": _mesh_card_evidence(cards),
     }
     classified_types = {
-        entity_type for entity_type, _expected in _CATEGORY_TYPES.values()
+        entity_type for entity_type, _expected, _kind in category_types.values()
     }
     unclassified = [
         reference for reference in after["entity_references"]
@@ -967,7 +1092,9 @@ def _validate_scope(base, deck, before, after, params, resolved, steps_info):
             base, deck, "VOLUME", volume_id
         )
         try:
-            volume_shells = base.CollectEntities(deck, volume_entity, "SHELL")
+            volume_shells = base.CollectEntities(
+                deck, volume_entity, cards.shell_type
+            )
         except Exception as exc:
             errors.append("new VOLUME boundary readback: " + _error(exc))
             volume_shells = 0
@@ -978,7 +1105,7 @@ def _validate_scope(base, deck, before, after, params, resolved, steps_info):
             volume_shell_refs = []
         else:
             volume_shell_refs = [
-                catalog._entity_reference(base, deck, item, "SHELL")
+                catalog._entity_reference(base, deck, item, cards.shell_type)
                 for item in volume_shells
             ]
         requested_shells = [
@@ -996,7 +1123,9 @@ def _validate_scope(base, deck, before, after, params, resolved, steps_info):
         output["boundary_shells"] = volume_shell_refs
 
         try:
-            volume_solids = base.CollectEntities(deck, volume_entity, "SOLID")
+            volume_solids = base.CollectEntities(
+                deck, volume_entity, cards.solid_type
+            )
         except Exception as exc:
             errors.append("new VOLUME SOLID readback: " + _error(exc))
             volume_solids = 0
@@ -1007,7 +1136,7 @@ def _validate_scope(base, deck, before, after, params, resolved, steps_info):
             volume_solid_refs = []
         else:
             volume_solid_refs = [
-                catalog._entity_reference(base, deck, item, "SOLID")
+                catalog._entity_reference(base, deck, item, cards.solid_type)
                 for item in volume_solids
             ]
         if {item["id"] for item in volume_solid_refs} != new_solid_ids:
@@ -1196,7 +1325,7 @@ def _success_result(params, steps_info, deck, backup, before, after, output, api
 
 
 def execute(state, tool, params):
-    """Mesh one ABAQUS Map volume from explicit SHELL boundary regions."""
+    """Mesh one deck-adapted Map volume from explicit SHELL boundary regions."""
     state.assert_main()
     if type(tool) is not str or tool != _TOOL:
         raise ValueError(f"unsupported hexa meshing operation: {tool!r}")
@@ -1204,9 +1333,13 @@ def execute(state, tool, params):
     from ansa import base, constants, mesh
 
     deck = catalog._deck(base, params)
-    abaqus = getattr(constants, "ABAQUS", None)
-    if type(abaqus) is not int or deck != abaqus:
-        raise ValueError("mesh_hex_map supports only the ABAQUS deck")
+    cards = mesh_cards(deck, constants)
+    if params["master"][0]["type"] != cards.shell_type or params["property"]["type"] != cards.solid_property:
+        raise ValueError(f"active deck requires {cards.shell_type} regions and {cards.solid_property} property")
+    if cards.model_write_validated is not True:
+        raise ValueError(
+            "mesh_hex_map has no validated card layout for the current deck"
+        )
     if not callable(getattr(mesh, "VolumesMap", None)):
         raise NotImplementedError("ANSA mesh.VolumesMap is unavailable")
     if not callable(getattr(base, "SaveAs", None)):
@@ -1221,15 +1354,15 @@ def execute(state, tool, params):
         model_files._fingerprint(Path(current_path)) if current_path else None
     )
 
-    before = _capture_snapshot(base, deck)
-    resolved = _resolve_conditions(base, deck, params, before)
+    before = _capture_snapshot(base, deck, cards)
+    resolved = _resolve_conditions(base, deck, params, before, cards)
     region_keys = {
         (reference["type"], reference["id"])
         for name in ("master", "slave", "round")
         for _entity, reference in resolved["regions"][name]
     }
-    _reject_existing_boundary(base, deck, before, region_keys)
-    steps_info = _derive_steps(base, deck, params, resolved, before)
+    _reject_existing_boundary(base, deck, before, region_keys, cards)
+    steps_info = _derive_steps(base, deck, params, resolved, before, cards)
     if len(_encoded(before)) > _SNAPSHOT_BUDGET:
         return _failed_result(
             params,
@@ -1258,7 +1391,7 @@ def execute(state, tool, params):
     except Exception as exc:
         backup = element_types._unconfirmed_backup(backup_path)
         try:
-            after_save = _capture_snapshot(base, deck)
+            after_save = _capture_snapshot(base, deck, cards)
         except Exception as read_exc:
             after_save = None
             read_error = _error(read_exc)
@@ -1294,8 +1427,8 @@ def execute(state, tool, params):
 
     try:
         volume_meshing._same_context(state, deck, context)
-        after_backup = _capture_snapshot(base, deck)
-        _resolve_conditions(base, deck, params, after_backup)
+        after_backup = _capture_snapshot(base, deck, cards)
+        _resolve_conditions(base, deck, params, after_backup, cards)
     except Exception as exc:
         return _failed_result(
             params,
@@ -1384,7 +1517,7 @@ def execute(state, tool, params):
         api_error = _error(exc)
 
     try:
-        after = _capture_snapshot(base, deck)
+        after = _capture_snapshot(base, deck, cards)
     except Exception as exc:
         after = None
         readback_error = _error(exc)
@@ -1403,7 +1536,14 @@ def execute(state, tool, params):
     else:
         try:
             scope_errors, output = _validate_scope(
-                base, deck, before, after, params, resolved, steps_info
+                base,
+                deck,
+                before,
+                after,
+                params,
+                resolved,
+                steps_info,
+                cards,
             )
         except Exception as exc:
             scope_errors.append("post-mesh scope validation: " + _error(exc))

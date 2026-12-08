@@ -25,7 +25,7 @@ def register(server, submit):
         entity_ids: ShellIds,
         ttl_seconds: TTL = 300,
     ) -> Annotated[CallToolResult, ToolResult]:
-        """只读统计 1–200 个显式 NASTRAN CQUAD4/CTRIA3 单元在当前会话准则下的 MeshQuality 失败数。
+        """只读统计 NASTRAN、ABAQUS 或 LS-DYNA 的 1–200 个显式一阶壳单元在当前会话准则下的 MeshQuality 失败数。
 
         需要显式质量 profile 或原生模板时使用 ansa_mesh_quality_report。
         仅使用当前 ANSA 会话中的 MeshQuality 准则；结果为 0 仅说明本次显式范围

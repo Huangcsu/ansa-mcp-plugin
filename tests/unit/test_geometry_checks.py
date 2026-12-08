@@ -130,7 +130,7 @@ class FakeBase:
 
     def CollectEntities(self, deck, containers, search_types, recursive=False):
         self.collect_calls.append((deck, containers, search_types, recursive))
-        if deck != 1 or containers is None or containers._type != "FACE":
+        if deck != self.deck or containers is None or containers._type != "FACE":
             raise AssertionError("geometry checks must collect only within an explicit FACE")
         if search_types != "CONS" or recursive is not False:
             raise AssertionError("geometry checks must request direct CONS only")
@@ -273,14 +273,15 @@ class GeometryChecksTests(unittest.TestCase):
         self.assertEqual(self.base.checks_created, [])
         self.assertEqual(self.base.collect_calls, [])
 
-    def test_only_current_nastran_and_existing_faces_are_accepted(self):
+    def test_only_current_deck_and_existing_faces_are_accepted(self):
         self.base.deck = 2
-        with self.assertRaisesRegex(ValueError, "current NASTRAN"):
-            self.run_check(self.params(deck=2))
-        self.base.deck = 1
+        with self.assertRaisesRegex(ValueError, "current ANSA deck"):
+            self.run_check(self.params(deck=1))
         with self.assertRaises(LookupError):
-            self.run_check(self.params((88,)))
+            self.run_check(self.params((88,), deck=2))
         self.assertEqual(self.base.checks_created, [])
+        result = self.run_check(self.params(deck=2))
+        self.assertEqual(result["entities"][0]["deck"], 2)
 
     def test_boundary_collection_and_reverse_face_ownership_fail_closed(self):
         malformed_collections = [

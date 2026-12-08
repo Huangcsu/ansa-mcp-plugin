@@ -28,7 +28,12 @@ def preflight(state, base, mesh, constants, params):
     state.assert_main()
     clean = single.normalize({key: params[key] for key in single._PARAMS})
     deck = inspection._deck(base, clean)
-    native._check_nastran(constants, deck)
+    native._check_structured_deck(constants, deck)
+    node_kind = native._node_kind(deck)
+    shell_kind = native._shell_kind(deck)
+    solid_kind = native._solid_kind(deck)
+    shell_property_kind = native._shell_property_kind(deck)
+    solid_property_kind = native._solid_property_kind(deck)
     context = guards._execution_context(state, deck)
     if base.CurrentDeck() != deck:
         raise ValueError('requested deck must be active')
@@ -49,15 +54,43 @@ def preflight(state, base, mesh, constants, params):
         raise ValueError('existing blocks and selected adjacent block must cover the complete rectangular CAD assembly')
     before = cad_map._snapshot(state, base, deck)
     old = native._scope_map(before)
-    if {ident for kind, ident in old if kind == 'SHELL'} != {
+    if {ident for kind, ident in old if kind == shell_kind} != {
         row['id'] for row in existing['surface_mesh']['elements']
     }:
         raise ValueError('existing SHELLs must belong to the protected MapBlock boundary')
     solid_ids = [ident for volume in volumes for ident in old[('VOLUME', volume)]['solid_ids']]
     if not solid_ids or len(set(solid_ids)) != len(solid_ids) or set(solid_ids) != {
-        ident for kind, ident in old if kind == 'SOLID'
+        ident for kind, ident in old if kind == solid_kind
     }:
         raise ValueError('existing SOLIDs require unique native MapBlock ownership')
+    existing_mesh = native.capture_mesh(
+        base, constants, deck, solid_ids, allow_structured_decks=True
+    )
+    ownership = existing_mesh.get('ownership')
+    if type(ownership) is not dict or ownership.get('complete') is not True:
+        raise ValueError('existing SOLID mesh requires complete native VOLUME ownership')
+    volume_properties = {
+        volume['volume_id']: native._positive_int(
+            volume['card']['fields'].get('PID'), 'protected VOLUME PID'
+        )
+        for volume in existing['volumes']
+    }
+    for element in existing_mesh['elements']:
+        block_id = element.get('block_id')
+        if type(block_id) is not str or not block_id.startswith('VOLUME:'):
+            raise ValueError('existing SOLID mesh has unreadable VOLUME ownership')
+        try:
+            owner_id = int(block_id.split(':', 1)[1])
+        except ValueError as exc:
+            raise ValueError('existing SOLID mesh has malformed VOLUME ownership') from exc
+        property_id = element.get('property_id')
+        if (owner_id not in volume_properties
+                or property_id != volume_properties[owner_id]
+                or (solid_property_kind, property_id) not in old):
+            raise ValueError('existing SOLID type, ownership or property differs from its MapBlock')
+    captured_nodes = {row['id'] for row in existing_mesh['nodes']}
+    if not captured_nodes <= {ident for kind, ident in old if kind == node_kind}:
+        raise ValueError('existing SOLID mesh references nodes outside the protected snapshot')
     if not any(old[('VOLUME', row['volume_id'])]['solid_ids']
                and shared.intersection(row['face_ids']) for row in existing['volumes']):
         raise ValueError('selected boundary must share a CAD FACE with a filled block')
@@ -71,7 +104,8 @@ def preflight(state, base, mesh, constants, params):
     if part_row['fields'].get('Freeze') != 'NO' or part_row['fields'].get('Is Group') != 'NO':
         raise ValueError('source Part must be unfrozen and not a group')
     parent, _ = features._witness(state, base, deck, {'face_ids': all_faces, 'curve_ids': []},
-                                  {'scoped_export_calls': 0}, face_limit=100)
+                                  {'scoped_export_calls': 0}, face_limit=100,
+                                  all_active_decks=True)
     old_witnesses = {v['volume_id']: batch.local_witness(parent, v['face_ids']) for v in existing['volumes']}
     witness = batch.local_witness(parent, clean['face_ids'])
     layout = batch.assembly_layout(
@@ -89,13 +123,22 @@ def preflight(state, base, mesh, constants, params):
     )])
     if any(item['status'] != 'verified_at_export_precision' for item in geometry):
         raise ValueError('selected and existing blocks require finite rectangular CAD evidence')
+    protected_properties = set()
     for volume in existing['volumes']:
         fields = volume['card']['fields']
         if fields.get('Frozen') != 'NO' or not volume['face_mesh_membership_complete']:
             raise ValueError('existing blocks require unfrozen volumes and complete boundary membership')
         property_id = native._positive_int(fields.get('PID'), 'protected VOLUME PID')
-        _, property_evidence = native._psolid_preflight(base, deck, property_id)
-        features._number(property_evidence['mat1']['fields'].get('RHO'), 'protected MAT1 density', True)
+        if property_id not in protected_properties:
+            _, property_evidence = map_block_inspection.property_preflight(
+                base, deck, property_id
+            )
+            features._number(
+                property_evidence['density'],
+                'protected ' + property_evidence['property_kind'] + ' density',
+                True,
+            )
+            protected_properties.add(property_id)
 
     for face_id in all_faces:
         row = old[('FACE', face_id)]
@@ -111,10 +154,16 @@ def preflight(state, base, mesh, constants, params):
         if row['macro_face_ids'] != [face_id] or shell_ids:
             raise ValueError('new exterior FACEs require individual unmeshed macros')
     source_pids = {old[('FACE', i)]['assignments']['__prop__'] for i in target_faces}
-    if len(source_pids) != 1 or ('PSHELL', next(iter(source_pids))) not in old:
-        raise ValueError('selected boundary requires one existing PSHELL')
-    _, prop = native._psolid_preflight(base, deck, clean['property_id'])
-    features._number(prop['mat1']['fields'].get('RHO'), 'target MAT1 density', True)
+    if len(source_pids) != 1 or (shell_property_kind, next(iter(source_pids))) not in old:
+        raise ValueError('selected boundary requires one existing shell property')
+    _, target_property = map_block_inspection.property_preflight(
+        base, deck, clean['property_id']
+    )
+    features._number(
+        target_property['density'],
+        'target ' + target_property['property_kind'] + ' density',
+        True,
+    )
     protected_cons = {r['id'] for w in old_witnesses.values() for r in w['boundaries']}
     target_length = clean['target_length']
     for cons_id in protected_cons:
@@ -147,12 +196,15 @@ def preflight(state, base, mesh, constants, params):
     guards._same_context(state, deck, context)
     body = {'params': clean, 'context': context, 'scope_sha256': features._hash(before),
             'boundary_sha256': existing['source_snapshot_sha256'], 'geometry': geometry,
-            'layout': layout, 'settings_sha256': settings['snapshot_sha256']}
+            'layout': layout, 'existing_mesh_sha256': existing_mesh['snapshot_sha256'],
+            'settings_sha256': settings['snapshot_sha256']}
     return {'clean': clean, 'context': context, 'before': before, 'geometry': geometry[0],
-            'existing': existing, 'shared_face_ids': sorted(shared),
+            'existing': existing, 'existing_mesh': existing_mesh,
+            'shared_face_ids': sorted(shared),
             'new_cons': {r['id'] for r in witness['boundaries']} - protected_cons,
             'part': part, 'part_id': part_id, 'source_pid': next(iter(source_pids)),
-            'settings': settings, 'solid_count': len(solid_ids), 'predicted_shells': predicted_shells,
+            'settings': settings, 'solid_count': len(solid_ids), 'solid_ids': sorted(solid_ids),
+            'predicted_shells': predicted_shells,
             'plan_sha256': features._hash(body)}
 
 
@@ -173,14 +225,24 @@ def validate_report(state, base, mesh, constants, deck, result):
 def _readback(state, base, mesh, constants, prepared, volume_id):
     clean = prepared['clean']
     deck = clean['deck']
+    node_kind = native._node_kind(deck)
+    shell_kind = native._shell_kind(deck)
+    shell_property_kind = native._shell_property_kind(deck)
     check = batch.preflight(state, base, mesh, constants, {'deck': deck, 'volume_ids': [volume_id]})
     after = check['before']
     before = prepared['before']
     old, new = native._scope_map(before), native._scope_map(after)
     if old.keys() - new.keys() or before['cad_sha256'] != after['cad_sha256']:
         raise RuntimeError('local MapBlock removed a protected entity or changed CAD')
+    protected_mesh = native.capture_mesh(
+        base, constants, deck, prepared['solid_ids'], allow_structured_decks=True
+    )
+    if protected_mesh != prepared['existing_mesh']:
+        raise RuntimeError('local MapBlock changed the protected existing SOLID mesh')
     additions = new.keys() - old.keys()
-    if {k for k in additions if k[0] not in ('SHELL', 'GRID')} != {('VOLUME', volume_id)}:
+    if {k for k in additions if k[0] not in (shell_kind, node_kind)} != {
+        ('VOLUME', volume_id)
+    }:
         raise RuntimeError('unexpected native local MapBlock additions')
     inspected = check['block']
     row = next(v for v in inspected['volumes'] if v['volume_id'] == volume_id)
@@ -192,19 +254,22 @@ def _readback(state, base, mesh, constants, prepared, volume_id):
 
     share_mesh = {r['face_id']: r['macro_shell_ids'] for r in prepared['existing']['face_membership']}
     after_mesh = {r['face_id']: r['macro_shell_ids'] for r in inspected['face_membership']}
+    new_faces = set(clean['face_ids']) - set(share_mesh)
     if any(after_mesh.get(face_id) != ids for face_id, ids in share_mesh.items()):
         raise RuntimeError('protected existing FACE/SHELL membership changed')
-    new_shells = sorted(i for kind, i in additions if kind == 'SHELL')
-    new_nodes = sorted(i for kind, i in additions if kind == 'GRID')
-    if set(new_shells) != {i for f in set(clean['face_ids']) - set(share_mesh) for i in after_mesh[f]}:
+    new_shells = sorted(i for kind, i in additions if kind == shell_kind)
+    new_nodes = sorted(i for kind, i in additions if kind == node_kind)
+    if set(new_shells) != {i for f in new_faces for i in after_mesh[f]}:
         raise RuntimeError('new SHELLs do not belong exactly to the new exterior FACEs')
     if len(new_shells) != prepared['predicted_shells']:
         raise RuntimeError('new SHELL count differs from the preflight lattice')
-    new_shell_mesh = native.capture_source(base, constants, deck, new_shells)
+    new_shell_mesh = native.capture_source(
+        base, constants, deck, new_shells, allow_structured_decks=True
+    )
     if not set(new_nodes) <= {n['id'] for n in new_shell_mesh['nodes']}:
-        raise RuntimeError('native MapBlock created a GRID outside the added SHELLs')
+        raise RuntimeError(f'native MapBlock created a {node_kind} outside the added SHELLs')
     if any(s['property_id'] != prepared['source_pid'] for s in new_shell_mesh['elements']):
-        raise RuntimeError('new SHELL property differs from the source PSHELL')
+        raise RuntimeError('new SHELL property differs from the source shell property')
     from .mapped_surface import _check_new_grids
     _check_new_grids(base, deck, new_nodes)
 
@@ -212,6 +277,7 @@ def _readback(state, base, mesh, constants, prepared, volume_id):
     part_result = part_aggregates.capture(base, deck, prepared['part'], new[part_key])
     derived = {}
     face_roundoff = []
+    face_mesh_display = []
     for key in old:
         a, b = copy.deepcopy(old[key]), copy.deepcopy(new[key])
         if key == part_key:
@@ -222,16 +288,20 @@ def _readback(state, base, mesh, constants, prepared, volume_id):
             allowed = {'Num. Volumes'}
             if native._volume_count(b['fields'].get('Num. Volumes')) != 1 + native._volume_count(a['fields'].get('Num. Volumes')):
                 raise RuntimeError('selected FACE volume membership did not increase by one')
+            if key[1] in new_faces and node_kind == 'NODE':
+                face_mesh_display.append(single._check_new_face_mesh_fields(
+                    a, b, key[1], len(after_mesh[key[1]]), clean['target_length']
+                ))
             if a.get('geometry') != b.get('geometry'):
                 face = features._entity(base, deck, 'FACE', key[1])
                 mass = base.CalcElementMass(face, no_nsm=False, deck=deck)
                 center = single._check_face_center(a, b, mass, new[part_key]['fields']['Diagonal'])
                 geometry = single._check_face_geometry_roundoff(a, b, inspected['cad_witness'])
                 face_roundoff.append({'face_id': key[1], 'center': center, 'geometry': geometry})
-        elif key == ('PSHELL', prepared['source_pid']):
+        elif key == (shell_property_kind, prepared['source_pid']):
             allowed = {'Num.Elem'}
             if native._volume_count(b['fields'].get('Num.Elem')) != len(new_shells) + native._volume_count(a['fields'].get('Num.Elem')):
-                raise RuntimeError('PSHELL count does not reflect the exact SHELL additions')
+                raise RuntimeError(f'{shell_property_kind} count does not reflect the exact SHELL additions')
         elif key[0] == 'CONS' and key[1] in prepared['new_cons']:
             allowed = {'Num. of Nodes', 'Elem.Length'}
         else:
@@ -244,20 +314,27 @@ def _readback(state, base, mesh, constants, prepared, volume_id):
             fields = sorted(name for name in a['fields'].keys() | b['fields'].keys()
                             if a['fields'].get(name) != b['fields'].get(name))
             raise RuntimeError(f'local MapBlock changed protected entity {key!r}, sections={changed}, fields={fields}')
-    after_grids = {row['id']: row for row in after['grids']}
-    if any(n != after_grids.get(n['id']) for n in before['grids']):
-        raise RuntimeError('local MapBlock changed protected GRID coordinates or cards')
+    after_nodes = {row['id']: row for row in after['grids']}
+    if any(node != after_nodes.get(node['id']) for node in before['grids']):
+        raise RuntimeError(f'local MapBlock changed protected {node_kind} coordinates or cards')
     guards._same_context(state, deck, prepared['context'])
-    return {'new_volume_ids': [volume_id], 'created_shell_ids': new_shells, 'new_grid_ids': new_nodes,
+    return {'new_volume_ids': [volume_id], 'created_shell_ids': new_shells,
+            'node_type': node_kind, 'new_node_ids': new_nodes,
+            'new_grid_ids': new_nodes if node_kind == 'GRID' else [],
             'shared_face_ids': prepared['shared_face_ids'], 'protected_solid_count': prepared['solid_count'],
+            'protected_mesh_sha256': protected_mesh['snapshot_sha256'],
             'caps': row['caps'], 'after_scope_sha256': features._hash(after), 'solid_mesh_generated': False,
-            'native_part_aggregate': part_result, 'derived_part_changes': derived, 'face_roundoff': face_roundoff}
+            'native_part_aggregate': part_result, 'derived_part_changes': derived, 'face_roundoff': face_roundoff,
+            **({'face_mesh_display': face_mesh_display} if face_mesh_display else {})}
 
 
 def apply_prepared(state, base, mesh, constants, params, prepared):
     clean = single.normalize(params, applying=True)
     result = {'ok': False, 'scope_verified': False, 'api_called': False,
-              'plan_sha256': prepared['plan_sha256'], 'possible_effects': False, 'recovery_required': False}
+              'plan_sha256': prepared['plan_sha256'], 'possible_effects': False,
+              'recovery_required': False, 'new_volume_ids': [], 'created_shell_ids': [],
+              'node_type': native._node_kind(clean['deck']), 'new_node_ids': [],
+              'new_grid_ids': []}
     try:
         if clean['expected_plan_sha256'] != prepared['plan_sha256']:
             raise ValueError('local MapBlock plan hash is stale')
@@ -291,4 +368,22 @@ def apply_prepared(state, base, mesh, constants, params, prepared):
         result.update(ok=True, scope_verified=True, possible_effects=False, recovery_required=False)
     except Exception as exc:
         result.update(error=type(exc).__name__ + ': ' + str(exc), recovery_required=result['possible_effects'])
+        try:
+            guards._same_context(state, clean['deck'], prepared['context'])
+            observed = cad_map._snapshot(state, base, clean['deck'])
+            old, new = native._scope_map(prepared['before']), native._scope_map(observed)
+            added = new.keys() - old.keys()
+            node_kind = native._node_kind(clean['deck'])
+            result.update(
+                new_volume_ids=sorted(i for kind, i in added if kind == 'VOLUME'),
+                created_shell_ids=sorted(
+                    i for kind, i in added if kind == native._shell_kind(clean['deck'])
+                ),
+                new_node_ids=sorted(i for kind, i in added if kind == node_kind),
+            )
+            result['new_grid_ids'] = (
+                result['new_node_ids'] if node_kind == 'GRID' else []
+            )
+        except Exception as observation_error:
+            result['observation_error'] = str(observation_error)
     return result

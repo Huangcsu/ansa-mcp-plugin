@@ -248,14 +248,12 @@ def _face_bounds(base, face):
     return bounds
 
 
-def _face_properties(base, constants, deck, params):
+def _face_properties(base, deck, params):
     params = _params(params, ("deck", "face_ids"), ("include_geometry",))
     face_ids = _id_list(params["face_ids"], "face_ids", 100)
     include_geometry = params.get("include_geometry", False)
     if type(include_geometry) is not bool:
         raise ValueError("include_geometry must be a boolean")
-    if include_geometry and deck != constants.NASTRAN:
-        raise ValueError("include_geometry is supported only for the NASTRAN deck")
 
     area_fn = _require_api(base, "GetFaceArea", "ansa.base.GetFaceArea")
     cog_fn = _require_api(base, "Cog", "ansa.base.Cog")
@@ -535,7 +533,7 @@ def execute(state, tool, params):
     if tool == "geometry_inventory":
         return _geometry_inventory(base, deck, params)
     if tool == "face_properties":
-        return _face_properties(base, constants, deck, params)
+        return _face_properties(base, deck, params)
     if tool == "entity_metrics":
         return _entity_metrics(base, constants, deck, params)
     if tool == "mass_properties":

@@ -28,7 +28,7 @@ def register(server, submit):
         angle: Angle = 120.0,
         ttl_seconds: TTL = 300,
     ) -> Annotated[CallToolResult, ToolResult]:
-        """只读执行 1–200 个显式 NASTRAN SHELL ID 的锐边检查，支持 CQUAD4 和 CTRIA3。
+        """对 NASTRAN、ABAQUS 或 LS-DYNA 的 1–200 个显式一阶四边形或三角形壳单元执行锐边检查。
 
         通用质量评分使用 ansa_mesh_quality_report，自由节点检查使用 ansa_check_run。
         angle 默认 120.0，必须是有限数值且满足 0 < angle < 180。

@@ -67,7 +67,7 @@ class MapBlockPrepareTests(unittest.TestCase):
     def test_part_material_names_are_unique_by_material_id_across_properties(self):
         source = {'MID1': 1, 'MID2': 1, 'MID3': 1, 'MID4': None, 'T': 1., 'Name': 'skin'}
         target = {'PID': 2, 'MID': 1, 'Name': 'solid'}
-        prepared = {'source_pid': 1, 'property_evidence': {'psolid': {'fields': target}}, 'part': Mock()}
+        prepared = {'source_pid': 1, 'property_evidence': {'property': {'fields': target}}, 'part': Mock()}
         fields = {'PID': '1, 2', 'PIDs Number': 2, 'Thickness': '1, -', 'Material Name': 'alloy', 'Last Edit': 'stamp',
                   'Properties Info': '[{"Id":"1","Name":"skin","Type":"PSHELL"},{"Id":"2","Name":"solid","Type":"PSOLID"}]',
                   'Materials Info': '[{"1":[{"Id":"1","Name":"alloy","Type":"MAT1"}]},{"2":[{"Id":"1","Name":"alloy","Type":"MAT1"}]}]'}

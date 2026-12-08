@@ -4,6 +4,7 @@ import copy
 import math
 import time
 
+from ..deck_adapter import is_set_type, mesh_cards
 from . import connections, cons_seed as seeds, entity_catalog as catalog, geometry_features as features
 from . import inspection, mapped_surface, mesh_scope, meshing, meshing_context, perimeter_edit
 from . import structured_boundary, structured_native as native, volume_meshing as guards
@@ -15,6 +16,7 @@ _TOLERANCE = 1e-7
 _OPTIONS = ("algorithm", "element_type", "element_order", "boundary_policy", "target_length",
             "expected_scope_sha256", "expected_seed_snapshot_sha256", "backup_path")
 _FACE_MESH_FIELDS = ("Meshed With", "Type", "Num.Trias", "Num.Quads")
+_CANONICAL_SHELL_TYPES = {"QUAD": "CQUAD4", "TRIA": "CTRIA3"}
 
 
 def normalize(params):
@@ -54,25 +56,211 @@ def _selection(clean):
     return {"deck": clean["deck"], "entity_type": "FACE", "entity_ids": clean["face_ids"]}
 
 
-def _shell_definition(row):
+def _empty_card_value(value):
+    return (
+        value is None
+        or value == ""
+        or (type(value) in (int, float) and value == 0)
+        or (type(value) in (list, tuple, dict) and not value)
+    )
+
+
+def _shell_definition(row, deck, constants=None):
     """Replacing an entity must not silently discard its engineering definition."""
-    fields, labels = row["fields"], row["card_fields"]
+    cards = mesh_cards(deck, constants)
+    fields, labels = row.get("fields"), row.get("card_fields")
+    reference = row.get("entity")
+    if type(fields) is not dict or type(labels) not in (list, tuple):
+        raise ValueError("SHELL card definition is incomplete")
+    if reference is not None and reference.get("type") != cards.shell_type:
+        raise ValueError("SHELL card type does not match the active deck")
     kind = fields.get("type")
+    if cards.named_element_shapes:
+        kind = _CANONICAL_SHELL_TYPES.get(kind)
     if kind not in ("CQUAD4", "CTRIA3"):
         raise ValueError("remesh supports only first-order CQUAD4/CTRIA3")
     size = 4 if kind == "CQUAD4" else 3
-    defaults = {"mat.orient": "MCID", "MCID": None, "ZOFFS": None, "TFLAG": " ",
-                "FROZEN_ID": "NO", "FROZEN_DELETE": "NO", "FROZEN": "NO",
-                "FREEZE ON DEPENETRATION": "NO", **{f"T{i}": 0 for i in range(1, size+1)}}
-    if not set(defaults) <= set(labels) or not set(defaults) <= fields.keys():
+    connectivity = {
+        "type", cards.shell_id_field, "PID",
+        *(f"{cards.connectivity_prefix}{i}" for i in range(1, size + 1)),
+    }
+    missing = sorted(
+        (connectivity - set(labels)) | (connectivity - fields.keys())
+    )
+    if missing:
         raise ValueError("SHELL engineering definition is incomplete")
-    for key, expected in defaults.items():
-        if not catalog._strict_equal(fields[key], expected):
-            raise ValueError("SHELL has nondefault or frozen engineering definition: " + key)
-    connectivity = {"type", "EID", "PID", *(f"G{i}" for i in range(1, size+1))}
+    native._positive_int(fields[cards.shell_id_field], "SHELL card ID")
+    native._positive_int(fields["PID"], "SHELL card PID")
+    node_fields = tuple(
+        f"{cards.connectivity_prefix}{i}" for i in range(1, size + 1)
+    )
+    node_ids = [native._positive_int(fields[name], "SHELL card node") for name in node_fields]
+    if len(node_ids) != len(set(node_ids)):
+        raise ValueError("SHELL connectivity contains duplicate nodes")
+    if reference is not None and native._positive_int(
+            fields[cards.shell_id_field], "SHELL card ID") != reference.get("id"):
+        raise ValueError("SHELL card ID does not match its entity ID")
+
+    if not cards.named_element_shapes:
+        defaults = {
+            "mat.orient": "MCID", "MCID": None, "ZOFFS": None, "TFLAG": " ",
+            "FROZEN_ID": "NO", "FROZEN_DELETE": "NO", "FROZEN": "NO",
+            "FREEZE ON DEPENETRATION": "NO",
+            **{f"T{i}": 0 for i in range(1, size + 1)},
+        }
+        if not set(defaults) <= set(labels) or not set(defaults) <= fields.keys():
+            raise ValueError("SHELL engineering definition is incomplete")
+        for key, expected in defaults.items():
+            if not catalog._strict_equal(fields[key], expected):
+                raise ValueError(
+                    "SHELL has nondefault or frozen engineering definition: " + key
+                )
+        for key, value in fields.items():
+            if key not in defaults and key not in connectivity and not _empty_card_value(value):
+                raise ValueError("SHELL has nondefault metadata or membership: " + key)
+        return
+
+    defaults = {
+        "mat.orient": "MCID", "FROZEN_ID": "NO", "FROZEN_DELETE": "NO",
+        "FROZEN": "NO", "FREEZE ON DEPENETRATION": "NO",
+    }
+    if cards.shell_property == "SHELL_SECTION":
+        defaults.update({"mat.orient": "mcid", "Shell Stiffness": "NO"})
     for key, value in fields.items():
-        if key not in defaults and key not in connectivity and value not in (None, "", [], 0):
+        if key in connectivity:
+            continue
+        if key in defaults:
+            if value != defaults[key]:
+                raise ValueError("SHELL has nondefault or frozen engineering definition: " + key)
+        elif not _empty_card_value(value):
             raise ValueError("SHELL has nondefault metadata or membership: " + key)
+
+
+def _shell_node_definition(row, deck, constants=None):
+    """Protect deck-specific node definitions before perimeter materialization."""
+    card = row.get("card", row)
+    cards = mesh_cards(deck, constants)
+    fields, labels = card.get("fields"), card.get("card_fields")
+    reference = card.get("entity")
+    if type(fields) is not dict or type(labels) not in (list, tuple):
+        raise ValueError("NODE card definition is incomplete")
+    if reference is not None and reference.get("type") != cards.node_type:
+        raise ValueError("NODE card type does not match the active deck")
+    required = (cards.node_id_field, *cards.basic_coordinate_fields, *cards.xyz_fields)
+    missing = sorted(
+        (set(required) - set(labels)) | (set(required) - fields.keys())
+    )
+    if missing:
+        raise ValueError("NODE engineering definition is incomplete")
+    ident = native._positive_int(fields[cards.node_id_field], "NODE card ID")
+    if reference is not None and ident != reference.get("id"):
+        raise ValueError("NODE card ID does not match its entity ID")
+    for name in cards.basic_coordinate_fields:
+        if not _empty_card_value(fields[name]):
+            raise ValueError("NODE requires basic coordinates: " + name)
+    for name in cards.xyz_fields:
+        native._finite(fields[name], "NODE " + name)
+
+    allowed = {cards.node_id_field, *cards.basic_coordinate_fields, *cards.xyz_fields}
+    if not cards.named_element_shapes:
+        nastran = {"CP", "CD", "PS", "SEID"}
+        if not nastran <= set(labels) or not nastran <= fields.keys():
+            raise ValueError("NODE engineering definition is incomplete")
+        for name in sorted(nastran - set(cards.basic_coordinate_fields)):
+            if not _empty_card_value(fields[name]):
+                raise ValueError(
+                    "NODE carries a coordinate system, constraint or superelement: " + name
+                )
+        allowed.update(nastran)
+        defaults = {
+            "TYPE": "GRID", "FROZEN_ID": "NO", "FROZEN_DELETE": "NO",
+            "DEFINED": "YES", "AUXILIARY": "NO",
+        }
+        for key, value in fields.items():
+            if key in allowed:
+                continue
+            if key in defaults:
+                if value != defaults[key]:
+                    raise ValueError("NODE has a protected definition flag: " + key)
+            elif not _empty_card_value(value):
+                raise ValueError("NODE has nondefault metadata or membership: " + key)
+        return
+
+    defaults = {
+        "TYPE": cards.node_card_type, "FROZEN_ID": "NO", "FROZEN_DELETE": "NO",
+        "DEFINED": "YES", "AUXILIARY": "NO",
+    }
+    for key, value in fields.items():
+        if key in allowed:
+            continue
+        if key in defaults:
+            if value != defaults[key]:
+                raise ValueError("NODE has a protected definition flag: " + key)
+            continue
+        if _empty_card_value(value):
+            continue
+        if (cards.shell_type == "ELEMENT_SHELL" and key in ("TC", "RC")
+                and type(value) is str and value.strip().casefold() == "0: none"):
+            continue
+        raise ValueError("NODE has nondefault metadata or membership: " + key)
+
+
+def _fe_keys(data, deck, constants=None):
+    cards = mesh_cards(deck, constants)
+    return {
+        (cards.shell_type, ident) for ident in data["shell_ids"]
+    } | {
+        (cards.node_type, ident) for ident in data["node_ids"]
+    }
+
+
+def _capture_membership(base, mesh, constants, deck, face_ids):
+    """Read deck-specific Macro members without a NASTRAN-only gate."""
+    native._check_structured_deck(constants, deck)
+    face_ids = native._id_list(face_ids, "CAD face_ids", 100)
+    records, entities = [], {}
+    for face_id in sorted(face_ids):
+        face, snapshot, shell_ids = meshing._face_snapshot(base, mesh, deck, face_id)
+        entities[face_id] = face
+        unique_face = snapshot["macro_face_ids"] == [face_id]
+        labels = guards._card_fields(face, deck, f"FACE {face_id}")
+        declared = len(shell_ids)
+        count_origin = "complete_GetMacroShells_return"
+        count_labels = ("Num.Quads", "Num.Trias")
+        if set(count_labels) <= set(labels):
+            values = catalog._read_card(
+                base, deck, face, snapshot["entity"], count_labels
+            )
+            counts = tuple(values.get(name) for name in count_labels)
+            if all(type(value) in (int, float) and math.isfinite(value)
+                   and value >= 0 and int(value) == value for value in counts):
+                declared = sum(int(value) for value in counts)
+                count_origin = "FACE_Num_Quads_plus_Num_Trias"
+        if unique_face and len(shell_ids) > _MAX_SHELLS:
+            raise ValueError(f"CAD membership exceeds {_MAX_SHELLS} SHELL occurrences")
+        shells = native._read_elements(
+            base, deck, "SHELL", shell_ids, {"CQUAD4", "CTRIA3"}
+        ) if unique_face and shell_ids else []
+        area = native._finite(base.GetFaceArea(face), f"FACE {face_id} CAD area")
+        if area <= 0:
+            raise RuntimeError(f"FACE {face_id} CAD area is unavailable or nonpositive")
+        records.append({
+            "face_id": face_id,
+            "macro_face_ids": snapshot["macro_face_ids"],
+            "macro_id": snapshot["macro"]["id"],
+            "macro_shell_ids": shell_ids,
+            "shells": shells,
+            "declared_shell_count": declared,
+            "shell_count_origin": count_origin,
+            "cad_area": area,
+            "area_is_continuous_CAD_certificate": False,
+            "membership_complete": unique_face and declared == len(shell_ids) and bool(shell_ids),
+            "membership_origin": (
+                "native_GetMacroShells_single_FACE"
+                if unique_face else "ambiguous_multi_FACE_macro"
+            ),
+        })
+    return records, entities
 
 
 def _references(value):
@@ -85,8 +273,9 @@ def _references(value):
     return set()
 
 
-def _reference_index(base, deck, snapshot, replaceable):
+def _reference_index(base, deck, snapshot, replaceable, constants=None):
     """Read actual entity references, including SET tables, rather than guessing numeric IDs."""
+    cards = mesh_cards(deck, constants)
     result, total = {}, 0
     # Do not reacquire mixed native connection families with GetEntity before
     # card_fields: that handle path is known to terminate ANSA 26.10.000.
@@ -103,8 +292,8 @@ def _reference_index(base, deck, snapshot, replaceable):
         if type(values) is not dict or set(values) != set(labels):
             raise ValueError("external engineering reference fields are incomplete: " + str(key))
         refs = _references(catalog._json_value(values, base, deck))
-        if key[0] == "SET":
-            for kind in ("SHELL", "GRID"):
+        if is_set_type(key[0]):
+            for kind in (cards.shell_type, cards.node_type):
                 members = mesh_scope._entities(base, deck, base.CollectEntities(
                     deck, entity, kind, True, filter_visible=False, hidden_entities=True),
                     kind, "SET " + kind + " members")
@@ -138,7 +327,8 @@ def _membership_gate(base, deck):
 
 def _preflight(state, base, mesh, constants, clean):
     deck, options = clean["deck"], clean["remesh"]
-    native._check_nastran(constants, deck)
+    native._check_structured_deck(constants, deck)
+    cards = mesh_cards(deck, constants)
     context = guards._execution_context(state, deck)
     _membership_gate(base, deck)
     scope = mesh_scope.capture(state, base, mesh, constants, _selection(clean))
@@ -190,9 +380,10 @@ def _preflight(state, base, mesh, constants, clean):
         part_id = catalog._entity_reference(base, deck, part, "ANSAPART")["id"]
         pid = meshing._field_id(snap["fields"]["PID"], "FACE PID")
         for shell_id in ids:
-            row = old[("SHELL", shell_id)]
-            _shell_definition(row)
-            if row["part_id"] != part_id or row["fields"]["PID"] != pid:
+            row = old[(cards.shell_type, shell_id)]
+            _shell_definition(row, deck, constants)
+            shell_pid = meshing._field_id(row["fields"]["PID"], f"SHELL {shell_id} PID")
+            if row["part_id"] != part_id or shell_pid != pid:
                 raise ValueError("target SHELL Part/property must match its FACE")
         sides = four_sides(topology[ident], witness["boundaries"]) if options["algorithm"] == "mapped" else None
         if sides:
@@ -233,8 +424,9 @@ def _paths(boundaries):
 
 
 def _mesh_data(base, mesh, constants, calc, deck, prepared, *, requested_type=None):
-    records, faces = structured_boundary.capture_membership(base, mesh, constants, deck,
-                                                         [r["id"] for r in prepared["source_faces"]])
+    records, faces = _capture_membership(
+        base, mesh, constants, deck, [r["id"] for r in prepared["source_faces"]]
+    )
     elements = [s for r in records for s in r["shells"]]
     ids = [r["id"] for r in elements]
     if not ids or len(ids) != len(set(ids)) or len(ids) > _MAX_SHELLS or not all(r["membership_complete"] for r in records):
@@ -274,6 +466,8 @@ def _mesh_data(base, mesh, constants, calc, deck, prepared, *, requested_type=No
 
 def _materialize(state, base, mesh, calc, constants, clean, prepared, result):
     deck = clean["deck"]
+    cards = mesh_cards(deck, constants)
+    node_kind, shell_kind = cards.node_type, cards.shell_type
     result["materialization_attempted"] = True
     before = prepared["before"]
     initialized = seeds._guard_snapshot(state, base, deck, materialize=True, budget_base=before)
@@ -281,7 +475,7 @@ def _materialize(state, base, mesh, calc, constants, clean, prepared, result):
     added = new.keys()-old.keys()
     perimeter_ids = {i for values in initialized["perimeters"].values() for i in values}
     if (old.keys()-new.keys() or any(new[k] != v for k, v in old.items())
-            or any(t != "GRID" or i not in perimeter_ids for t, i in added)
+            or any(t != node_kind or i not in perimeter_ids for t, i in added)
             or before["cad_sha256"] != initialized["cad_sha256"]):
         raise RuntimeError("perimeter materialization changed existing model definitions or CAD")
     boundaries = [seeds._boundary(base, deck, features._entity(base, deck, "CONS", r["cons_id"]), include_points=True)
@@ -291,16 +485,20 @@ def _materialize(state, base, mesh, calc, constants, clean, prepared, result):
     interior = set(data["node_ids"])-perimeter_ids
     grids = {r["id"]: r for r in initialized["grids"]}
     for ident in sorted(interior):
-        perimeter_edit._virtual_definition(grids[ident])
-    replaceable = {("SHELL", i) for i in prepared["old_shell_ids"]} | {("GRID", i) for i in interior}
-    references = _reference_index(base, deck, initialized, replaceable)
-    candidate_nodes = [features._entity(base, deck, "GRID", i) for i in sorted(interior)]
+        _shell_node_definition(grids[ident], deck, constants)
+    replaceable = {
+        (shell_kind, i) for i in prepared["old_shell_ids"]
+    } | {
+        (node_kind, i) for i in interior
+    }
+    references = _reference_index(base, deck, initialized, replaceable, constants)
+    candidate_nodes = [features._entity(base, deck, node_kind, i) for i in sorted(interior)]
     attachments = base.NodesToElements(candidate_nodes, sources=["entities", "bcs"]) if candidate_nodes else {}
     if type(attachments) is not dict:
         raise RuntimeError("interior node attachment map is unavailable")
     seen = set()
     for node, attached in attachments.items():
-        ident = catalog._entity_reference(base, deck, node, "GRID")["id"]
+        ident = catalog._entity_reference(base, deck, node, node_kind)["id"]
         if ident not in interior or ident in seen or type(attached) not in (list, tuple):
             raise RuntimeError("interior node attachment map is incomplete or ambiguous")
         seen.add(ident)
@@ -314,13 +512,14 @@ def _materialize(state, base, mesh, calc, constants, clean, prepared, result):
     return {**prepared, "old_interior_ids": sorted(interior), "reference_index": references}
 
 
-def _invoke(state, base, mesh, clean, prepared, result):
+def _invoke(state, base, mesh, constants, clean, prepared, result):
     guards._same_context(state, clean["deck"], prepared["context"])
+    shell_kind = mesh_cards(clean["deck"], constants).shell_type
     result["api_called"] = True
     if clean["remesh"]["algorithm"] == "FREE":
-        shells = [features._entity(base, clean["deck"], "SHELL", i) for i in prepared["old_shell_ids"]]
+        shells = [features._entity(base, clean["deck"], shell_kind, i) for i in prepared["old_shell_ids"]]
         returned = mesh.RemeshShells(shells, "FREE")
-        refs = mesh_scope._entities(base, clean["deck"], returned, "SHELL", "RemeshShells return")
+        refs = mesh_scope._entities(base, clean["deck"], returned, shell_kind, "RemeshShells return")
         result["native_return"] = {"shell_ids": sorted(refs)}
     else:
         returned = mesh.Create4SidedMesh([r["entity"] for r in prepared["source_faces"]],
@@ -341,11 +540,17 @@ def _relations(scope):
     return result
 
 
-def _audit(prepared, after, data, result):
+def _audit(prepared, after, data, result, deck, constants=None):
     """Reuse strict existing CAD/outside-FE protection with a declared replacement set."""
+    cards = mesh_cards(deck, constants)
+    node_kind, shell_kind = cards.node_type, cards.shell_type
     previous = copy.deepcopy(prepared["before"])
     observed = copy.deepcopy(after)
-    discard = {("SHELL", i) for i in prepared["old_shell_ids"]} | {("GRID", i) for i in prepared["old_interior_ids"]}
+    discard = {
+        (shell_kind, i) for i in prepared["old_shell_ids"]
+    } | {
+        (node_kind, i) for i in prepared["old_interior_ids"]
+    }
     previous["entities"] = [r for r in previous["entities"] if (r["entity"]["type"], r["entity"]["id"]) not in discard]
     previous["grids"] = [r for r in previous["grids"] if r["id"] not in prepared["old_interior_ids"]]
     source_ids = {r["id"] for r in prepared["source_faces"]}
@@ -359,7 +564,18 @@ def _audit(prepared, after, data, result):
                         raise NotImplementedError("remesh FACE adapter does not yet support native mesh display fields: " + key)
     perimeters = {i for ids in previous["perimeters"].values() for i in ids}
     interior = set(data["node_ids"])-perimeters
-    changes = mapped_surface._audit({**prepared, "before": previous}, observed, data["shell_ids"], sorted(interior), observed=result)
+    changes = mapped_surface._audit(
+        {
+            **prepared,
+            "before": previous,
+            "node_kind": node_kind,
+            "shell_kind": shell_kind,
+        },
+        observed,
+        data["shell_ids"],
+        sorted(interior),
+        observed=result,
+    )
     old_grids = {r["id"]: r for r in previous["grids"]}
     new_grids = {r["id"]: r for r in after["grids"]}
     if any(new_grids.get(i) != row for i, row in old_grids.items()):
@@ -368,12 +584,14 @@ def _audit(prepared, after, data, result):
         raise RuntimeError("result interior GRID do not exactly account for the allowed replacement")
     # Newly generated or reused interior identities must still be disposable.
     for ident in interior:
-        perimeter_edit._virtual_definition(new_grids[ident])
+        _shell_node_definition(new_grids[ident], deck, constants)
     return changes, interior
 
 
 def _verify(state, base, mesh, calc, constants, clean, prepared, result):
     deck = clean["deck"]
+    cards = mesh_cards(deck, constants)
+    node_kind, shell_kind = cards.node_type, cards.shell_type
     guards._same_context(state, deck, prepared["context"])
     data = _mesh_data(base, mesh, constants, calc, deck, prepared, requested_type=clean["remesh"]["element_type"])
     result["result_shell_ids"] = data["shell_ids"]
@@ -385,17 +603,22 @@ def _verify(state, base, mesh, calc, constants, clean, prepared, result):
                 or not catalog._strict_equal(snapshot["fields"], source["snapshot"]["fields"])):
             raise RuntimeError("source FACE definition or Macro identity changed")
         for ident in ids:
-            row = rows[("SHELL", ident)]
-            _shell_definition(row)
-            if row["part_id"] != source["part_id"] or row["fields"]["PID"] != source["property_id"]:
+            row = rows[(shell_kind, ident)]
+            _shell_definition(row, deck, constants)
+            shell_pid = meshing._field_id(row["fields"]["PID"], f"SHELL {ident} PID")
+            if row["part_id"] != source["part_id"] or shell_pid != source["property_id"]:
                 raise RuntimeError("result SHELL has incorrect Part/property ownership")
     boundaries = [seeds._boundary(base, deck, features._entity(base, deck, "CONS", r["cons_id"]), include_points=True)
                   for r in prepared["boundaries"]]
     if boundaries != prepared["boundaries"]:
         raise RuntimeError("remesh changed native boundary seeds, identities or coordinates")
-    changes, interior = _audit(prepared, after, data, result)
-    replaceable = {("SHELL", i) for i in data["shell_ids"]} | {("GRID", i) for i in interior}
-    if _reference_index(base, deck, after, replaceable) != prepared["reference_index"]:
+    changes, interior = _audit(prepared, after, data, result, deck, constants)
+    replaceable = {
+        (shell_kind, i) for i in data["shell_ids"]
+    } | {
+        (node_kind, i) for i in interior
+    }
+    if _reference_index(base, deck, after, replaceable, constants) != prepared["reference_index"]:
         raise RuntimeError("external engineering references changed during remeshing")
     scope = mesh_scope.capture(state, base, mesh, constants, _selection(clean))
     if _relations(scope) != _relations(prepared["scope"]):
@@ -448,7 +671,8 @@ def apply(state, base, mesh, calc, constants, params):
         operation_error = None
         try:
             meshing_context.run_with_context(state, base, mesh, clean["remesh"]["target_length"],
-                lambda: _invoke(state, base, mesh, clean, prepared, result), result["context_result"],
+                lambda: _invoke(state, base, mesh, constants, clean, prepared, result),
+                result["context_result"],
                 element_type={"quad": "Quad", "mixed": "Mixed", "tria": "Tria"}[clean["remesh"]["element_type"]])
         except Exception as exc:
             operation_error = native._error_text(exc)

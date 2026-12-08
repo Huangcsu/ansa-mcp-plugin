@@ -4,9 +4,39 @@
 
 V0.1.3 在 V0.1.2 的 Quality Inspector 自动修复与分批报告能力基础上，增加连接稳定性修复与面板标题栏按钮，当前注册69项 MCP 工具。历史记录保留各阶段当时的提交和安装状态；本版仍为源码预览版，配套正式原生包尚未构建安装。
 
-上述69项是V0.1.3历史基线，后续条目保留各阶段当时计数。该历史阶段的工作源码为 **93项MCP、22项结构化网格工具**；2026-10-26的89项/20项是多块阶段快照。受限网格案例与本轮提交前检查见本页后续条目。S25仅保留为既有回归证据，正式原生包安装验收仍待完成。
+上述69项是 V0.1.3 历史基线。当前工作源码为 **105 项 MCP、24 项结构化网格工具**。后续条目保留各阶段当时计数，S25 作为既有回归证据。正式原生包安装验收仍待完成。
 
 下文各历史阶段的工具数、源码哈希和“与当前一致”均指该阶段验收时的快照，不表示后续源码自动继承相同验收。
+
+## 2026-12-08 逐工具 Deck 适配
+
+以下均由隔离的 ANSA 2026.1.0 夹具通过公开 MCP 执行。工具允许的调用范围见 [Deck 支持](tools.md#deck-支持)。
+
+| Deck | 实际通过的流程 |
+| --- | --- |
+| ABAQUS | 平面切分从 6 个 FACE 变为 11 个，保留 2 个指定端面。将分区结果一次准备为两个 MapBlock，填入 48 个六面体并核对公共面。 |
+| ABAQUS | 已有四边形外皮通过 CAD Map 生成 48 个六面体。独立回读输出 Part、实体属性和连接，保存重开结果一致。 |
+| ABAQUS | 封闭盒体通过 TETRA RAPID 生成 6 个五节点四棱锥，全部归属指定 `SOLID_SECTION`。材料、节点、边界、体积及保存重开通过核对。转换过来的未定义材料在首次预检被拒绝，使用定义完整且具有正密度的原生材料后通过。 |
+| ABAQUS | 三面已有壳网格按 5 mm 重铺。两条共享界面各回读 20 条共用网格边，源 CAD 和范围外保护检查通过，保存重开后各面的网格条件一致。 |
+| LS-DYNA | 四条 CONS 由每边 3 段改为 4 段，再生成 16 个四边形。另在独立夹具通过范围读取、锐边、自由节点、壳单元相交和一个 `ELEMENT_SHELL` 的冻结，核对实际 `NODE` 及 `FROZEN` 回读。 |
+
+原始报告按表中流程分别位于 `runtime/verification/stage-three-93260fec9f5c4989aa18c474d48b2f76`、`stage-three-03c31773cf15464c83e957c8e50130c6`、`stage-three-234e6aa5a71b4870a8a57c4a4bdcebed`、`stage-three-aa6b4105dd1b4890b53eb57ab38e815f`、`stage-three-6afbefc7684e4861a7934f7fc70fda77`、`stage-three-6d616a748c38439081323fdffd37bd3f` 和 `stage-three-4fee07603d9043aeac8c9ed21f5149e2` 的 `verified-cross-deck.json`。
+
+壳单元 Hex Map、直线扫掠、孔环 MapBlock 准备及填充的新增 deck 适配有源码和离线证据。保留各自的备份、范围和原生回读前置条件。属性厚度穿透检查仍限 NASTRAN PSHELL。以上验收仅覆盖列出的夹具和调用，求解器文件读写和项目级网格质量按各自契约验证。
+
+## 2026-12-08 结构化网格跨 deck
+
+同一份双块 CAD 在 NASTRAN、ABAQUS、LS-DYNA 中各执行两条原生链。邻块链在一个已填块旁准备邻块，显式交换端盖并填充邻块。批量链一次填充两个待填块，随后只撤回其中一块的 24 个实体并重填。三个 deck 均得到 48 个一阶六面体，公共面为 24 个四边形和 35 个共用节点。两条链均验证原有单元、公用节点、全边界拓扑和保存重开。原生报告位于本机 `runtime/verification/stage-three-8da8f3f310f64c45a1802108b2550bc3/cross-deck-groups-summary.json`。
+
+代表性公开 MCP 复验涵盖 ABAQUS 的几何扫掠候选、边分段及 16 个四边形源面，ABAQUS 的已有实体旁邻块准备与填充，以及 LS-DYNA 的端盖编辑、双块填充、限定返工与重填。两个体网格分支的最终 48 个六面体及公共面连接经过回读和保存重开。记录位于本机 `runtime/verification/stage-three-ded2cd86277f4fbaaaf5abb554ef9170/verified-cross-deck.json`、`runtime/verification/stage-three-3f21552b04c04d74bc45ce9b962bc806/verified-cross-deck.json` 和 `runtime/verification/stage-three-1ac0fcc0f1644e9b885165c170919362/verified-cross-deck.json`。
+
+ANSA 2026.1.0 独立毫米夹具在本机 24 个官方 deck 中逐个核对同一 CAD 的 6 张 FACE 和 12 条可读分段的 CONS。每次读取后原生实体清单及数据库路径一致。公开 MCP 另在 OPTISTRUCT 中通过几何特征、CONS 分段快照及两种证据的重新绑定与分页。记录位于本机 `runtime/verification/stage-three-47f5f4c0906f409a9ffb122691577633/deck-probe.json` 和 `runtime/verification/stage-three-d4706088bce848e0aa7562f11f583360/verified-cross-deck.json`。
+
+公开 MCP 在 ABAQUS 和 LS-DYNA 两份夹具上各完成 4 条 CONS 的首次整数分段与 16 个四边形源面单元。两例均通过边界节点、格点连接和写后范围保护，保存重开后单元连接一致。记录位于本机 `runtime/verification/stage-three-03f7d95c0690408698720c7fcaff4e39/verified-cross-deck.json` 和 `runtime/verification/stage-three-39f1fa018a7b4d5482897c1322468773/verified-cross-deck.json`。
+
+ABAQUS 的单个六面直扫夹具通过公开 MCP 准备 88 个四边形外皮单元和一个待填 MapBlock，随后从其检查点生成 48 个一阶六面体。单元归属、正体积、上下端面节点、完整外皮投影与拓扑均通过回读，保存重开后网格连接相同。记录位于本机 `runtime/verification/stage-three-66311fb95ffc49bcad24f7c4f4e3e110/verified-cross-deck.json` 和 `runtime/verification/stage-three-3fee0124cbbb4e0bb93127713d2019f4/verified-cross-deck.json`。验收范围为合成夹具的 ANSA 网格生成和回读。
+
+LS-DYNA 在同一六面夹具上通过公开 MCP 准备 88 个 `ELEMENT_SHELL` 四边形和一个待填 MapBlock。工具核对用户目标 `SECTION_SOLID` 和 `MAT1 MAT_ELASTIC`，并确认本次临时属性和材料已清理。从该待填体检查点生成 48 个一阶六面体。独立回读核对 `ELEMENT_SOLID` 的 N1–N8、原有边界节点身份、完整外皮、正体积以及保存重开的一致性。记录位于本机 `runtime/verification/stage-three-a376fd3e61114cd38b5f6902ef9eb592/verified-cross-deck.json` 和 `runtime/verification/stage-three-4cbfcba133c34bfe9b919816030b87b1/verified-cross-deck.json`。
 
 ## 2026-12-08 面网格入口迁移
 
@@ -19,8 +49,6 @@ V0.1.3 在 V0.1.2 的 Quality Inspector 自动修复与分批报告能力基础�
 9 项定向 RPC 单测通过。排队、执行中、等待终态确认的任务或活动查询会阻止停机。对于原执行进程已退出的历史 `unknown` 任务，停机保留原记录。进程仍存活或无法核实身份时继续拒绝。升级命令及前端重连顺序见[安装说明](installation.md)。
 
 ## 环境与范围
-
-当前交付源码注册 105 项 MCP 工具，其中 23 项归入结构化网格。配套原生发行包仍待构建和安装验收。
 
 ### 2026-12-07 CadQuery/OpenCascade 外部 STEP 分块
 
@@ -159,7 +187,7 @@ S25 原始/最终模型在自建实例中只读打开，分别回读 32/207 个 
 | --- | --- |
 | ANSA | 2026.1.0 GUI；Windows；单窗口单模型 |
 | 外部环境 | 64 位 CPython 3.12 |
-| Deck | NASTRAN / ABAQUS，各工具分别限定；四类质量模板另覆盖下述 LS-DYNA 夹具 |
+| Deck | 一般写入支持 NASTRAN、ABAQUS、LS-DYNA，各工具按自己的实体与参数契约开放 |
 | ABAQUS 网格 | 明确范围 QUAD、Map HEXA8、受控拉伸/独立镜像/节点合并/网格释放 |
 | 机构 | 地面与刚体、转动副、滑动副、配置和只读回读 |
 | 接触 | 表面、TIE/CONTACT_PAIR、摩擦关联及节点距离采样 |

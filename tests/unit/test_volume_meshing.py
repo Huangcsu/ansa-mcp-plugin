@@ -39,6 +39,54 @@ _PYRAMIDS = (
     (1104, 1108, 1105, 1101),
 )
 
+_DECK_LAYOUTS = {
+    "NASTRAN": {
+        "node_type": "GRID",
+        "node_id_field": "NID",
+        "node_systems": {"CP": 0},
+        "shell_type": "SHELL",
+        "shell_type_field": "CQUAD4",
+        "shell_id_field": "EID",
+        "shell_property": "PSHELL",
+        "solid_type": "SOLID",
+        "solid_property": "PSOLID",
+        "material_type": "MAT1",
+        "density_field": "RHO",
+        "connectivity_prefix": "G",
+        "criterion": "NASTRAN Max. Aspect Ratio",
+    },
+    "ABAQUS": {
+        "node_type": "NODE",
+        "node_id_field": "ID",
+        "node_systems": {"SYSTEM": None, "TRANSFORM": None},
+        "shell_type": "SHELL",
+        "shell_type_field": "QUAD",
+        "shell_id_field": "ID",
+        "shell_property": "SHELL_SECTION",
+        "solid_type": "SOLID",
+        "solid_property": "SOLID_SECTION",
+        "material_type": "MATERIAL",
+        "density_field": "DENS",
+        "connectivity_prefix": "G",
+        "criterion": "ABAQUS Max. Aspect Ratio",
+    },
+    "LSDYNA": {
+        "node_type": "NODE",
+        "node_id_field": "NID",
+        "node_systems": {},
+        "shell_type": "ELEMENT_SHELL",
+        "shell_type_field": "QUAD",
+        "shell_id_field": "EID",
+        "shell_property": "SECTION_SHELL",
+        "solid_type": "ELEMENT_SOLID",
+        "solid_property": "SECTION_SOLID",
+        "material_type": "MAT1 MAT_ELASTIC",
+        "density_field": "RO",
+        "connectivity_prefix": "N",
+        "criterion": "LS-DYNA Max. Aspect Ratio",
+    },
+}
+
 
 class FakeEntity:
     def __init__(self, entity_type, entity_id, fields):
@@ -56,7 +104,10 @@ class FakeEntity:
 class FakeBase:
     Entity = FakeEntity
 
-    def __init__(self, current_path):
+    def __init__(self, current_path, deck_name="NASTRAN", deck=1):
+        self.deck_name = deck_name
+        self.deck = deck
+        self.layout = _DECK_LAYOUTS[deck_name]
         self.database_path = Path(current_path)
         self.database_path.write_bytes(b"current model")
         self.entities = {}
@@ -69,21 +120,85 @@ class FakeBase:
         self.volume = self.add("VOLUME", 1, **self._volume_fields())
 
         for node_id, point in _BOX_NODES.items():
-            self.add("GRID", node_id, NID=node_id, CP=0,
-                     X1=point[0], X2=point[1], X3=point[2], CD=0, PS=None, SEID=None)
+            self.add(
+                self.layout["node_type"],
+                node_id,
+                **self._node_fields(node_id, point),
+            )
         for index, node_id in enumerate((1201, 1202, 1203, 1204)):
-            # An unrelated grid in a non-basic coordinate system remains in the snapshot.
-            self.add("GRID", node_id, NID=node_id, CP=17,
-                     X1=float(index + 2), X2=2.0, X3=2.0, CD=0, PS=None, SEID=None)
+            point = (float(index + 2), 2.0, 2.0)
+            self.add(
+                self.layout["node_type"],
+                node_id,
+                **self._unrelated_node_fields(node_id, point),
+            )
         for entity_id, nodes in _FACES:
-            self.add("SHELL", entity_id, **self._shell_fields(entity_id, nodes))
-        self.add("SHELL", 2199, **self._shell_fields(2199, (1201, 1202, 1203, 1204)))
+            self.add(
+                self.layout["shell_type"],
+                entity_id,
+                **self._shell_fields(entity_id, nodes),
+            )
+        self.add(
+            self.layout["shell_type"],
+            2199,
+            **self._shell_fields(2199, (1201, 1202, 1203, 1204)),
+        )
         self.add("RBE2", 2200, EID=2200, GN=1101, CM=123)
-        self.add("PSHELL", 3001, PID=3001, MID1=4100, T=1.0, **{"Num. Elem": 0})
-        self.add("PSOLID", 3102, PID=3102, MID=4101, **{"Num. Elem": 0})
-        self.add("PSOLID", 3100, PID=3100, MID=4100, **{"Num. Elem": 0})
-        self.add("MAT1", 4101, MID=4101, DEFINED="YES", E=210000.0, NU=0.3)
-        self.add("MAT1", 4100, MID=4100, DEFINED="NO", E=None, NU=None)
+        self.add(
+            self.layout["shell_property"],
+            3001,
+            PID=3001,
+            MID1=4100,
+            T=1.0,
+            **{"Num. Elem": 0},
+        )
+        self.add(
+            self.layout["solid_property"],
+            3102,
+            PID=3102,
+            MID=4101,
+            **{"Num. Elem": 0},
+        )
+        self.add(
+            self.layout["solid_property"],
+            3100,
+            PID=3100,
+            MID=4100,
+            **{"Num. Elem": 0},
+        )
+        self.add(
+            self.layout["material_type"],
+            4101,
+            **self._material_fields(4101, density=0.1, defined=True),
+        )
+        self.add(
+            self.layout["material_type"],
+            4100,
+            **self._material_fields(4100, density=None, defined=False),
+        )
+
+    def _node_fields(self, node_id, point):
+        return {
+            self.layout["node_id_field"]: node_id,
+            **self.layout["node_systems"],
+            **(
+                dict(zip(("X1", "X2", "X3"), point))
+                if self.deck_name == "NASTRAN"
+                else {"X": point[0], "Y": point[1], "Z": point[2]}
+            ),
+            **({"CD": 0, "PS": None, "SEID": None}
+               if self.deck_name == "NASTRAN" else {}),
+            **({"TYPE": "*NODE", "TC": "0: none", "RC": "0: none"}
+               if self.deck_name == "LSDYNA" else {}),
+        }
+
+    def _unrelated_node_fields(self, node_id, point):
+        fields = self._node_fields(node_id, point)
+        if self.deck_name == "NASTRAN":
+            fields["CP"] = 17
+        elif self.deck_name == "ABAQUS":
+            fields["SYSTEM"] = 17
+        return fields
 
     @staticmethod
     def _volume_fields():
@@ -96,11 +211,16 @@ class FakeBase:
             "MBContainer": "", "MBContainers": "",
         }
 
-    @staticmethod
-    def _shell_fields(entity_id, nodes):
+    def _shell_fields(self, entity_id, nodes):
+        prefix = self.layout["connectivity_prefix"]
         return {
-            "type": "CQUAD4", "EID": entity_id, "PID": 3001,
-            **{f"G{index + 1}": node_id for index, node_id in enumerate(nodes)},
+            "type": self.layout["shell_type_field"],
+            self.layout["shell_id_field"]: entity_id,
+            "PID": 3001,
+            **{
+                f"{prefix}{index + 1}": node_id
+                for index, node_id in enumerate(nodes)
+            },
             "mat.orient": None, "MCID": 0, "ZOFFS": 0.0, "TFLAG": 0,
             "T1": None, "T2": None, "T3": None, "T4": None, "Name": "",
             "FROZEN_ID": "NO", "FROZEN_DELETE": "NO", "FROZEN": "NO",
@@ -108,13 +228,22 @@ class FakeBase:
             "MBContainer": "", "MBContainers": "",
         }
 
+    def _material_fields(self, material_id, *, density, defined):
+        fields = {"MID": material_id, "E": 210000.0, "NU": 0.3}
+        if self.deck_name == "NASTRAN":
+            fields["DEFINED"] = "YES" if defined else "NO"
+        if self.deck_name == "ABAQUS":
+            fields["*DENSITY"] = "YES" if density is not None else "NO"
+        fields[self.layout["density_field"]] = density
+        return fields
+
     def add(self, entity_type, entity_id, **fields):
         entity = FakeEntity(entity_type, entity_id, fields)
         self.entities[(entity_type, entity_id)] = entity
         return entity
 
     def CurrentDeck(self):
-        return 1
+        return self.deck
 
     def DataBaseName(self):
         return str(self.database_path)
@@ -138,25 +267,43 @@ class FakeBase:
             return list(self.entities.values())
         if search_type == "__ELEMENTS__":
             return [entity for (kind, _), entity in self.entities.items()
-                    if kind in {"SHELL", "SOLID", "RBE2"}]
+                    if kind in {
+                        self.layout["shell_type"],
+                        self.layout["solid_type"],
+                        "RBE2",
+                    }]
         if search_type == "__PROPERTIES__":
             return [entity for (kind, _), entity in self.entities.items()
-                    if kind in {"PSHELL", "PSOLID"}]
+                    if kind in {
+                        self.layout["shell_property"],
+                        self.layout["solid_property"],
+                    }]
         if search_type == "__MATERIALS__":
-            return [entity for (kind, _), entity in self.entities.items() if kind == "MAT1"]
-        if search_type == "SHELL" and isinstance(containers, FakeEntity):
-            return [self.entities[("SHELL", entity_id)] for entity_id in self.volume_shell_ids]
+            return [
+                entity for (kind, _), entity in self.entities.items()
+                if kind == self.layout["material_type"]
+            ]
+        if (
+            search_type == self.layout["shell_type"]
+            and isinstance(containers, FakeEntity)
+        ):
+            return [
+                self.entities[(self.layout["shell_type"], entity_id)]
+                for entity_id in self.volume_shell_ids
+            ]
         return [entity for (kind, _), entity in self.entities.items() if kind == search_type]
 
     def VolumesMeshV(self, volume, algorithm):
-        self.mesh_calls.append((volume._id, algorithm))
+        self.mesh_calls.append((self.deck, volume._id, algorithm))
         if self.mode == "raise_before":
             raise RuntimeError("injected pre-mesh exception")
         self._apply_mesh(mixed=self.mode == "mixed")
         if self.after_mesh:
             self.after_mesh(self)
         if self.mode == "mutate_unrelated_grid":
-            self.entities[("GRID", 1201)].fields["X1"] += 0.25
+            entity = self.entities[(self.layout["node_type"], 1201)]
+            coordinate = "X1" if self.deck_name == "NASTRAN" else "X"
+            entity.fields[coordinate] += 0.25
         if self.mode == "raise_after":
             raise RuntimeError("injected post-mesh exception")
         if self.mode == "return_bool":
@@ -166,22 +313,25 @@ class FakeBase:
         return 1
 
     def _apply_mesh(self, *, mixed):
-        self.add("GRID", 2, NID=2, CP=0, X1=0.5, X2=0.5, X3=0.5,
-                 CD=0, PS=None, SEID=None)
+        self.add(
+            self.layout["node_type"],
+            2,
+            **self._node_fields(2, (0.5, 0.5, 0.5)),
+        )
         solid_id = 5100
         tetra_count = 0
         pyramid_count = 0
         for index, nodes in enumerate(_PYRAMIDS):
             if mixed and index == 0:
-                self.add("SOLID", solid_id, **self._solid_fields(
+                self.add(self.layout["solid_type"], solid_id, **self._solid_fields(
                     solid_id, "CTETRA", (*nodes[:3], 2, 0)))
                 solid_id += 1
-                self.add("SOLID", solid_id, **self._solid_fields(
+                self.add(self.layout["solid_type"], solid_id, **self._solid_fields(
                     solid_id, "CTETRA", (nodes[0], nodes[2], nodes[3], 2, 0)))
                 solid_id += 1
                 tetra_count += 2
                 continue
-            self.add("SOLID", solid_id, **self._solid_fields(
+            self.add(self.layout["solid_type"], solid_id, **self._solid_fields(
                 solid_id, "PYRAMID", (*nodes, 2)))
             solid_id += 1
             pyramid_count += 1
@@ -193,7 +343,7 @@ class FakeBase:
             "Pyramids": pyramid_count, "Pentas": 0, "Hexas": 0,
             "Polyhedrals": 0,
             "Growth rate": 1.2, "Element length": "0.0",
-            "Criterion": "NASTRAN Max. Aspect Ratio", "Criterion value": 4.0,
+            "Criterion": self.layout["criterion"], "Criterion value": 4.0,
             "Create pyramids": "YES", "Light volume representation": "NO ",
             "Allow reconstruction of volume skin": "NO ", "Frozen entities": 0,
             "Force rows of tetras in thin walls": 1,
@@ -203,13 +353,20 @@ class FakeBase:
             "Polyhedral connection": "NO ", "Connect to symmetry": "NO ",
             "Smooth transition": "NO ",
         })
-        self.entities[("PSOLID", 3102)].fields["Num. Elem"] = tetra_count + pyramid_count
+        self.entities[(self.layout["solid_property"], 3102)].fields[
+            "Num. Elem"
+        ] = tetra_count + pyramid_count
 
-    @staticmethod
-    def _solid_fields(entity_id, kind, nodes):
+    def _solid_fields(self, entity_id, kind, nodes):
+        prefix = self.layout["connectivity_prefix"]
+        if self.deck_name != "NASTRAN":
+            kind = kind.replace("CTETRA", "TETRA")
         return {
             "type": kind, "EID": entity_id, "PID": 3102,
-            **{f"G{index + 1}": node_id for index, node_id in enumerate(nodes)},
+            **{
+                f"{prefix}{index + 1}": node_id
+                for index, node_id in enumerate(nodes)
+            },
             "mat.orient": None, "mcid": 0, "Name": "", "FROZEN_ID": "NO",
             "FROZEN_DELETE": "NO", "Comment": "", "MBContainer": "",
             "MBContainers": "",
@@ -229,9 +386,13 @@ class FakeState:
         return None
 
     def probe(self):
+        deck = getattr(self.base, "deck", None)
+        if deck is None:
+            current_deck = getattr(self.base, "CurrentDeck", None)
+            deck = current_deck() if callable(current_deck) else 1
         return {
             "pid": 10, "process_start": 20, "instance_id": "instance",
-            "session_id": "session", "deck": 1,
+            "session_id": "session", "deck": deck,
             "model": {"epoch": self.epoch, "write_enabled": True},
             "authorization": {"active": True, "backend_id": "backend", "generation": 1},
             "connected": True, "stopped": False, "persistence_blocked": False,
@@ -244,14 +405,19 @@ class VolumeMeshingTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.ansa = types.ModuleType("ansa")
-        self.ansa.constants = types.SimpleNamespace(NASTRAN=1)
+        self.ansa.constants = types.SimpleNamespace(
+            NASTRAN=1, ABAQUS=4, LSDYNA=13
+        )
         self.reset_model("current")
         self.module_patch = patch.dict(sys.modules, {"ansa": self.ansa})
         self.module_patch.start()
         self.addCleanup(self.module_patch.stop)
 
-    def reset_model(self, name):
-        self.base = FakeBase(self.root / (name + ".ansa"))
+    def reset_model(self, name, deck_name="NASTRAN"):
+        deck = getattr(self.ansa.constants, deck_name)
+        self.base = FakeBase(
+            self.root / (name + ".ansa"), deck_name=deck_name, deck=deck
+        )
         self.state = FakeState(self.base)
         self.ansa.base = self.base
         self.ansa.mesh = types.SimpleNamespace(VolumesMeshV=self.base.VolumesMeshV)
@@ -260,7 +426,7 @@ class VolumeMeshingTests(unittest.TestCase):
         volume = self.base.entities[("VOLUME", 1)]
         names = ("PID", "Type", "Order", "Status", "Frozen")
         return {
-            "deck": 1,
+            "deck": self.base.deck,
             "volume_id": 1,
             "expected_fields": {name: volume.fields[name] for name in names},
             "expected_shell_ids": [entity_id for entity_id, _ in _FACES],
@@ -280,7 +446,7 @@ class VolumeMeshingTests(unittest.TestCase):
         self.assertEqual(result["mesh_readback"]["solid_type_counts"], {"TETRA": 0, "PYRAMID": 6})
         self.assertEqual(result["mesh_readback"]["new_grid_ids"], [2])
         self.assertEqual(result["mesh_readback"]["volume_counts"]["Pyramids"], 6)
-        self.assertEqual(self.base.mesh_calls, [(1, "TETRA RAPID")])
+        self.assertEqual(self.base.mesh_calls, [(1, 1, "TETRA RAPID")])
         self.assertTrue(result["backup"]["verified"])
         json.dumps(result, allow_nan=False)
 
@@ -292,6 +458,86 @@ class VolumeMeshingTests(unittest.TestCase):
         self.assertTrue(result["ok"], result["error"])
         self.assertEqual(result["mesh_readback"]["solid_type_counts"], {"TETRA": 2, "PYRAMID": 5})
         self.assertAlmostEqual(result["mesh_readback"]["tetra_volume_sum"], 1.0)
+
+    def test_abaqus_and_lsdyna_tetra_rapid_use_native_cards(self):
+        for deck_name in ("ABAQUS", "LSDYNA"):
+            with self.subTest(deck=deck_name):
+                self.reset_model("cross-" + deck_name, deck_name)
+                self.base.mode = "mixed"
+
+                result = self.run_operation()
+
+                self.assertTrue(result["ok"], result["error"])
+                self.assertEqual(
+                    self.base.mesh_calls,
+                    [(self.base.deck, 1, "TETRA RAPID")],
+                )
+                self.assertEqual(
+                    result["mesh_readback"]["solid_type_counts"],
+                    {"TETRA": 2, "PYRAMID": 5},
+                )
+                self.assertEqual(
+                    result["mesh_readback"]["solid_card_type_counts"],
+                    {"PYRAMID": 5, "TETRA": 2},
+                )
+                self.assertEqual(
+                    result["solid_property_type"],
+                    self.base.layout["solid_property"],
+                )
+                self.assertEqual(
+                    result["material_type"],
+                    self.base.layout["material_type"],
+                )
+                self.assertEqual(
+                    result["density_field"],
+                    self.base.layout["density_field"],
+                )
+                self.assertEqual(result["solid_property_id"], 3102)
+                self.assertEqual(result["material_id"], 4101)
+                self.assertTrue(result["backup"]["verified"])
+                for (_kind, solid_id), entity in self.base.entities.items():
+                    if _kind != self.base.layout["solid_type"]:
+                        continue
+                    prefix = self.base.layout["connectivity_prefix"]
+                    self.assertEqual(entity.fields["PID"], 3102)
+                    self.assertEqual(entity.fields["EID"], solid_id)
+                    self.assertIn(f"{prefix}1", entity.fields)
+
+    def test_cross_deck_density_and_connectivity_changes_are_rejected(self):
+        for deck_name in ("ABAQUS", "LSDYNA"):
+            with self.subTest(deck=deck_name, check="density"):
+                self.reset_model("density-" + deck_name, deck_name)
+                material = self.base.entities[
+                    (self.base.layout["material_type"], 4101)
+                ]
+                material.fields[self.base.layout["density_field"]] = 0.0
+
+                with self.assertRaisesRegex(ValueError, "must be positive"):
+                    self.run_operation()
+                self.assertEqual(self.base.save_calls, [])
+                self.assertEqual(self.base.mesh_calls, [])
+
+            with self.subTest(deck=deck_name, check="connectivity"):
+                self.reset_model("connection-" + deck_name, deck_name)
+                self.base.mode = "mixed"
+                prefix = self.base.layout["connectivity_prefix"]
+
+                def reverse_first_tetra(base):
+                    fields = base.entities[
+                        (base.layout["solid_type"], 5100)
+                    ].fields
+                    fields[f"{prefix}2"], fields[f"{prefix}3"] = (
+                        fields[f"{prefix}3"],
+                        fields[f"{prefix}2"],
+                    )
+
+                self.base.after_mesh = reverse_first_tetra
+                result = self.run_operation()
+
+                self.assertFalse(result["ok"])
+                self.assertTrue(result["backup"]["verified"])
+                self.assertIn("signed tetra volume", result["error"])
+                self.assertEqual(len(self.base.mesh_calls), 1)
 
     def test_stale_fields_boundary_and_undefined_material_reject_before_backup(self):
         params = self.params()

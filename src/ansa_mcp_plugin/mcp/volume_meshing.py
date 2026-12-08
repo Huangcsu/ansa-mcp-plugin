@@ -1,4 +1,4 @@
-"""MCP schema for guarded meshing of one existing NASTRAN VOLUME."""
+"""MCP schema for guarded meshing of one existing VOLUME."""
 
 from pathlib import Path
 import json
@@ -65,10 +65,10 @@ def register(server, submit):
         backup_path: BackupPath,
         ttl_seconds: TTL = 300,
     ) -> Annotated[CallToolResult, ToolResult]:
-        """对已有未网格 NASTRAN VOLUME 调用一次 TETRA RAPID 并回读有界模型变化。
+        """对 NASTRAN、ABAQUS 或 LS-DYNA 的已有未网格 VOLUME 调用一次 TETRA RAPID。
 
-        本入口只接受六个 CQUAD4 组成的轴对齐封闭盒体、既有 PSOLID 和已定义
-        MAT1，以及新的绝对 .ansa 备份路径。已有 MapBlock 使用 ansa_mesh_map_block_fill。
+        接受由六个一阶四边形围成的轴对齐封闭盒体。需要既有实体属性、已定义材料、
+        明确正密度和新的绝对 .ansa 备份路径。已有 MapBlock 使用 ansa_mesh_map_block_fill。
         """
         params = {
             "deck": deck,

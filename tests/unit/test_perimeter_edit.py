@@ -135,7 +135,7 @@ class PerimeterEditTests(unittest.TestCase):
         row = prepared()["before"]["grids"][-1]
         row["card"]["fields"].pop("PS")
         with self.assertRaisesRegex(ValueError, "incomplete"):
-            edit._virtual_definition(row)
+            edit._virtual_definition(row, edit.native.mesh_cards(1))
 
     def test_solver_or_set_referenced_interior_is_rejected_before_api(self):
         for in_set in (False, True):

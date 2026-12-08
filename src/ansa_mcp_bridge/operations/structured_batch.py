@@ -4,6 +4,7 @@ import copy
 import hashlib
 import math
 
+from . import map_block_inspection
 from . import structured_native as native, volume_meshing
 
 
@@ -101,7 +102,11 @@ def prepare(base, constants, deck, blocks, *, max_penta_fraction=1.0):
     normalized=normalize_blocks(deck,blocks)
     if type(max_penta_fraction) not in (int,float) or not math.isfinite(max_penta_fraction) or not 0<=max_penta_fraction<=1:
         raise ValueError("max_penta_fraction must be finite and in 0..1")
-    full=native.capture_source(base,constants,deck,sorted(n for b in normalized for n in b["shell_ids"]))
+    full=native.capture_source(
+        base, constants, deck,
+        sorted(n for b in normalized for n in b["shell_ids"]),
+        allow_structured_decks=True,
+    )
     issues=native._source_interface_issues(full);block_rows=[];property_cache={}
     for block in normalized:
         source=source_subset(full,block["shell_ids"])
@@ -109,7 +114,7 @@ def prepare(base, constants, deck, blocks, *, max_penta_fraction=1.0):
              "shell_ids":block["shell_ids"],"source_node_ids":[n["id"] for n in source["nodes"]]}
         try:
             if block["property_id"] not in property_cache:
-                try:native._psolid_preflight(base,deck,block["property_id"])
+                try:map_block_inspection.property_preflight(base,deck,block["property_id"])
                 except (ValueError,RuntimeError,NotImplementedError) as exc:property_cache[block["property_id"]]=str(exc)
                 else:property_cache[block["property_id"]]=None
             if property_cache[block["property_id"]] is not None:

@@ -122,27 +122,32 @@ def _required_card(row, names, label):
     return fields
 
 
-def _grid_rows(snapshot, scope, label):
+def _node_rows(snapshot, scope, label, node_kind="GRID"):
     rows = snapshot.get("grids")
     if type(rows) is not list:
-        raise ValueError(f"{label} GRID summary is missing")
+        raise ValueError(f"{label} node summary is missing")
     result = {}
-    entity_ids = {ident for kind, ident in scope if kind == "GRID"}
+    entity_ids = {ident for kind, ident in scope if kind == node_kind}
     for row in rows:
         if type(row) is not dict:
-            raise ValueError(f"{label} contains a malformed GRID summary")
-        ident = _positive_id(row.get("id"), f"{label} GRID summary ID")
+            raise ValueError(f"{label} contains a malformed node summary")
+        ident = _positive_id(row.get("id"), f"{label} node summary ID")
         if ident in result:
-            raise ValueError(f"{label} contains duplicate GRID summary ID {ident}")
-        raw = scope.get(("GRID", ident))
+            raise ValueError(f"{label} contains duplicate node summary ID {ident}")
+        raw = scope.get((node_kind, ident))
         if raw is None or row.get("card") != {
             key: raw[key] for key in ("entity", "card_fields", "fields")
         }:
-            raise RuntimeError(f"{label} GRID summary differs from its full raw card")
+            raise RuntimeError(f"{label} node summary differs from its full raw card")
         result[ident] = row
     if set(result) != entity_ids:
-        raise RuntimeError(f"{label} GRID summary does not cover every raw GRID")
+        raise RuntimeError(f"{label} node summary does not cover every raw {node_kind}")
     return result
+
+
+def _grid_rows(snapshot, scope, label):
+    """Backward-compatible entry for the existing multi-block NASTRAN audit."""
+    return _node_rows(snapshot, scope, label, "GRID")
 
 
 def _aggregate_values(part_aggregate, part_id):
@@ -155,6 +160,9 @@ def _aggregate_values(part_aggregate, part_id):
     if type(values) is not dict or set(values) != set(_PART_FIELDS):
         raise ValueError("native Part aggregate must contain exactly ten mass and inertia values")
     parsed = {name: _finite(values[name], "native Part " + name) for name in _PART_FIELDS}
+    sign = part_aggregate.get("product_of_inertia_sign", 1)
+    if type(sign) is not int or sign not in (-1, 1):
+        raise ValueError("Part product_of_inertia_sign must be -1 or +1")
     if parsed["Mass"] <= 0:
         raise ValueError("native Part aggregate mass must be positive")
     native_values = part_aggregate.get("native_values")
@@ -162,11 +170,36 @@ def _aggregate_values(part_aggregate, part_id):
         if type(native_values) not in (list, tuple) or len(native_values) < len(_PART_FIELDS):
             raise ValueError("native Part aggregate raw values are incomplete")
         for name, value in zip(_PART_FIELDS, native_values):
-            _close(value, parsed[name], "native Part " + name)
+            expected = parsed[name] * sign if name in ("Ixy", "Ixz", "Iyz") else parsed[name]
+            _close(value, expected, "native Part " + name)
     return parsed
 
 
-def _output_mesh(output, after_scope, new_grid_ids, volume_id, part_id, property_id, *, allow_penta=False):
+def _is_native_default(value):
+    return (
+        value is None
+        or value == ""
+        or (type(value) in (int, float) and value == 0)
+    )
+
+
+def _output_mesh(
+    output,
+    after_scope,
+    new_node_ids,
+    volume_id,
+    part_id,
+    property_id,
+    *,
+    node_kind="GRID",
+    solid_kind="SOLID",
+    native_default_fields=None,
+    node_identity_field=None,
+    node_coordinate_fields=None,
+    allow_penta=False,
+):
+    if native_default_fields is None and node_kind == "GRID":
+        native_default_fields = {"CD": 0, "PS": 0, "SEID": 0}
     if type(output) is not dict or output.get("complete") is not True:
         raise ValueError("complete native SOLID mesh capture is required")
     integrity = output.get("integrity")
@@ -182,34 +215,70 @@ def _output_mesh(output, after_scope, new_grid_ids, volume_id, part_id, property
     node_map = {}
     for node in nodes:
         if type(node) is not dict:
-            raise ValueError("native mesh capture contains a malformed GRID")
-        ident = _positive_id(node.get("id"), "captured GRID ID")
+            raise ValueError("native mesh capture contains a malformed node")
+        ident = _positive_id(node.get("id"), "captured node ID")
         xyz = node.get("xyz")
         if type(xyz) is not list or len(xyz) != 3:
-            raise ValueError("captured GRID coordinates are incomplete")
-        coords = [_finite(value, f"captured GRID {ident} coordinate") for value in xyz]
+            raise ValueError("captured node coordinates are incomplete")
+        coords = [_finite(value, f"captured node {ident} coordinate") for value in xyz]
         if ident in node_map:
-            raise ValueError(f"native mesh capture contains duplicate GRID {ident}")
-        row = after_scope.get(("GRID", ident))
+            raise ValueError(f"native mesh capture contains duplicate node {ident}")
+        row = after_scope.get((node_kind, ident))
         if row is None:
-            raise RuntimeError(f"captured GRID {ident} is absent from the after snapshot")
-        fields = _required_card(row, ("TYPE", "NID", "X1", "X2", "X3"), f"GRID {ident}")
-        if (fields["TYPE"] != "GRID"
-                or _positive_id(fields["NID"], f"GRID {ident} NID") != ident):
-            raise RuntimeError(f"GRID {ident} raw NID does not match its identity")
-        if ident in new_grid_ids:
-            _required_card(row, ("CD", "PS", "SEID"), f"new GRID {ident}")
-            for name in ("CD", "PS", "SEID"):
+            raise RuntimeError(f"captured {node_kind} {ident} is absent from the after snapshot")
+        if node_kind not in ("GRID", "NODE"):
+            raise ValueError("node_kind must be GRID or NODE")
+        identity_field = node_identity_field or ("NID" if node_kind == "GRID" else "ID")
+        coordinate_fields = tuple(
+            node_coordinate_fields
+            or (("X1", "X2", "X3") if node_kind == "GRID" else ("X", "Y", "Z"))
+        )
+        if len(coordinate_fields) != 3 or any(type(name) is not str for name in coordinate_fields):
+            raise ValueError("node_coordinate_fields must contain three field names")
+        node_fields = (
+            ("TYPE", identity_field, *coordinate_fields)
+            if node_kind == "GRID"
+            else (identity_field, *coordinate_fields)
+        )
+        fields = _required_card(row, node_fields, f"{node_kind} {ident}")
+        if node_kind == "GRID" and fields["TYPE"] != "GRID":
+            raise RuntimeError(f"GRID {ident} raw TYPE does not match its identity")
+        if _positive_id(fields[identity_field], f"{node_kind} {ident} {identity_field}") != ident:
+            raise RuntimeError(
+                f"{node_kind} {ident} raw {identity_field} does not match its identity"
+            )
+        if ident in new_node_ids:
+            if type(native_default_fields) is not dict or not native_default_fields:
+                raise ValueError("new nodes require explicit native default-card fields")
+            _required_card(
+                row, tuple(native_default_fields), f"new {node_kind} {ident}"
+            )
+            for name, expected in native_default_fields.items():
                 value = fields[name]
-                if not (value is None or type(value) is str and value == ""
-                        or type(value) in (int, float) and value == 0):
-                    raise RuntimeError(f"new GRID {ident} has a nondefault {name}")
-        for axis, name in enumerate(("X1", "X2", "X3")):
-            _close(fields[name], coords[axis], f"GRID {ident} {name}", rel_tol=0, abs_tol=1e-16)
+                if expected is None:
+                    valid = _is_native_default(value)
+                elif type(expected) in (int, float):
+                    valid = (
+                        value is None or value == "" or value == expected
+                    )
+                else:
+                    valid = value == expected
+                if not valid:
+                    raise RuntimeError(
+                        f"new {node_kind} {ident} has a nondefault {name}"
+                    )
+        for axis, name in enumerate(coordinate_fields):
+            _close(
+                fields[name],
+                coords[axis],
+                f"{node_kind} {ident} {name}",
+                rel_tol=0,
+                abs_tol=1e-16,
+            )
         node_map[ident] = coords
 
-    if not set(new_grid_ids).issubset(node_map):
-        raise RuntimeError("a new GRID is unused by the captured SOLID mesh")
+    if not set(new_node_ids).issubset(node_map):
+        raise RuntimeError("a new node is unused by the captured SOLID mesh")
     element_ids = []
     used_node_ids = set()
     for element in elements:
@@ -230,16 +299,26 @@ def _output_mesh(output, after_scope, new_grid_ids, volume_id, part_id, property
                 or len(set(node_ids)) != arity or not set(node_ids).issubset(node_map)):
             raise RuntimeError(f"captured {kind} {ident} has invalid or missing GRID references")
         used_node_ids.update(node_ids)
-        raw = after_scope.get(("SOLID", ident))
+        raw = after_scope.get((solid_kind, ident))
         if raw is None:
-            raise RuntimeError(f"captured SOLID {ident} is absent from the after snapshot")
-        fields = _required_card(raw, ("type", "EID", "PID", *(f"G{i}" for i in range(1, arity+1))),
-                                f"SOLID {ident}")
-        if (fields["type"] != kind or _positive_id(fields["EID"], f"SOLID {ident} EID") != ident
-                or _positive_id(fields["PID"], f"SOLID {ident} PID") != property_id
+            raise RuntimeError(f"captured {solid_kind} {ident} is absent from the after snapshot")
+        node_prefix = "N" if solid_kind == "ELEMENT_SOLID" else "G"
+        fields = _required_card(raw, ("type", "EID", "PID",
+                                     *(f"{node_prefix}{i}" for i in range(1, arity+1))),
+                                f"{solid_kind} {ident}")
+        expected_raw_type = (
+            {"CHEXA": "HEXA", "CPENTA": "PENTA"}.get(kind, kind)
+            if node_kind == "NODE" else kind
+        )
+        if (fields["type"] != expected_raw_type
+                or _positive_id(fields["EID"], f"{solid_kind} {ident} EID") != ident
+                or _positive_id(fields["PID"], f"{solid_kind} {ident} PID") != property_id
                 or raw.get("part_id") != part_id):
-            raise RuntimeError(f"SOLID {ident} raw card binding is invalid")
-        raw_nodes = [_positive_id(fields[f"G{i}"], f"SOLID {ident} G{i}") for i in range(1, arity+1)]
+            raise RuntimeError(f"{solid_kind} {ident} raw card binding is invalid")
+        raw_nodes = [
+            _positive_id(fields[f"{node_prefix}{i}"], f"{solid_kind} {ident} {node_prefix}{i}")
+            for i in range(1, arity+1)
+        ]
         if raw_nodes != node_ids:
             raise RuntimeError(f"SOLID {ident} capture differs from its raw connectivity")
         element_ids.append(ident)
@@ -279,6 +358,12 @@ def audit_changes(
     part_aggregate,
     expected_volume,
     expected_mass,
+    node_kind="GRID",
+    solid_kind="SOLID",
+    solid_property_kind="PSOLID",
+    native_default_fields=None,
+    node_identity_field=None,
+    node_coordinate_fields=None,
 ):
     """Prove one existing Map Block was filled within the declared write scope.
 
@@ -290,6 +375,22 @@ def audit_changes(
     property_id = _positive_id(property_id, "property_id")
     expected_volume = _finite(expected_volume, "expected_volume")
     expected_mass = _finite(expected_mass, "expected_mass")
+    if node_kind not in ("GRID", "NODE"):
+        raise ValueError("node_kind must be GRID or NODE")
+    if solid_kind not in ("SOLID", "ELEMENT_SOLID"):
+        raise ValueError("solid_kind must be SOLID or ELEMENT_SOLID")
+    if solid_property_kind not in ("PSOLID", "SOLID_SECTION", "SECTION_SOLID"):
+        raise ValueError("solid_property_kind must be PSOLID, SOLID_SECTION, or SECTION_SOLID")
+    if native_default_fields is None:
+        if node_kind != "GRID":
+            raise ValueError("NODE audit requires explicit native_default_fields")
+        native_default_fields = {"CD": 0, "PS": 0, "SEID": 0}
+    if (
+        type(native_default_fields) is not dict
+        or not native_default_fields
+        or any(type(name) is not str or not name for name in native_default_fields)
+    ):
+        raise ValueError("native_default_fields must be a non-empty field mapping")
     if expected_volume <= 0 or expected_mass <= 0:
         raise ValueError("expected physical volume and mass must be positive")
     if type(solid_ids) not in (list, tuple) or not solid_ids:
@@ -304,17 +405,21 @@ def audit_changes(
     if old.keys() - new.keys():
         raise RuntimeError("Map Block fill removed original entities")
     additions = new.keys() - old.keys()
-    if any(kind not in ("GRID", "SOLID") for kind, _ in additions):
-        raise RuntimeError("Map Block fill added an entity outside GRID/SOLID")
-    new_solid_ids = {ident for kind, ident in additions if kind == "SOLID"}
-    new_grid_ids = {ident for kind, ident in additions if kind == "GRID"}
+    if any(kind not in (node_kind, solid_kind) for kind, _ in additions):
+        raise RuntimeError(
+            f"Map Block fill added an entity outside {node_kind}/{solid_kind}"
+        )
+    new_solid_ids = {ident for kind, ident in additions if kind == solid_kind}
+    new_node_ids = {ident for kind, ident in additions if kind == node_kind}
     if new_solid_ids != expected_solid_set:
         raise RuntimeError("actual new SOLIDs differ from solid_ids")
 
-    old_grids = _grid_rows(before, old, "before")
-    new_grids = _grid_rows(after, new, "after")
-    if any(new_grids.get(ident) != row for ident, row in old_grids.items()):
-        raise RuntimeError("Map Block fill changed an original GRID summary or raw coordinate")
+    old_nodes = _node_rows(before, old, "before", node_kind)
+    new_nodes = _node_rows(after, new, "after", node_kind)
+    if any(new_nodes.get(ident) != row for ident, row in old_nodes.items()):
+        raise RuntimeError(
+            f"Map Block fill changed an original {node_kind} summary or raw card"
+        )
     cad_hash = before.get("cad_sha256")
     if (type(cad_hash) is not str or re.fullmatch(r"[0-9a-f]{64}", cad_hash) is None
             or cad_hash != after.get("cad_sha256")):
@@ -326,10 +431,12 @@ def audit_changes(
         raise RuntimeError("Map Block fill changed protected snapshot metadata")
 
     part_key = ("ANSAPART", part_id)
-    property_key = ("PSOLID", property_id)
+    property_key = (solid_property_kind, property_id)
     volume_key = ("VOLUME", volume_id)
     if part_key not in old or property_key not in old or volume_key not in old:
-        raise ValueError("target Part, PSOLID, and existing VOLUME must all exist before fill")
+        raise ValueError(
+            f"target Part, {solid_property_kind}, and existing VOLUME must all exist before fill"
+        )
     map_blocks = [key for key, row in old.items()
                   if key[0] == "VOLUME" and row["fields"].get("Type") == "Map Block"]
     if map_blocks != [volume_key]:
@@ -347,13 +454,19 @@ def audit_changes(
     if after_edit < before_edit:
         raise RuntimeError("ANSAPART Last Edit moved backwards")
 
-    property_fields = _required_card(old[property_key], ("PID", "Num.Elem"), "PSOLID")
-    after_property_fields = _required_card(new[property_key], ("PID", "Num.Elem"), "PSOLID")
-    if (_positive_id(property_fields["PID"], "PSOLID PID") != property_id
-            or _positive_id(after_property_fields["PID"], "PSOLID PID") != property_id
-            or _count(property_fields["Num.Elem"], "before PSOLID Num.Elem") != 0
-            or _count(after_property_fields["Num.Elem"], "after PSOLID Num.Elem") != len(expected_solid_ids)):
-        raise RuntimeError("target PSOLID Num.Elem or identity does not match the new SOLID inventory")
+    property_fields = _required_card(
+        old[property_key], ("PID", "Num.Elem"), solid_property_kind
+    )
+    after_property_fields = _required_card(
+        new[property_key], ("PID", "Num.Elem"), solid_property_kind
+    )
+    if (_positive_id(property_fields["PID"], f"{solid_property_kind} PID") != property_id
+            or _positive_id(after_property_fields["PID"], f"{solid_property_kind} PID") != property_id
+            or _count(property_fields["Num.Elem"], f"before {solid_property_kind} Num.Elem") != 0
+            or _count(after_property_fields["Num.Elem"], f"after {solid_property_kind} Num.Elem") != len(expected_solid_ids)):
+        raise RuntimeError(
+            f"target {solid_property_kind} Num.Elem or identity does not match the new SOLID inventory"
+        )
 
     volume_fields = _required_card(
         old[volume_key],
@@ -386,18 +499,30 @@ def audit_changes(
         raise RuntimeError("target VOLUME Hexas count differs from the new SOLID inventory")
 
     output_solid_ids, output_nodes = _output_mesh(
-        output, new, new_grid_ids, volume_id, part_id, property_id
+        output,
+        new,
+        new_node_ids,
+        volume_id,
+        part_id,
+        property_id,
+        node_kind=node_kind,
+        solid_kind=solid_kind,
+        native_default_fields=native_default_fields,
+        node_identity_field=node_identity_field,
+        node_coordinate_fields=node_coordinate_fields,
     )
     if output_solid_ids != expected_solid_set:
         raise RuntimeError("captured native SOLID IDs differ from the actual additions")
     if type(output.get("nodes")) is not list or not output_nodes:
-        raise RuntimeError("captured native SOLID mesh has no GRID nodes")
+        raise RuntimeError(f"captured native SOLID mesh has no {node_kind} nodes")
     for name in ("Grids", "Internal grids"):
         if _count(volume_fields[name], "before VOLUME " + name) != 0:
             raise RuntimeError(f"target VOLUME {name} count was nonzero before fill")
     if (_count(after_volume_fields["Grids"], "after VOLUME Grids") != len(output_nodes)
-            or _count(after_volume_fields["Internal grids"], "after VOLUME Internal grids") != len(new_grid_ids)):
-        raise RuntimeError("target VOLUME GRID counts differ from the captured native mesh")
+            or _count(after_volume_fields["Internal grids"], "after VOLUME Internal grids") != len(new_node_ids)):
+        raise RuntimeError(
+            f"target VOLUME {node_kind} counts differ from the captured native mesh"
+        )
     if new[volume_key].get("solid_ids") != sorted(expected_solid_set):
         raise RuntimeError("target VOLUME membership does not equal every new SOLID")
 
@@ -430,51 +555,90 @@ def audit_changes(
         raise ValueError("after snapshot cannot be hashed as complete finite JSON") from exc
     return {
         "new_solid_ids": sorted(new_solid_ids),
-        "new_grid_ids": sorted(new_grid_ids),
+        "solid_kind": solid_kind,
+        "new_node_ids": sorted(new_node_ids),
+        "new_grid_ids": sorted(new_node_ids) if node_kind == "GRID" else [],
         "filled_volume_id": volume_id,
         "after_scope_sha256": hashlib.sha256(encoded).hexdigest(),
         "scope_verified": True,
         "solid_count": len(new_solid_ids),
-        "captured_grid_count": len(output_nodes),
+        "captured_node_count": len(output_nodes),
+        "captured_grid_count": len(output_nodes) if node_kind == "GRID" else 0,
     }
 
 
 def _captured_node_ids(output, label):
     if type(output) is not dict or type(output.get("nodes")) is not list:
-        raise ValueError(f"{label} lacks a complete captured GRID list")
+        raise ValueError(f"{label} lacks a complete captured node list")
     if any(type(node) is not dict for node in output["nodes"]):
-        raise ValueError(f"{label} contains a malformed captured GRID")
+        raise ValueError(f"{label} contains a malformed captured node")
     return {
-        _positive_id(node.get("id"), f"{label} captured GRID ID")
+        _positive_id(node.get("id"), f"{label} captured node ID")
         for node in output["nodes"]
     }
 
 
-def _solid_inventory_by_property(scope, label):
+def _solid_inventory_by_property(scope, label, solid_kind="SOLID"):
     counts = {}
     for (kind, ident), row in scope.items():
-        if kind != "SOLID":
+        if kind != solid_kind:
             continue
-        fields = _required_card(row, ("EID", "PID"), f"{label} SOLID {ident}")
-        if _positive_id(fields["EID"], f"{label} SOLID {ident} EID") != ident:
-            raise RuntimeError(f"{label} SOLID {ident} raw EID does not match its identity")
-        property_id = _positive_id(fields["PID"], f"{label} SOLID {ident} PID")
+        fields = _required_card(row, ("EID", "PID"), f"{label} {solid_kind} {ident}")
+        if _positive_id(fields["EID"], f"{label} {solid_kind} {ident} EID") != ident:
+            raise RuntimeError(
+                f"{label} {solid_kind} {ident} raw EID does not match its identity"
+            )
+        property_id = _positive_id(
+            fields["PID"], f"{label} {solid_kind} {ident} PID"
+        )
         counts[property_id] = counts.get(property_id, 0) + 1
     return counts
 
 
-def audit_many_changes(before, after, *, blocks, part_aggregate, allow_penta=False):
+def audit_many_changes(
+    before,
+    after,
+    *,
+    blocks,
+    part_aggregate,
+    allow_penta=False,
+    node_kind="GRID",
+    solid_kind="SOLID",
+    solid_property_kind="PSOLID",
+    native_default_fields=None,
+    node_identity_field=None,
+    node_coordinate_fields=None,
+):
     """Prove several existing, empty Map Blocks were filled within their scopes.
 
     Every block uses the existing ``capture_mesh`` format accepted by
-    :func:`_output_mesh`. All selected blocks must belong to one Part. Existing
-    entities and GRID cards are protected; only selected VOLUMEs, the selected
-    Part aggregate fields, and the affected PSOLID element counts may change.
-    ``allow_penta=True`` additionally accepts linear CPENTA and checks its
-    separate native Pentas count. The default remains CHEXA-only.
+    :func:`_output_mesh`. All selected blocks must belong to one Part and one
+    deck-specific entity family. Existing entities and node cards are protected;
+    only selected VOLUMEs, the selected Part aggregate fields, and the affected
+    solid-property element counts may change. ``allow_penta=True`` additionally
+    accepts linear CPENTA and checks its separate native Pentas count. The
+    default remains NASTRAN CHEXA-only for the annular workflow.
     """
     if type(allow_penta) is not bool:
         raise ValueError("allow_penta must be a boolean")
+    if node_kind not in ("GRID", "NODE"):
+        raise ValueError("node_kind must be GRID or NODE")
+    if solid_kind not in ("SOLID", "ELEMENT_SOLID"):
+        raise ValueError("solid_kind must be SOLID or ELEMENT_SOLID")
+    if solid_property_kind not in ("PSOLID", "SOLID_SECTION", "SECTION_SOLID"):
+        raise ValueError(
+            "solid_property_kind must be PSOLID, SOLID_SECTION, or SECTION_SOLID"
+        )
+    if native_default_fields is None:
+        if node_kind != "GRID":
+            raise ValueError("NODE audit requires explicit native_default_fields")
+        native_default_fields = {"CD": 0, "PS": 0, "SEID": 0}
+    if (
+        type(native_default_fields) is not dict
+        or not native_default_fields
+        or any(type(name) is not str or not name for name in native_default_fields)
+    ):
+        raise ValueError("native_default_fields must be a non-empty field mapping")
     if type(blocks) is not list or not blocks:
         raise ValueError("blocks must be a non-empty list")
 
@@ -483,15 +647,23 @@ def audit_many_changes(before, after, *, blocks, part_aggregate, allow_penta=Fal
     if old.keys() - new.keys():
         raise RuntimeError("multi-Map Block fill removed original entities")
     additions = new.keys() - old.keys()
-    if any(kind not in ("GRID", "SOLID") for kind, _ in additions):
-        raise RuntimeError("multi-Map Block fill added an entity outside GRID/SOLID")
-    new_solid_ids = {ident for kind, ident in additions if kind == "SOLID"}
-    new_grid_ids = {ident for kind, ident in additions if kind == "GRID"}
+    if any(kind not in (node_kind, solid_kind) for kind, _ in additions):
+        raise RuntimeError(
+            f"multi-Map Block fill added an entity outside {node_kind}/{solid_kind}"
+        )
+    new_solid_ids = {
+        ident for kind, ident in additions if kind == solid_kind
+    }
+    new_node_ids = {
+        ident for kind, ident in additions if kind == node_kind
+    }
 
-    old_grids = _grid_rows(before, old, "before")
-    new_grids = _grid_rows(after, new, "after")
-    if any(new_grids.get(ident) != row for ident, row in old_grids.items()):
-        raise RuntimeError("multi-Map Block fill changed an original GRID summary or raw coordinate")
+    old_nodes = _node_rows(before, old, "before", node_kind)
+    new_nodes = _node_rows(after, new, "after", node_kind)
+    if any(new_nodes.get(ident) != row for ident, row in old_nodes.items()):
+        raise RuntimeError(
+            f"multi-Map Block fill changed an original {node_kind} summary or raw card"
+        )
     cad_hash = before.get("cad_sha256")
     if (type(cad_hash) is not str or re.fullmatch(r"[0-9a-f]{64}", cad_hash) is None
             or cad_hash != after.get("cad_sha256")):
@@ -561,24 +733,47 @@ def audit_many_changes(before, after, *, blocks, part_aggregate, allow_penta=Fal
     if part_key not in old:
         raise ValueError("the selected Part must exist before fill")
 
-    before_solid_counts = _solid_inventory_by_property(old, "before")
-    after_solid_counts = _solid_inventory_by_property(new, "after")
+    before_solid_counts = _solid_inventory_by_property(
+        old, "before", solid_kind
+    )
+    after_solid_counts = _solid_inventory_by_property(
+        new, "after", solid_kind
+    )
     selected_properties = set(new_solids_by_property)
     for property_id in selected_properties:
-        property_key = ("PSOLID", property_id)
+        property_key = (solid_property_kind, property_id)
         if property_key not in old:
-            raise ValueError("each selected PSOLID must exist before fill")
-        before_fields = _required_card(old[property_key], ("PID", "Num.Elem"), "before PSOLID")
-        after_fields = _required_card(new[property_key], ("PID", "Num.Elem"), "after PSOLID")
+            raise ValueError(
+                f"each selected {solid_property_kind} must exist before fill"
+            )
+        before_fields = _required_card(
+            old[property_key], ("PID", "Num.Elem"),
+            f"before {solid_property_kind}",
+        )
+        after_fields = _required_card(
+            new[property_key], ("PID", "Num.Elem"),
+            f"after {solid_property_kind}",
+        )
         before_count = before_solid_counts.get(property_id, 0)
         expected_after_count = before_count + new_solids_by_property[property_id]
-        if (_positive_id(before_fields["PID"], "before PSOLID PID") != property_id
-                or _positive_id(after_fields["PID"], "after PSOLID PID") != property_id
-                or _count(before_fields["Num.Elem"], "before PSOLID Num.Elem") != before_count
+        if (_positive_id(
+                before_fields["PID"], f"before {solid_property_kind} PID"
+            ) != property_id
+                or _positive_id(
+                    after_fields["PID"], f"after {solid_property_kind} PID"
+                ) != property_id
+                or _count(
+                    before_fields["Num.Elem"],
+                    f"before {solid_property_kind} Num.Elem",
+                ) != before_count
                 or after_solid_counts.get(property_id, 0) != expected_after_count
-                or _count(after_fields["Num.Elem"], "after PSOLID Num.Elem") != expected_after_count):
+                or _count(
+                    after_fields["Num.Elem"],
+                    f"after {solid_property_kind} Num.Elem",
+                ) != expected_after_count):
             raise RuntimeError(
-                "PSOLID identity or Num.Elem differs from the complete before/after SOLID inventory"
+                f"{solid_property_kind} identity or Num.Elem differs from the "
+                "complete before/after SOLID inventory"
             )
 
     aggregate = _aggregate_values(part_aggregate, part_id)
@@ -593,8 +788,8 @@ def audit_many_changes(before, after, *, blocks, part_aggregate, allow_penta=Fal
     if after_edit < before_edit:
         raise RuntimeError("ANSAPART Last Edit moved backwards")
 
-    before_grid_ids = set(old_grids)
-    assigned_new_grids = set()
+    before_node_ids = set(old_nodes)
+    assigned_new_nodes = set()
     output_node_ids = set()
     block_results = []
     for block in parsed_blocks:
@@ -646,20 +841,29 @@ def audit_many_changes(before, after, *, blocks, part_aggregate, allow_penta=Fal
                 raise RuntimeError("selected VOLUME contains non-HEXA elements")
 
         captured_node_ids = _captured_node_ids(block["output"], f"VOLUME:{volume_id}")
-        block_new_grid_ids = captured_node_ids - before_grid_ids
+        block_new_node_ids = captured_node_ids - before_node_ids
         output_solid_ids, node_map = _output_mesh(
-            block["output"], new, block_new_grid_ids, volume_id, part_id, property_id,
+            block["output"], new, block_new_node_ids, volume_id, part_id, property_id,
+            node_kind=node_kind, solid_kind=solid_kind,
+            native_default_fields=native_default_fields,
+            node_identity_field=node_identity_field,
+            node_coordinate_fields=node_coordinate_fields,
             allow_penta=allow_penta,
         )
         if output_solid_ids != block["solid_ids"]:
             raise RuntimeError(f"VOLUME:{volume_id} output SOLIDs differ from its declared IDs")
-        if not (set(node_map) & before_grid_ids):
-            raise RuntimeError(f"VOLUME:{volume_id} output has no pre-existing boundary GRID")
-        if assigned_new_grids.intersection(block_new_grid_ids):
-            raise RuntimeError("a new GRID is used as an internal node by multiple selected blocks")
-        assigned_new_grids.update(block_new_grid_ids)
+        if not (set(node_map) & before_node_ids):
+            raise RuntimeError(
+                f"VOLUME:{volume_id} output has no pre-existing boundary node"
+            )
+        if assigned_new_nodes.intersection(block_new_node_ids):
+            raise RuntimeError(
+                "a new node is used as an internal node by multiple selected blocks"
+            )
+        assigned_new_nodes.update(block_new_node_ids)
         output_node_ids.update(node_map)
-        internal_count = len(block_new_grid_ids)
+        internal_count = len(block_new_node_ids)
+        boundary_node_ids = set(node_map) & before_node_ids
         element_counts = Counter(e["type"] for e in block["output"]["elements"])
         if (_count(after_volume_fields["Hexas"], "after VOLUME Hexas") != element_counts["CHEXA"]
                 or _count(after_volume_fields["Pentas"], "after VOLUME Pentas") != element_counts["CPENTA"]
@@ -676,21 +880,31 @@ def audit_many_changes(before, after, *, blocks, part_aggregate, allow_penta=Fal
             "volume_id": volume_id,
             "property_id": property_id,
             "new_solid_ids": sorted(output_solid_ids),
-            "new_grid_ids": sorted(block_new_grid_ids),
-            "boundary_grid_ids": sorted(set(node_map) & before_grid_ids),
-            "captured_grid_count": len(node_map),
+            "new_node_ids": sorted(block_new_node_ids),
+            "new_grid_ids": (
+                sorted(block_new_node_ids) if node_kind == "GRID" else []
+            ),
+            "boundary_node_ids": sorted(boundary_node_ids),
+            "boundary_grid_ids": (
+                sorted(boundary_node_ids) if node_kind == "GRID" else []
+            ),
+            "captured_node_count": len(node_map),
+            "captured_grid_count": len(node_map) if node_kind == "GRID" else 0,
+            "internal_node_count": internal_count,
             "internal_grid_count": internal_count,
         })
 
-    if assigned_new_grids != new_grid_ids:
-        raise RuntimeError("new GRID inventory differs from the disjoint per-block output nodes")
+    if assigned_new_nodes != new_node_ids:
+        raise RuntimeError(
+            "new node inventory differs from the disjoint per-block output nodes"
+        )
 
     for key in old:
         if key == part_key:
             allowed = (*_PART_FIELDS, "Last Edit")
             before_row = _without_allowed_fields(old[key], allowed)
             after_row = _without_allowed_fields(new[key], allowed)
-        elif key[0] == "PSOLID" and key[1] in selected_properties:
+        elif key[0] == solid_property_kind and key[1] in selected_properties:
             before_row = _without_allowed_fields(old[key], ("Num.Elem",))
             after_row = _without_allowed_fields(new[key], ("Num.Elem",))
         elif key[0] == "VOLUME" and key[1] in selected_volumes:
@@ -709,11 +923,17 @@ def audit_many_changes(before, after, *, blocks, part_aggregate, allow_penta=Fal
         raise ValueError("after snapshot cannot be hashed as complete finite JSON") from exc
     return {
         "new_solid_ids": sorted(new_solid_ids),
-        "new_grid_ids": sorted(new_grid_ids),
+        "node_type": node_kind,
+        "solid_kind": solid_kind,
+        "new_node_ids": sorted(new_node_ids),
+        "new_grid_ids": sorted(new_node_ids) if node_kind == "GRID" else [],
         "filled_volume_ids": sorted(selected_volumes),
         "block_results": block_results,
         "after_scope_sha256": hashlib.sha256(encoded).hexdigest(),
         "scope_verified": True,
         "solid_count": len(new_solid_ids),
-        "captured_grid_count": len(output_node_ids),
+        "captured_node_count": len(output_node_ids),
+        "captured_grid_count": (
+            len(output_node_ids) if node_kind == "GRID" else 0
+        ),
     }

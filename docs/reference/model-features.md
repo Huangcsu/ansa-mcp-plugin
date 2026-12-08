@@ -1,6 +1,6 @@
 # ANSA 原生 Feature 查询与识别
 
-`ansa_model_features_status` 和 `ansa_model_features_list` 读取数据库中已有的原生 Feature。两个工具限当前 NASTRAN deck 和显式 Part 范围，在所属 ANSA 主线程执行，复用任务、模型上下文及 Journal。查询不调用 `recognize/clear/update`，不修改 Part Treatment、网格设置、可见性或几何。空清单不能证明几何中没有孔或圆角。
+`ansa_model_features_status` 和 `ansa_model_features_list` 读取数据库中已有的原生 Feature。两个工具读取当前活动 deck 的显式 Part。可选关联证据支持 NASTRAN、ABAQUS 和 LS-DYNA，在所属 ANSA 主线程执行，复用任务、模型上下文及 Journal。查询不调用 `recognize/clear/update`，不修改 Part Treatment、网格设置、可见性或几何。空清单不能证明几何中没有孔或圆角。
 
 两个工具都提供 `operation_id`、`expected_target`、`expected_model`、`deck`、`part_ids` 和 `ttl_seconds`。Part 范围为 1 至 100 个唯一正整数 ANSAPART ID，不支持 `all/visible`。`ttl_seconds` 默认 300。缺失 Part、错误 deck 或非法范围在构造 `FeatureHandler` 前拒绝。公共身份和任务状态见[任务与 API](tasks-api.md)。
 
@@ -101,7 +101,7 @@ contents 含 SHELL 时，首批只接受同 Part 且被直接 FACE 宏完整覆�
 
 ### 前置范围与计划
 
-使用显式 NASTRAN Part。默认 `cad` 要求所选 Part 含 CAD FACE 且没有 FE 单元。`shell_mesh` 要求所选 Part 没有 CAD FACE、至少有一个 SHELL 且所有单元均为 SHELL。组外既有模型实体始终纳入保护。对于依赖正确法向的三维孔、三维翻边和凹凸判定，输入应使用已正确定向的几何。识别操作验证现有 Feature 的卡片、归属和原生成员。ANSA 2026.1.0 的 Python 识别会清除目标 Part 中未启用的类别，因此计划、写入以及备份后的前置条件检查会拒绝遗漏已有类别的请求。
+在 NASTRAN、ABAQUS 或 LS-DYNA 中使用显式 Part。默认 `cad` 要求所选 Part 含 CAD FACE 且无 FE 单元。`shell_mesh` 要求所选 Part 无 CAD FACE，至少有一个壳单元且所有单元均为壳单元。组外既有模型实体始终纳入保护。对于依赖正确法向的三维孔、三维翻边和凹凸判定，输入应使用已正确定向的几何。识别操作验证现有 Feature 的卡片、归属和原生成员。ANSA 2026.1.0 的 Python 识别会清除目标 Part 中未启用的类别，因此计划、写入以及备份后的前置条件检查会拒绝遗漏已有类别的请求。
 
 [Ribs 2D 与 Fasteners 真机补验](../acceptance.md#2026-11-18-ribs-2d-与-fasteners-真机补验)记录了不同输入的原生行为。独立紧固件可以在提供 DM `common` 条目的情况下得到原生 `FASTENER FEATURE`，该夹具的公开 apply 在原生识别后的面域回读失败，模型可能已有变化。Fasteners 的公开 MCP 修复和验收暂缓。
 

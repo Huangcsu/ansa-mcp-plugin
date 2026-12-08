@@ -1,4 +1,4 @@
-"""MCP schema for guarded ABAQUS Map-volume HEXA8 meshing."""
+"""MCP schema for guarded Map-volume HEXA8 meshing."""
 
 from pathlib import Path
 import json
@@ -55,13 +55,14 @@ BackupPath = Annotated[
 class RegionCondition(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    type: Literal["SHELL"]
+    type: Literal["SHELL", "ELEMENT_SHELL"]
     id: EntityId
     expected_fields: ExpectedFields
 
     @model_validator(mode="after")
     def _required_fields(self):
-        required = {"PID", "G1", "G2", "G3", "G4"}
+        prefix = "N" if self.type == "ELEMENT_SHELL" else "G"
+        required = {"PID", *(f"{prefix}{i}" for i in range(1, 5))}
         missing = sorted(required - self.expected_fields.keys())
         if missing:
             raise ValueError(
@@ -83,7 +84,7 @@ class PropertyCondition(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     deck: Deck
-    type: Literal["SOLID_SECTION"]
+    type: Literal["PSOLID", "SOLID_SECTION", "SECTION_SOLID"]
     id: EntityId
     expected_fields: ExpectedFields
 
@@ -113,7 +114,7 @@ def _check_region_scope(master, slave, round):
         total += len(values)
     if len(kinds) != 1:
         raise ValueError(
-            "master, slave and round must use SHELL entities only in this batch"
+            "master, slave and round must use the same native shell type"
         )
     if total > 400:
         raise ValueError("master, slave and round may contain at most 400 entities")
@@ -138,13 +139,14 @@ def register(server, submit):
         light_volume_representation: Annotated[bool, Field(strict=True)] = False,
         ttl_seconds: TTL = 300,
     ) -> Annotated[CallToolResult, ToolResult]:
-        """以显式 SHELL master、slave、round 区域创建并网格化 ABAQUS Map volume。
+        """以显式壳单元 master、slave、round 区域创建并网格化 Map volume。
 
-        本批仅接受 SHELL 区域，FACE 会在写前被拒绝。`steps` 与 `target_length`
+        NASTRAN 使用 SHELL/PSOLID，ABAQUS 使用 SHELL/SOLID_SECTION，LS-DYNA 使用 ELEMENT_SHELL/SECTION_SOLID。
+        壳条件提供 PID 及 G1–G4，LS-DYNA 使用 N1–N4。`steps` 与 `target_length`
         必须且只能提供一个；target_length 只支持 master/slave 平面平行且法向
         指向直扫掠轴的情形，其他几何必须使用明确 steps。核心成功条件为独立回读
         新 VOLUME 的 Type/Status/Method/Map steps/PID/Hexas/Grids/Volume，并逐项
-        核对新增 HEXA8、节点使用、SOLID_SECTION 属性以及 VOLUME 边界/实体成员。
+        核对新增八节点六面体、节点使用、实体属性以及 VOLUME 边界和实体成员。
         执行前必须保存到新的绝对 .ansa 备份；失败结果保留已取得的模型快照和
         部分效果标记，调用方须先核对原任务再决定后续写入。
         """

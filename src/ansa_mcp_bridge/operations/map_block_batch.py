@@ -149,7 +149,7 @@ def _check_filled(base, constants, deck, row, proof):
     fields = row['fields']; ids = row.get('solid_ids')
     if fields.get('State') != 'Meshed' or fields.get('Status') != 'Meshed' or fields.get('Order') != '1st' or not ids:
         raise ValueError('unselected nonempty block must be a meshed first-order MapBlock')
-    output = native.capture_mesh(base, constants, deck, ids)
+    output = native.capture_mesh(base, constants, deck, ids, allow_structured_decks=True)
     _verify_layers(proof, output)
     if (native._volume_count(fields.get('Hexas')) != len(ids)
             or native._volume_count(fields.get('Grids')) != len(output['nodes'])
@@ -164,14 +164,17 @@ def _verify_layers(proof, output):
     verification = cad_map.verify_translation(proof['source'], output, t['direction'], t['distance'], proof['steps'], cad_map.TOLERANCE)
     cad_map._close_number(verification['total_volume'], t['expected_volume'], 'filled rectangular volume')
     if {r['output_node_id'] for r in verification['node_layer_pairs'] if r['layer'] == proof['steps']} != {r['id'] for r in proof['target']['nodes']}:
-        raise RuntimeError('filled last layer changed native target CAP GRID identities')
+        raise RuntimeError('filled last layer changed native target CAP node identities')
     return verification
 
 
 def preflight(state, base, mesh, constants, params):
     from . import map_block_fill as single
     state.assert_main(); clean = normalize({k: params[k] for k in _PARAMS})
-    deck = inspection._deck(base, clean); native._check_nastran(constants, deck)
+    deck = inspection._deck(base, clean); native._check_structured_deck(constants, deck)
+    shell_kind = native._shell_kind(deck)
+    solid_kind = native._solid_kind(deck)
+    solid_property_kind = native._solid_property_kind(deck)
     context = guards._execution_context(state, deck)
     if not callable(getattr(mesh, 'VolumesRemesh', None)):
         raise NotImplementedError('native VolumesRemesh is required')
@@ -185,9 +188,11 @@ def preflight(state, base, mesh, constants, params):
     if face_ids != [e._id for e in seeds._collect(base, deck, None, 'FACE')]:
         raise ValueError('every CAD FACE must belong to the explicit native block assembly')
     shells = sorted({i for v in block['volumes'] for i in v['surface_shell_ids']})
-    if shells != [e._id for e in seeds._collect(base, deck, None, 'SHELL')] or len(shells) > 400:
-        raise ValueError('complete block boundary must cover all SHELLs within the 400-SHELL budget')
-    surface = native.capture_source(base, constants, deck, shells)
+    if shells != [e._id for e in seeds._collect(base, deck, None, shell_kind)] or len(shells) > 400:
+        raise ValueError('complete block boundary must cover all shells within the 400-element budget')
+    surface = native.capture_source(
+        base, constants, deck, shells, allow_structured_decks=True
+    )
     surface_index = cad_map._SpatialIndex(cad_map.TOLERANCE)
     for node in surface['nodes']:
         surface_index.add_unique(tuple(node['xyz']), node['id'], 'complete assembly boundary nodes')
@@ -224,8 +229,10 @@ def preflight(state, base, mesh, constants, params):
         boundary = single._boundary(base, constants, deck, sliced, seed, topology, master, slave, boundary_snapshot=surface)
         pid = native._positive_int(fields.get('PID'), 'MapBlock PID')
         if pid not in properties:
-            _, properties[pid] = native._psolid_preflight(base, deck, pid)
-        density = features._number(properties[pid]['mat1']['fields'].get('RHO'), 'MapBlock MAT1 density', True)
+            _, properties[pid] = map_block_inspection.property_preflight(base, deck, pid)
+        density = properties[pid]['density']
+        if density <= 0:
+            raise ValueError('MapBlock fill requires positive material density')
         for face in volume['face_ids']:
             r = rows[('FACE', face)]
             if r['assignments']['__part__'] != part._id or r['fields'].get('Frozen') != 'NO' or native._volume_count(r['fields'].get('Num. Volumes')) != len(layout['face_owners'][face]):
@@ -247,12 +254,12 @@ def preflight(state, base, mesh, constants, params):
                 raise ValueError('empty block native counts must be zero')
         proofs.append(proof)
         lengths.extend(features._number(rows[('CONS', i)]['fields'].get('Elem.Length'), 'CONS element length', True) for i in cons_ids)
-    if len(all_solids) != len(set(all_solids)) or sorted(all_solids) != [e._id for e in seeds._collect(base, deck, None, 'SOLID')]:
+    if len(all_solids) != len(set(all_solids)) or sorted(all_solids) != [e._id for e in seeds._collect(base, deck, None, solid_kind)]:
         raise ValueError('every existing SOLID must have exactly one verified filled block owner')
     for pid in properties:
-        old_count = sum(r['fields'].get('PID') == pid for (kind, _), r in rows.items() if kind == 'SOLID')
-        if native._volume_count(rows[('PSOLID', pid)]['fields'].get('Num.Elem')) != old_count:
-            raise ValueError('PSOLID existing count differs from protected SOLID inventory')
+        old_count = sum(r['fields'].get('PID') == pid for (kind, _), r in rows.items() if kind == solid_kind)
+        if native._volume_count(rows[(solid_property_kind, pid)]['fields'].get('Num.Elem')) != old_count:
+            raise ValueError('solid property existing count differs from protected SOLID inventory')
     if any(not math.isclose(x, lengths[0], rel_tol=1e-9) for x in lengths):
         raise ValueError('multi-block template requires one common actual boundary edge length')
     selected = [p for p in proofs if p['volume_id'] in clean['volume_ids']]
@@ -286,14 +293,24 @@ def public_plan(prepared):
 
 def _active_audit(state, base, mesh, constants, prepared, after, *, tolerance=cad_map.TOLERANCE):
     from ansa import calc
-    from . import mesh_audit, structured_boundary
+    from . import map_block_fill as single, mesh_audit, structured_boundary
     deck = prepared['clean']['deck']; rows = native._scope_map(after)
     active = {p['volume_id'] for p in prepared['proofs'] if rows[('VOLUME', p['volume_id'])].get('solid_ids')}
     solid_ids = sorted(i for ident in active for i in rows[('VOLUME', ident)]['solid_ids'])
-    output = native.capture_mesh(base, constants, deck, solid_ids)
+    output = native.capture_mesh(
+        base, constants, deck, solid_ids, allow_structured_decks=True
+    )
     owners = {f: sorted(set(ids) & active) for f, ids in prepared['layout']['face_owners'].items()}
     outer = sorted(f for f, ids in owners.items() if len(ids) == 1)
-    cad = structured_boundary.capture(base, mesh, calc, constants, deck, output, {'face_ids': outer, 'tolerance': tolerance, 'cylinders': []})
+    if native._node_kind(deck) == 'GRID':
+        cad = structured_boundary.capture(
+            base, mesh, calc, constants, deck, output,
+            {'face_ids': outer, 'tolerance': tolerance, 'cylinders': []},
+        )
+    else:
+        cad = single._structured_boundary_capture(
+            base, mesh, calc, constants, deck, output, outer, tolerance
+        )
     if cad['membership']['status'] != 'pass' or cad['projection']['status'] != 'pass':
         raise RuntimeError('active assembly CAD boundary attribution/projection failed')
     members = {r['face_id']: r for r in prepared['block']['face_membership']}
@@ -316,26 +333,41 @@ def _active_audit(state, base, mesh, constants, prepared, after, *, tolerance=ca
 
 
 def readback(state, base, mesh, constants, prepared):
-    from . import map_block_fill_audit
+    from . import map_block_fill as single, map_block_fill_audit
     deck = prepared['clean']['deck']; guards._same_context(state, deck, prepared['context'])
+    node_kind = native._node_kind(deck)
+    solid_kind = native._solid_kind(deck)
+    solid_property_kind = native._solid_property_kind(deck)
     after = cad_map._snapshot(state, base, deck); rows = native._scope_map(after)
     blocks = []; matches = []; details = []
     for p in prepared['proofs']:
         if p['volume_id'] not in prepared['clean']['volume_ids']:
             continue
-        output = native.capture_mesh(base, constants, deck, rows[('VOLUME', p['volume_id'])]['solid_ids'])
+        output = native.capture_mesh(
+            base, constants, deck, rows[('VOLUME', p['volume_id'])]['solid_ids'],
+            allow_structured_decks=True,
+        )
         verification = _verify_layers(p, output); matches.extend(verification['source_cell_matches'])
         details.append({'volume_id': p['volume_id'], 'verification': verification})
         blocks.append({k: p[k] for k in ('volume_id', 'part_id', 'property_id', 'expected_mass')} | {'solid_ids': [r['id'] for r in output['elements']], 'output': output, 'expected_volume': p['topology']['expected_volume']})
     aggregate = part_aggregates.capture(base, deck, prepared['part'], rows[('ANSAPART', prepared['part']._id)])
-    checked = map_block_fill_audit.audit_many_changes(prepared['before'], after, blocks=blocks, part_aggregate=aggregate)
+    node_identity_field, _systems, node_coordinate_fields = native._node_card(deck)
+    checked = map_block_fill_audit.audit_many_changes(
+        prepared['before'], after, blocks=blocks, part_aggregate=aggregate,
+        node_kind=node_kind, solid_kind=solid_kind,
+        solid_property_kind=solid_property_kind,
+        native_default_fields=single._native_node_defaults(deck),
+        node_identity_field=node_identity_field,
+        node_coordinate_fields=node_coordinate_fields,
+    )
     current = map_block_inspection.capture(state, base, mesh, constants, deck, prepared['block']['volume_ids'])
     if (current['face_membership'] != prepared['block']['face_membership'] or current['surface_mesh'] != prepared['block']['surface_mesh']
             or [v['caps'] for v in current['volumes']] != [v['caps'] for v in prepared['block']['volumes']]):
         raise RuntimeError('batch fill changed protected CAP/side membership or surface mesh')
     audit = _active_audit(state, base, mesh, constants, prepared, after)
     guards._same_context(state, deck, prepared['context'])
-    return {**checked, **audit, 'verification': {'source_cell_matches': matches, 'blocks': details},
+    return {**checked, **audit, 'node_type': node_kind,
+            'verification': {'source_cell_matches': matches, 'blocks': details},
             'native_part_aggregates': aggregate, 'filled_volume_ids': prepared['clean']['volume_ids'],
             'continuous_export_domain_verified': True, 'exact_native_CAD_equivalence_proven': False,
             'solid_mesh_generated': True, 'project_quality_acceptance': 'not_evaluated'}
@@ -343,8 +375,12 @@ def readback(state, base, mesh, constants, prepared):
 
 def apply_prepared(state, base, mesh, constants, params, prepared):
     clean = normalize(params, True)
+    node_kind = native._node_kind(clean['deck'])
+    solid_kind = native._solid_kind(clean['deck'])
     result = {'ok': False, 'scope_verified': False, 'api_called': False, 'possible_effects': False,
-              'plan_sha256': prepared['plan_sha256'], 'new_solid_ids': [], 'new_grid_ids': [], 'filled_volume_ids': clean['volume_ids']}
+              'plan_sha256': prepared['plan_sha256'], 'new_solid_ids': [],
+              'node_type': node_kind, 'new_node_ids': [], 'new_grid_ids': [],
+              'solid_kind': solid_kind, 'filled_volume_ids': clean['volume_ids']}
     try:
         if clean['expected_plan_sha256'] != prepared['plan_sha256'] or {k: clean[k] for k in _PARAMS} != prepared['clean']:
             raise ValueError('multi-block fill plan/parameters changed')
@@ -370,6 +406,12 @@ def apply_prepared(state, base, mesh, constants, params, prepared):
             guards._same_context(state, clean['deck'], prepared['context'])
             after = cad_map._snapshot(state, base, clean['deck'])
             added = native._scope_map(after).keys()-native._scope_map(prepared['before']).keys()
-            result.update(new_solid_ids=sorted(i for k, i in added if k == 'SOLID'), new_grid_ids=sorted(i for k, i in added if k == 'GRID'))
+            result.update(
+                new_solid_ids=sorted(i for k, i in added if k == solid_kind),
+                new_node_ids=sorted(i for k, i in added if k == node_kind),
+            )
+            result['new_grid_ids'] = (
+                result['new_node_ids'] if node_kind == 'GRID' else []
+            )
         except Exception as read_error:result['observation_error'] = str(read_error)
     return result

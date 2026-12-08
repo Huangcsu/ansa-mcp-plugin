@@ -1,4 +1,4 @@
-"""Guarded NASTRAN meshing of one existing, axis-aligned box volume."""
+"""Guarded deck-adapted meshing of one existing, axis-aligned box volume."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from pathlib import Path
 
 from ansa_mcp_shared.framing import MAX_FRAME_BYTES
 
+from ..deck_adapter import mesh_cards
 from . import _model_save, _save_path, entity_catalog as catalog, model_files
 
 
@@ -24,9 +25,6 @@ _VOLUME_REL_TOL = 1e-8
 _TETRA_REL_TOL = 1e-12
 
 _EXPECTED_VOLUME_FIELDS = frozenset({"PID", "Type", "Order", "Status", "Frozen"})
-_GRID_REQUIRED_FIELDS = ("NID", "CP", "X1", "X2", "X3", "CD", "PS", "SEID")
-_FACE_NODE_FIELDS = ("G1", "G2", "G3", "G4")
-_SOLID_NODE_FIELDS = ("G1", "G2", "G3", "G4", "G5")
 _DERIVED_CARD_FIELDS = frozenset({"numelem"})
 _VOLUME_DERIVED_FIELDS = frozenset({
     "type", "order", "status", "volume", "mass", "grids", "internalgrids",
@@ -68,6 +66,62 @@ def _encoded(value):
 
 def _field_key(name):
     return "".join(char.casefold() for char in name if char.isalnum())
+
+
+def _node_required_fields(cards):
+    return tuple(dict.fromkeys((
+        cards.node_id_field,
+        *cards.basic_coordinate_fields,
+        *cards.xyz_fields,
+        *cards.perimeter_constraint_fields,
+    )))
+
+
+def _node_fields(cards, count):
+    return tuple(f"{cards.connectivity_prefix}{index}" for index in range(1, count + 1))
+
+
+def _shell_node_fields(cards):
+    return _node_fields(cards, 4)
+
+
+def _solid_node_fields(cards):
+    return _node_fields(cards, 5)
+
+
+def _canonical_shell_kind(value, cards):
+    if type(value) is not str:
+        return ""
+    kind = value.strip().upper()
+    if cards.named_element_shapes and kind == "QUAD":
+        return "CQUAD4"
+    return kind
+
+
+def _canonical_solid_kind(value):
+    if type(value) is not str:
+        return ""
+    kind = value.strip().upper()
+    if kind in {"TETRA", "CTETRA"}:
+        return "TETRA"
+    if kind in {"PYRAMID", "CPYRAM"}:
+        return "PYRAMID"
+    return kind
+
+
+def _solid_id_field(_cards):
+    # ANSA exposes EID for solid cards in the three supported decks.
+    return "EID"
+
+
+def _valid_new_mesh_setting(name, value):
+    if name == "Criterion":
+        return (
+            type(value) is str
+            and bool(value.strip())
+            and "aspect ratio" in value.casefold()
+        )
+    return catalog._strict_equal(value, _NEW_MESH_SETTINGS[name])
 
 
 def _snapshot_digest(snapshot):
@@ -261,7 +315,7 @@ def _card_rows(base, deck, pairs, label, *, omit_derived=False):
     return rows
 
 
-def _capture_snapshot(base, deck, volume_id, expected_shell_ids):
+def _capture_snapshot(base, deck, volume_id, expected_shell_ids, cards):
     """Capture actual boundary membership; expectation checks must preserve this evidence."""
     all_pairs = _collect(base, deck, "__ALL_ENTITIES__")
     if len(all_pairs) > _MAX_MODEL_ENTITIES:
@@ -270,14 +324,24 @@ def _capture_snapshot(base, deck, volume_id, expected_shell_ids):
     all_keys = {(item["type"], item["id"]) for item in all_refs}
 
     fe_pairs = _collect(base, deck, "__ELEMENTS__")
-    shell_pairs = _collect(base, deck, "SHELL", expected_type="SHELL")
-    grid_pairs = _collect(base, deck, "GRID", expected_type="GRID")
+    shell_pairs = _collect(
+        base, deck, cards.shell_type, expected_type=cards.shell_type
+    )
+    grid_pairs = _collect(
+        base, deck, cards.node_type, expected_type=cards.node_type
+    )
     volume_pairs = _collect(base, deck, "VOLUME", expected_type="VOLUME")
     property_pairs = _collect(base, deck, "__PROPERTIES__")
     material_pairs = _collect(base, deck, "__MATERIALS__")
-    psolid_pairs = _collect(base, deck, "PSOLID", expected_type="PSOLID")
-    mat1_pairs = _collect(base, deck, "MAT1", expected_type="MAT1")
-    solid_pairs = _collect(base, deck, "SOLID", expected_type="SOLID")
+    psolid_pairs = _collect(
+        base, deck, cards.solid_property, expected_type=cards.solid_property
+    )
+    mat1_pairs = _collect(
+        base, deck, cards.material_type, expected_type=cards.material_type
+    )
+    solid_pairs = _collect(
+        base, deck, cards.solid_type, expected_type=cards.solid_type
+    )
 
     categories = (fe_pairs, shell_pairs, grid_pairs, volume_pairs, property_pairs,
                   material_pairs, psolid_pairs, mat1_pairs, solid_pairs)
@@ -293,32 +357,50 @@ def _capture_snapshot(base, deck, volume_id, expected_shell_ids):
         raise LookupError(f"VOLUME {volume_id} is absent or ambiguous in the current model")
     volume_entity, volume_reference = selected_volumes[0]
 
-    boundary_entities = base.CollectEntities(deck, volume_entity, "SHELL")
+    boundary_entities = base.CollectEntities(
+        deck, volume_entity, cards.shell_type
+    )
     if type(boundary_entities) not in (list, tuple):
-        raise RuntimeError("CollectEntities(deck, volume, 'SHELL') did not return a shell list")
+        raise RuntimeError(
+            f"CollectEntities(deck, volume, {cards.shell_type!r}) "
+            "did not return a shell list"
+        )
     if len(boundary_entities) > _MAX_SHELL_IDS:
         raise ValueError(f"VOLUME boundary exceeds the {_MAX_SHELL_IDS}-shell limit")
     boundary_refs = []
     boundary_seen = set()
     for entity in boundary_entities:
-        reference = catalog._entity_reference(base, deck, entity, "SHELL")
+        reference = catalog._entity_reference(
+            base, deck, entity, cards.shell_type
+        )
         key = (reference["type"], reference["id"])
         if key in boundary_seen:
-            raise RuntimeError("VOLUME boundary collection contains duplicate SHELL identities")
+            raise RuntimeError(
+                "VOLUME boundary collection contains duplicate "
+                f"{cards.shell_type} identities"
+            )
         boundary_seen.add(key)
         boundary_refs.append(reference)
     boundary_refs.sort(key=lambda item: item["id"])
 
-    shell_cards = _card_rows(base, deck, shell_pairs, "SHELL")
+    shell_cards = _card_rows(base, deck, shell_pairs, cards.shell_type)
     shell_ids = {row["entity"]["id"] for row in shell_cards}
     if any(reference["id"] not in shell_ids for reference in boundary_refs):
-        raise RuntimeError("VOLUME boundary SHELL is missing from the global SHELL collection")
+        raise RuntimeError(
+            f"VOLUME boundary {cards.shell_type} is missing from the global "
+            f"{cards.shell_type} collection"
+        )
 
     grid_rows = []
     for entity, reference in grid_pairs:
         grid_rows.append(_read_full_card(
-            base, deck, entity, reference, f"GRID {reference['id']}",
-            omit_derived=True, required_fields=_GRID_REQUIRED_FIELDS,
+            base,
+            deck,
+            entity,
+            reference,
+            f"{cards.node_type} {reference['id']}",
+            omit_derived=True,
+            required_fields=_node_required_fields(cards),
         ))
 
     snapshot = {
@@ -338,12 +420,19 @@ def _capture_snapshot(base, deck, volume_id, expected_shell_ids):
         ),
         "material_references": _refs(material_pairs),
         "psolid_cards": _card_rows(
-            base, deck, psolid_pairs, "PSOLID", omit_derived=True
+            base, deck, psolid_pairs, cards.solid_property, omit_derived=True
         ),
         "mat1_cards": _card_rows(
-            base, deck, mat1_pairs, "MAT1", omit_derived=True
+            base, deck, mat1_pairs, cards.material_type, omit_derived=True
         ),
-        "solid_cards": _card_rows(base, deck, solid_pairs, "SOLID"),
+        "solid_cards": _card_rows(base, deck, solid_pairs, cards.solid_type),
+        "mesh_card_types": {
+            "node": cards.node_type,
+            "shell": cards.shell_type,
+            "solid": cards.solid_type,
+            "solid_property": cards.solid_property,
+            "material": cards.material_type,
+        },
     }
     return snapshot, volume_entity
 
@@ -417,11 +506,21 @@ def _positive_int(value, label):
     return value
 
 
-def _coord(row, label):
+def _coord(row, label, cards):
     fields = row["fields"]
-    if fields.get("CP") not in (None, "", 0):
-        raise ValueError(f"{label} must use the basic NASTRAN coordinate system CP=0")
-    return tuple(_finite_number(fields[name], f"{label} {name}") for name in ("X1", "X2", "X3"))
+    for name in cards.basic_coordinate_fields:
+        value = fields.get(name)
+        if not (
+            value is None
+            or value == ""
+            or (type(value) in (int, float) and value == 0)
+        ):
+            raise ValueError(
+                f"{label} must use the basic coordinate system field {name}"
+            )
+    return tuple(
+        _finite_number(fields[name], f"{label} {name}") for name in cards.xyz_fields
+    )
 
 
 def _subtract(left, right):
@@ -444,36 +543,63 @@ def _norm(vector):
     return math.sqrt(_dot(vector, vector))
 
 
-def _validate_box(snapshot, expected_shell_ids):
+def _validate_box(snapshot, expected_shell_ids, cards):
     shell_rows = _row_map(snapshot["shell_cards"])
     grid_rows = _row_map(snapshot["grids"])
     shell_ids = sorted(expected_shell_ids)
     if len(shell_ids) != 6:
-        raise ValueError("the first volume meshing batch supports exactly six CQUAD4 faces")
+        raise ValueError(
+            "the first volume meshing batch supports exactly six quadrilateral faces"
+        )
 
     faces = []
     node_ids = set()
     for shell_id in shell_ids:
         row = shell_rows.get(shell_id)
         if row is None:
-            raise RuntimeError(f"boundary SHELL {shell_id} is absent from the full model snapshot")
+            raise RuntimeError(
+                f"boundary {cards.shell_type} {shell_id} is absent from the full model snapshot"
+            )
         fields = row["fields"]
-        if fields.get("type") != "CQUAD4":
-            raise ValueError(f"boundary SHELL {shell_id} must be a CQUAD4")
-        if fields.get("EID") != shell_id:
-            raise RuntimeError(f"boundary SHELL {shell_id} EID does not match its entity ID")
-        nodes = [_positive_int(fields[name], f"SHELL {shell_id} {name}") for name in _FACE_NODE_FIELDS]
+        shell_kind = _canonical_shell_kind(fields.get("type"), cards)
+        if shell_kind != "CQUAD4":
+            raise ValueError(
+                f"boundary {cards.shell_type} {shell_id} must be a quadrilateral"
+            )
+        if fields.get(cards.shell_id_field) != shell_id:
+            raise RuntimeError(
+                f"boundary {cards.shell_type} {shell_id} "
+                f"{cards.shell_id_field} does not match its entity ID"
+            )
+        nodes = [
+            _positive_int(fields[name], f"{cards.shell_type} {shell_id} {name}")
+            for name in _shell_node_fields(cards)
+        ]
         if len(nodes) != len(set(nodes)):
-            raise ValueError(f"boundary SHELL {shell_id} has repeated GRID IDs")
+            raise ValueError(
+                f"boundary {cards.shell_type} {shell_id} has repeated "
+                f"{cards.node_type} IDs"
+            )
         for node_id in nodes:
             if node_id not in grid_rows:
-                raise RuntimeError(f"boundary SHELL {shell_id} references missing GRID {node_id}")
+                raise RuntimeError(
+                    f"boundary {cards.shell_type} {shell_id} references missing "
+                    f"{cards.node_type} {node_id}"
+                )
         faces.append((shell_id, nodes))
         node_ids.update(nodes)
 
     if len(node_ids) != 8:
-        raise ValueError("six CQUAD4 faces must use exactly eight distinct box-corner GRID IDs")
-    coords = {node_id: _coord(grid_rows[node_id], f"GRID {node_id}") for node_id in node_ids}
+        raise ValueError(
+            "six quadrilateral faces must use exactly eight distinct box-corner "
+            f"{cards.node_type} IDs"
+        )
+    coords = {
+        node_id: _coord(
+            grid_rows[node_id], f"{cards.node_type} {node_id}", cards
+        )
+        for node_id in node_ids
+    }
     mins = tuple(min(point[axis] for point in coords.values()) for axis in range(3))
     maxs = tuple(max(point[axis] for point in coords.values()) for axis in range(3))
     dims = tuple(maxs[axis] - mins[axis] for axis in range(3))
@@ -489,17 +615,23 @@ def _validate_box(snapshot, expected_shell_ids):
         for axis in range(3):
             low, high = abs(point[axis] - mins[axis]) <= coord_tol, abs(point[axis] - maxs[axis]) <= coord_tol
             if low == high:
-                raise ValueError("boundary GRID coordinates must be the eight box corners")
+                raise ValueError(
+                    f"boundary {cards.node_type} coordinates must be the eight box corners"
+                )
             bits.append(0 if low else 1)
         key = tuple(bits)
         if key in corner_ids:
-            raise ValueError("two boundary GRID IDs occupy the same box corner")
+            raise ValueError(
+                f"two boundary {cards.node_type} IDs occupy the same box corner"
+            )
         corner_ids[key] = node_id
     expected_corners = {
         (x, y, z) for x in (0, 1) for y in (0, 1) for z in (0, 1)
     }
     if set(corner_ids) != expected_corners:
-        raise ValueError("boundary GRID coordinates do not form all eight box corners")
+        raise ValueError(
+            f"boundary {cards.node_type} coordinates do not form all eight box corners"
+        )
 
     center = tuple((mins[axis] + maxs[axis]) / 2.0 for axis in range(3))
     planes = {}
@@ -514,7 +646,10 @@ def _validate_box(snapshot, expected_shell_ids):
             if all(abs(point[axis] - maxs[axis]) <= coord_tol for point in points):
                 candidates.append((axis, 1))
         if len(candidates) != 1:
-            raise ValueError(f"boundary SHELL {shell_id} is not one axis-aligned box face")
+            raise ValueError(
+                f"boundary {cards.shell_type} {shell_id} "
+                "is not one axis-aligned box face"
+            )
         plane = candidates[0]
         if plane in planes:
             raise ValueError("the box boundary contains more than one face on a box plane")
@@ -524,16 +659,25 @@ def _validate_box(snapshot, expected_shell_ids):
         for node_id in nodes:
             corner = next((key for key, value in corner_ids.items() if value == node_id), None)
             if corner is None or corner[plane[0]] != plane[1]:
-                raise ValueError(f"boundary SHELL {shell_id} does not use the corners of its plane")
+                raise ValueError(
+                    f"boundary {cards.shell_type} {shell_id} "
+                    "does not use the corners of its plane"
+                )
             corner_sequence.append(corner)
         free_axes = [axis for axis in range(3) if axis != plane[0]]
         face_corners = {tuple(corner[axis] for axis in free_axes) for corner in corner_sequence}
         if face_corners != {(0, 0), (0, 1), (1, 0), (1, 1)}:
-            raise ValueError(f"boundary SHELL {shell_id} does not cover a rectangular box face")
+            raise ValueError(
+                f"boundary {cards.shell_type} {shell_id} "
+                "does not cover a rectangular box face"
+            )
         for index in range(4):
             left, right = corner_sequence[index], corner_sequence[(index + 1) % 4]
             if sum(a != b for a, b in zip(left, right)) != 1:
-                raise ValueError(f"boundary SHELL {shell_id} has a crossed or degenerate node order")
+                raise ValueError(
+                    f"boundary {cards.shell_type} {shell_id} "
+                    "has a crossed or degenerate node order"
+                )
             edge = tuple(sorted((nodes[index], nodes[(index + 1) % 4])))
             edge_uses.setdefault(edge, []).append(
                 (shell_id, nodes[index], nodes[(index + 1) % 4])
@@ -543,16 +687,20 @@ def _validate_box(snapshot, expected_shell_ids):
         edge_b = _subtract(points[3], points[0])
         normal = _cross(edge_a, edge_b)
         if _norm(normal) <= scale * scale * _TETRA_REL_TOL:
-            raise ValueError(f"boundary SHELL {shell_id} has zero area")
+            raise ValueError(
+                f"boundary {cards.shell_type} {shell_id} has zero area"
+            )
         outward = _subtract(
             tuple(sum(point[axis] for point in points) / 4.0 for axis in range(3)), center
         )
         if _dot(normal, outward) <= _norm(normal) * scale * _GEOMETRY_REL_TOL:
-            raise ValueError(f"boundary SHELL {shell_id} does not point outward")
+            raise ValueError(
+                f"boundary {cards.shell_type} {shell_id} does not point outward"
+            )
 
     expected_planes = {(axis, side) for axis in range(3) for side in (0, 1)}
     if set(planes) != expected_planes:
-        raise ValueError("the six CQUAD4 faces do not cover all six box planes")
+        raise ValueError("the six quadrilateral faces do not cover all six box planes")
     if len(edge_uses) != 12:
         raise ValueError("the six-face boundary does not contain exactly twelve shared edges")
     for edge, uses in edge_uses.items():
@@ -572,7 +720,7 @@ def _validate_box(snapshot, expected_shell_ids):
         reached.add(current)
         pending.extend(face_neighbors[current] - reached)
     if reached != set(shell_ids):
-        raise ValueError("the six CQUAD4 boundary faces are disconnected")
+        raise ValueError("the six quadrilateral boundary faces are disconnected")
 
     return {
         "mins": mins,
@@ -586,15 +734,21 @@ def _validate_box(snapshot, expected_shell_ids):
     }
 
 
-def _validate_preconditions(snapshot, params):
+def _validate_preconditions(snapshot, params, cards):
     if snapshot.get("complete") is not True:
         raise RuntimeError("preflight model snapshot is incomplete")
     if [item["id"] for item in snapshot["boundary_shell_references"]] != sorted(
         params["expected_shell_ids"]
     ):
-        raise ValueError("VOLUME SHELL boundary does not exactly match expected_shell_ids")
+        raise ValueError(
+            f"VOLUME {cards.shell_type} boundary does not exactly match "
+            "expected_shell_ids"
+        )
     if snapshot["solid_cards"]:
-        raise ValueError("volume meshing currently requires a model with no pre-existing SOLID entities")
+        raise ValueError(
+            "volume meshing currently requires a model with no pre-existing "
+            f"{cards.solid_type} entities"
+        )
 
     volume_rows = _row_map(snapshot["volumes"])
     volume = volume_rows.get(params["volume_id"])
@@ -618,29 +772,84 @@ def _validate_preconditions(snapshot, params):
     psolid_rows = _row_map(snapshot["psolid_cards"])
     psolid = psolid_rows.get(property_id)
     if psolid is None:
-        raise ValueError(f"VOLUME PID {property_id} does not resolve to an existing PSOLID")
+        raise ValueError(
+            f"VOLUME PID {property_id} does not resolve to an existing "
+            f"{cards.solid_property}"
+        )
     psolid_fields = psolid["fields"]
     if psolid_fields.get("PID") != property_id or "MID" not in psolid_fields:
-        raise RuntimeError(f"PSOLID {property_id} has incomplete identity or MID fields")
-    material_id = _positive_int(psolid_fields["MID"], f"PSOLID {property_id} MID")
+        raise RuntimeError(
+            f"{cards.solid_property} {property_id} has incomplete identity "
+            "or MID fields"
+        )
+    material_id = _positive_int(
+        psolid_fields["MID"], f"{cards.solid_property} {property_id} MID"
+    )
     mat1 = _row_map(snapshot["mat1_cards"]).get(material_id)
     if mat1 is None:
-        raise ValueError(f"PSOLID {property_id} MID {material_id} does not resolve to an existing MAT1")
+        raise ValueError(
+            f"{cards.solid_property} {property_id} MID {material_id} does not "
+            f"resolve to an existing {cards.material_type}"
+        )
     mat1_fields = mat1["fields"]
     if mat1_fields.get("MID") != material_id:
-        raise RuntimeError(f"MAT1 {material_id} MID does not match its entity ID")
-    if type(mat1_fields.get("DEFINED")) is not str or mat1_fields["DEFINED"].casefold() != "yes":
-        raise ValueError(f"MAT1 {material_id} must have DEFINED='YES'")
+        raise RuntimeError(
+            f"{cards.material_type} {material_id} MID does not match its entity ID"
+        )
+    defined = mat1_fields.get("DEFINED")
+    if "DEFINED" in mat1_fields:
+        if type(defined) is not str or defined.casefold() != "yes":
+            if cards.material_type == "MAT1":
+                raise ValueError(
+                    f"{cards.material_type} {material_id} must have DEFINED='YES'"
+                )
+            raise ValueError(
+                f"{cards.material_type} {material_id} must be defined"
+            )
+    elif cards.material_type == "MAT1":
+        raise ValueError(
+            f"{cards.material_type} {material_id} must have DEFINED='YES'"
+        )
+    if cards.density_field not in mat1_fields:
+        raise NotImplementedError(
+            f"{cards.material_type} {material_id} lacks required card field "
+            f"{cards.density_field}"
+        )
+    if (
+        cards.density_field == "DENS"
+        and "*DENSITY" in mat1_fields
+        and str(mat1_fields["*DENSITY"]).casefold() != "yes"
+    ):
+        raise ValueError(
+            f"{cards.material_type} {material_id} has no explicit density"
+        )
+    density = _finite_number(
+        mat1_fields[cards.density_field],
+        f"{cards.material_type} {material_id} {cards.density_field}",
+    )
+    if density <= 0:
+        raise ValueError(
+            f"{cards.material_type} {material_id} {cards.density_field} "
+            "must be positive"
+        )
     if psolid["entity"] not in snapshot["property_references"]:
-        raise RuntimeError(f"PSOLID {property_id} is absent from the complete property references")
+        raise RuntimeError(
+            f"{cards.solid_property} {property_id} is absent from the complete "
+            "property references"
+        )
     if mat1["entity"] not in snapshot["material_references"]:
-        raise RuntimeError(f"MAT1 {material_id} is absent from the complete material references")
+        raise RuntimeError(
+            f"{cards.material_type} {material_id} is absent from the complete "
+            "material references"
+        )
 
-    geometry = _validate_box(snapshot, params["expected_shell_ids"])
+    geometry = _validate_box(snapshot, params["expected_shell_ids"], cards)
     return {
         "volume": volume,
         "property_id": property_id,
         "material_id": material_id,
+        "density": density,
+        "density_field": cards.density_field,
         "geometry": geometry,
     }
 
@@ -737,10 +946,13 @@ def _volume_transition_errors(before, after, volume_id):
             if name in left_fields:
                 if name not in right_fields or not catalog._strict_equal(left_fields[name], right_fields[name]):
                     errors.append(f"existing VOLUME mesh setting {name} changed")
-            elif name in right_fields and not catalog._strict_equal(
-                right_fields[name], _NEW_MESH_SETTINGS[name]
+            elif name in right_fields and not _valid_new_mesh_setting(
+                name, right_fields[name]
             ):
-                errors.append(f"new VOLUME mesh setting {name} differs from the observed default")
+                errors.append(
+                    f"new VOLUME mesh setting {name} is not the verified "
+                    "native quality setting"
+                )
         allowed = _VOLUME_DERIVED_FIELDS | {_field_key(name) for name in _NEW_MESH_SETTINGS}
         unexpected = [name for name in right_labels if _field_key(name) not in allowed
                       and name not in left_labels]
@@ -771,11 +983,14 @@ def _validate_pyramid_base(node_ids, coords, scale, tolerance, label):
         raise ValueError(f"{label} base nodes are not coplanar")
 
 
-def _validate_mesh_topology(cells, coords, before, shell_ids):
+def _validate_mesh_topology(cells, coords, before, shell_ids, cards):
     """Require a conforming cell complex with exactly the six source faces."""
     source_shells = _row_map(before["shell_cards"])
     source_quads = {
-        shell_id: tuple(source_shells[shell_id]["fields"][name] for name in _FACE_NODE_FIELDS)
+        shell_id: tuple(
+            source_shells[shell_id]["fields"][name]
+            for name in _shell_node_fields(cards)
+        )
         for shell_id in shell_ids
     }
     source_nodes = {node for quad in source_quads.values() for node in quad}
@@ -785,7 +1000,10 @@ def _validate_mesh_topology(cells, coords, before, shell_ids):
     for entity_id, nodes in cells:
         canonical = tuple(sorted(nodes))
         if canonical in connectivity:
-            raise ValueError(f"duplicate SOLID connectivity at SOLID {entity_id}")
+            raise ValueError(
+                f"duplicate {cards.solid_type} connectivity at "
+                f"{cards.solid_type} {entity_id}"
+            )
         connectivity.add(canonical)
         origin = coords[nodes[0]]
         center = tuple(
@@ -838,8 +1056,9 @@ def _validate_mesh_topology(cells, coords, before, shell_ids):
         )
         if boundary[shell_id] not in allowed:
             raise ValueError(
-                f"new mesh exterior does not exactly cover source SHELL {shell_id} "
-                "with one quad or two triangles on a legal diagonal"
+                f"new mesh exterior does not exactly cover source "
+                f"{cards.shell_type} {shell_id} with one quad or two triangles "
+                "on a legal diagonal"
             )
 
     reached = set()
@@ -850,7 +1069,9 @@ def _validate_mesh_topology(cells, coords, before, shell_ids):
             reached.add(current)
             pending.extend(neighbors[current] - reached)
     if reached != set(neighbors):
-        raise ValueError("new SOLID entities are not connected through shared faces")
+        raise ValueError(
+            f"new {cards.solid_type} entities are not connected through shared faces"
+        )
     return {
         "interior_face_count": interior_count,
         "exterior_face_count": sum(len(faces) for faces in boundary.values()),
@@ -858,84 +1079,132 @@ def _validate_mesh_topology(cells, coords, before, shell_ids):
     }
 
 
-def _validate_new_solids(before, after, preflight, params):
+def _validate_new_solids(before, after, preflight, params, cards):
     before_solids = _row_map(before["solid_cards"])
     after_solids = _row_map(after["solid_cards"])
     if before_solids:
-        raise ValueError("pre-existing SOLID entities prevent a complete first-batch readback")
+        raise ValueError(
+            f"pre-existing {cards.solid_type} entities prevent a complete "
+            "first-batch readback"
+        )
     if not after_solids:
-        raise ValueError("VolumesMeshV created no SOLID entities")
+        raise ValueError(f"VolumesMeshV created no {cards.solid_type} entities")
 
     grid_rows = _row_map(after["grids"])
     coords = {}
 
     def coordinate(node_id):
         if node_id not in grid_rows:
-            raise RuntimeError(f"SOLID references missing GRID {node_id}")
+            raise RuntimeError(
+                f"{cards.solid_type} references missing {cards.node_type} {node_id}"
+            )
         if node_id not in coords:
-            coords[node_id] = _coord(grid_rows[node_id], f"GRID {node_id}")
+            coords[node_id] = _coord(
+                grid_rows[node_id], f"{cards.node_type} {node_id}", cards
+            )
         return coords[node_id]
 
     geometry = preflight["geometry"]
     shell_node_ids = set(geometry["corner_node_ids"])
+    solid_node_fields = _solid_node_fields(cards)
+    first_four_fields = solid_node_fields[:4]
+    fifth_field = solid_node_fields[4]
+    higher_fields = _node_fields(cards, 10)[5:]
     used_nodes = set()
     cells = []
     tetra_count = pyramid_count = 0
+    raw_type_counts = {}
     total_volume = 0.0
     volume_floor = max(geometry["volume"] * _TETRA_REL_TOL,
                        geometry["scale"] ** 3 * _TETRA_REL_TOL * 1e-3)
     for entity_id, row in after_solids.items():
         fields = row["fields"]
         labels = set(row["card_fields"])
-        required = {"type", "EID", "PID", *_SOLID_NODE_FIELDS}
+        id_field = _solid_id_field(cards)
+        required = {"type", id_field, "PID", *solid_node_fields}
         missing = required - labels
         if missing:
             raise NotImplementedError(
-                f"SOLID {entity_id} card lacks required field(s): {', '.join(sorted(missing))}"
+                f"{cards.solid_type} {entity_id} card lacks required field(s): "
+                f"{', '.join(sorted(missing))}"
             )
-        if fields.get("EID") != entity_id:
-            raise RuntimeError(f"SOLID {entity_id} EID does not match its entity ID")
+        if fields.get(id_field) != entity_id:
+            raise RuntimeError(
+                f"{cards.solid_type} {entity_id} {id_field} does not match its entity ID"
+            )
         if fields.get("PID") != preflight["property_id"]:
-            raise ValueError(f"SOLID {entity_id} does not use the selected PSOLID")
+            raise ValueError(
+                f"{cards.solid_type} {entity_id} does not use the selected "
+                f"{cards.solid_property}"
+            )
 
-        kind = fields["type"].strip().upper() if type(fields.get("type")) is str else ""
-        first_four = [_positive_int(fields[name], f"SOLID {entity_id} {name}")
-                      for name in _FACE_NODE_FIELDS]
+        raw_kind = fields.get("type")
+        kind = _canonical_solid_kind(raw_kind)
+        if not kind:
+            raise ValueError(
+                f"{cards.solid_type} {entity_id} has no readable element type"
+            )
+        raw_type_counts[raw_kind] = raw_type_counts.get(raw_kind, 0) + 1
+        first_four = [_positive_int(
+            fields[name], f"{cards.solid_type} {entity_id} {name}"
+        )
+                      for name in first_four_fields]
         if len(set(first_four)) != 4:
-            raise ValueError(f"SOLID {entity_id} has repeated G1..G4 node IDs")
-        for name in ("G6", "G7", "G8", "G9", "G10"):
+            raise ValueError(
+                f"{cards.solid_type} {entity_id} has repeated first-four node IDs"
+            )
+        for name in higher_fields:
             if name in fields and fields[name] not in (None, "", 0):
-                raise ValueError(f"SOLID {entity_id} is not a first-order element")
+                raise ValueError(
+                    f"{cards.solid_type} {entity_id} is not a first-order element"
+                )
 
-        if kind in {"TETRA", "CTETRA"}:
-            if fields["G5"] not in (None, "", 0):
-                raise ValueError(f"SOLID {entity_id} has a fifth node but is typed as a first-order tetra")
+        if kind == "TETRA":
+            if fields[fifth_field] not in (None, "", 0):
+                raise ValueError(
+                    f"{cards.solid_type} {entity_id} has a fifth node but is "
+                    "typed as a first-order tetra"
+                )
             node_ids = first_four
             tetra_count += 1
             points = [coordinate(node_id) for node_id in node_ids]
             element_volume = _tetra_volume(*points)
             if not math.isfinite(element_volume) or element_volume <= volume_floor:
-                raise ValueError(f"SOLID {entity_id} has non-positive or degenerate signed tetra volume")
+                raise ValueError(
+                    f"{cards.solid_type} {entity_id} has non-positive or "
+                    "degenerate signed tetra volume"
+                )
             total_volume += element_volume
         elif kind == "PYRAMID":
-            apex = _positive_int(fields["G5"], f"SOLID {entity_id} G5")
+            apex = _positive_int(
+                fields[fifth_field], f"{cards.solid_type} {entity_id} {fifth_field}"
+            )
             node_ids = [*first_four, apex]
             if len(set(node_ids)) != 5:
-                raise ValueError(f"SOLID {entity_id} has repeated pyramid node IDs")
+                raise ValueError(
+                    f"{cards.solid_type} {entity_id} has repeated pyramid node IDs"
+                )
             for node_id in node_ids:
                 coordinate(node_id)
             _validate_pyramid_base(first_four, coords, geometry["scale"],
-                                   geometry["coord_tolerance"], f"SOLID {entity_id}")
+                                   geometry["coord_tolerance"],
+                                   f"{cards.solid_type} {entity_id}")
             a, b, c, d, top = (coords[node_id] for node_id in node_ids)
             first_volume = _tetra_volume(a, b, c, top)
             second_volume = _tetra_volume(a, c, d, top)
             if (not math.isfinite(first_volume) or not math.isfinite(second_volume)
                     or first_volume <= volume_floor or second_volume <= volume_floor):
-                raise ValueError(f"SOLID {entity_id} has non-positive or degenerate signed pyramid volume")
+                raise ValueError(
+                    f"{cards.solid_type} {entity_id} has non-positive or "
+                    "degenerate signed pyramid volume"
+                )
             total_volume += first_volume + second_volume
             pyramid_count += 1
         else:
-            raise ValueError(f"SOLID {entity_id} type {kind!r} is outside the supported TETRA/PYRAMID scope")
+            raise ValueError(
+                f"{cards.solid_type} {entity_id} type {raw_kind!r} is outside "
+                "the supported TETRA/PYRAMID scope"
+            )
 
         used_nodes.update(node_ids)
         cells.append((entity_id, node_ids))
@@ -944,14 +1213,25 @@ def _validate_new_solids(before, after, preflight, params):
             if any(point[axis] < geometry["mins"][axis] - geometry["coord_tolerance"]
                    or point[axis] > geometry["maxs"][axis] + geometry["coord_tolerance"]
                    for axis in range(3)):
-                raise ValueError(f"SOLID {entity_id} GRID {node_id} lies outside the boundary box")
+                raise ValueError(
+                    f"{cards.solid_type} {entity_id} {cards.node_type} {node_id} "
+                    "lies outside the boundary box"
+                )
 
     if not shell_node_ids.issubset(used_nodes):
-        raise ValueError("new SOLID entities do not use every source boundary corner GRID")
-    topology = _validate_mesh_topology(cells, coords, before, params["expected_shell_ids"])
+        raise ValueError(
+            f"new {cards.solid_type} entities do not use every source boundary "
+            f"corner {cards.node_type}"
+        )
+    topology = _validate_mesh_topology(
+        cells, coords, before, params["expected_shell_ids"], cards
+    )
     new_grid_ids = grid_rows.keys() - _row_map(before["grids"]).keys()
     if not new_grid_ids.issubset(used_nodes):
-        raise ValueError("one or more new GRID entities are unused by the new SOLID entities")
+        raise ValueError(
+            f"one or more new {cards.node_type} entities are unused by the new "
+            f"{cards.solid_type} entities"
+        )
     if abs(total_volume - geometry["volume"]) > max(
         geometry["volume"] * _VOLUME_REL_TOL,
         geometry["scale"] ** 3 * _TETRA_REL_TOL,
@@ -975,11 +1255,17 @@ def _validate_new_solids(before, after, preflight, params):
         raise ValueError("VOLUME readback does not report Tetra Rapid, first order, and Meshed")
     for name, expected in counts.items():
         if type(fields.get(name)) is not int or fields[name] != expected:
-            raise ValueError(f"VOLUME {name} count does not match the SOLID readback")
+            raise ValueError(
+                f"VOLUME {name} count does not match the "
+                f"{cards.solid_type} readback"
+            )
     unique_solid_nodes = len(used_nodes)
     for name, expected in (("Grids", unique_solid_nodes), ("Internal grids", len(new_grid_ids))):
         if type(fields.get(name)) is not int or fields[name] != expected:
-            raise ValueError(f"VOLUME {name} count does not match the SOLID/GRID readback")
+            raise ValueError(
+                f"VOLUME {name} count does not match the "
+                f"{cards.solid_type}/{cards.node_type} readback"
+            )
     reported_volume = _finite_number(fields.get("Volume"), "VOLUME Volume")
     if abs(reported_volume - geometry["volume"]) > max(
         geometry["volume"] * _VOLUME_REL_TOL,
@@ -990,8 +1276,13 @@ def _validate_new_solids(before, after, preflight, params):
     return {
         "solid_count": len(after_solids),
         "solid_type_counts": {"TETRA": tetra_count, "PYRAMID": pyramid_count},
+        "solid_card_type_counts": dict(sorted(raw_type_counts.items())),
+        "node_type": cards.node_type,
+        "solid_type": cards.solid_type,
         "new_grid_ids": sorted(new_grid_ids),
+        "new_node_ids": sorted(new_grid_ids),
         "used_grid_ids": sorted(used_nodes),
+        "used_node_ids": sorted(used_nodes),
         "tetra_volume_sum": total_volume,
         "boundary_volume": geometry["volume"],
         "volume_counts": counts,
@@ -999,32 +1290,45 @@ def _validate_new_solids(before, after, preflight, params):
     }
 
 
-def _scope_errors(before, after, params, preflight, output):
+def _scope_errors(before, after, params, preflight, output, cards):
     errors = []
     before_all = {(item["type"], item["id"]) for item in before["entity_references"]}
     after_all = {(item["type"], item["id"]) for item in after["entity_references"]}
     before_solids = {(item["type"], item["id"]) for item in before["fe_references"]
-                     if item["type"] == "SOLID"}
+                     if item["type"] == cards.solid_type}
     if before_solids:
-        errors.append("preflight model had pre-existing SOLID entities")
+        errors.append(
+            f"preflight model had pre-existing {cards.solid_type} entities"
+        )
     new_solids = {(row["entity"]["type"], row["entity"]["id"])
                   for row in after["solid_cards"]}
     before_grids = _row_map(before["grids"])
     after_grids = _row_map(after["grids"])
     new_grid_ids = set(after_grids) - set(before_grids)
     if set(before_grids) - set(after_grids):
-        errors.append("one or more original GRID entities were removed")
+        errors.append(
+            f"one or more original {cards.node_type} entities were removed"
+        )
     for entity_id, row in before_grids.items():
         if entity_id in after_grids and not catalog._strict_equal(row, after_grids[entity_id]):
-            errors.append(f"original GRID {entity_id} stable card changed")
-    expected_all = before_all | new_solids | {("GRID", entity_id) for entity_id in new_grid_ids}
+            errors.append(
+                f"original {cards.node_type} {entity_id} stable card changed"
+            )
+    expected_all = before_all | new_solids | {
+        (cards.node_type, entity_id) for entity_id in new_grid_ids
+    }
     if after_all != expected_all:
-        errors.append("model entity references changed outside new SOLID and GRID entities")
+        errors.append(
+            "model entity references changed outside new "
+            f"{cards.solid_type} and {cards.node_type} entities"
+        )
 
     before_fe = {(item["type"], item["id"]) for item in before["fe_references"]}
     after_fe = {(item["type"], item["id"]) for item in after["fe_references"]}
     if after_fe != before_fe | new_solids:
-        errors.append("FE references changed outside the new SOLID entities")
+        errors.append(
+            f"FE references changed outside the new {cards.solid_type} entities"
+        )
     after_fe_cards = {
         (row["entity"]["type"], row["entity"]["id"]): row for row in after["fe_cards"]
     }
@@ -1034,10 +1338,14 @@ def _scope_errors(before, after, params, preflight, output):
         if not catalog._strict_equal(row, after_fe_cards.get(key)):
             errors.append(f"original {key[0]} {key[1]} stable FE card changed")
     if not catalog._strict_equal(before["shell_cards"], after["shell_cards"]):
-        errors.append("one or more original SHELL cards changed")
+        errors.append(
+            f"one or more original {cards.shell_type} cards changed"
+        )
     expected_boundary = sorted(params["expected_shell_ids"])
     if [item["id"] for item in after["boundary_shell_references"]] != expected_boundary:
-        errors.append("selected VOLUME boundary SHELL membership changed")
+        errors.append(
+            f"selected VOLUME boundary {cards.shell_type} membership changed"
+        )
     if before["property_references"] != after["property_references"]:
         errors.append("property references changed during volume meshing")
     if not catalog._strict_equal(before["property_cards"], after["property_cards"]):
@@ -1045,15 +1353,23 @@ def _scope_errors(before, after, params, preflight, output):
     if before["material_references"] != after["material_references"]:
         errors.append("material references changed during volume meshing")
     if not catalog._strict_equal(before["psolid_cards"], after["psolid_cards"]):
-        errors.append("PSOLID definitions changed outside derived element counts")
+        errors.append(
+            f"{cards.solid_property} definitions changed outside derived element counts"
+        )
     if not catalog._strict_equal(before["mat1_cards"], after["mat1_cards"]):
-        errors.append("MAT1 definitions changed")
+        errors.append(f"{cards.material_type} definitions changed")
     errors.extend(_volume_transition_errors(before, after, params["volume_id"]))
     if output is not None:
         if set(output["new_grid_ids"]) != new_grid_ids:
-            errors.append("new GRID readback changed while checking SOLID ownership")
+            errors.append(
+                f"new {cards.node_type} readback changed while checking "
+                f"{cards.solid_type} ownership"
+            )
         if not set(output["used_grid_ids"]).issubset(set(after_grids)):
-            errors.append("new SOLID GRID references are absent from the complete GRID collection")
+            errors.append(
+                f"new {cards.solid_type} {cards.node_type} references are absent "
+                f"from the complete {cards.node_type} collection"
+            )
     return errors
 
 
@@ -1086,7 +1402,7 @@ def _failed_result(params, deck, backup, before, after, errors, *,
 
 
 def execute(state, tool, params):
-    """Mesh one existing NASTRAN VOLUME and independently verify its full model scope."""
+    """Mesh one deck-adapted VOLUME and independently verify its full model scope."""
     state.assert_main()
     if type(tool) is not str or tool != "mesh_volume":
         raise ValueError(f"unsupported volume meshing operation: {tool!r}")
@@ -1095,9 +1411,7 @@ def execute(state, tool, params):
     from ansa import base, constants, mesh
 
     deck = catalog._deck(base, params)
-    nastran = getattr(constants, "NASTRAN", None)
-    if type(nastran) is not int or deck != nastran:
-        raise ValueError("single-volume meshing is supported only in the NASTRAN deck")
+    cards = mesh_cards(deck, constants)
     if not callable(getattr(mesh, "VolumesMeshV", None)):
         raise NotImplementedError("ANSA mesh.VolumesMeshV is unavailable")
     if not callable(getattr(base, "SaveAs", None)):
@@ -1116,9 +1430,9 @@ def execute(state, tool, params):
     current_fingerprint = model_files._fingerprint(current_file)
 
     before, _volume_entity = _capture_snapshot(
-        base, deck, params["volume_id"], params["expected_shell_ids"]
+        base, deck, params["volume_id"], params["expected_shell_ids"], cards
     )
-    preflight = _validate_preconditions(before, params)
+    preflight = _validate_preconditions(before, params, cards)
     if len(_encoded(before)) > _SNAPSHOT_BUDGET:
         return _failed_result(
             params, deck, None, before, None,
@@ -1136,7 +1450,7 @@ def execute(state, tool, params):
         backup = _unconfirmed_backup(backup_path)
         try:
             after_save, _ = _capture_snapshot(
-                base, deck, params["volume_id"], params["expected_shell_ids"]
+                base, deck, params["volume_id"], params["expected_shell_ids"], cards
             )
         except Exception as read_exc:
             after_save = None
@@ -1166,9 +1480,9 @@ def execute(state, tool, params):
     try:
         _same_context(state, deck, context)
         after_backup, volume_entity = _capture_snapshot(
-            base, deck, params["volume_id"], params["expected_shell_ids"]
+            base, deck, params["volume_id"], params["expected_shell_ids"], cards
         )
-        _validate_preconditions(after_backup, params)
+        _validate_preconditions(after_backup, params, cards)
         _same_context(state, deck, context)
     except Exception as exc:
         return _failed_result(
@@ -1207,7 +1521,7 @@ def execute(state, tool, params):
 
     try:
         after, _ = _capture_snapshot(
-            base, deck, params["volume_id"], params["expected_shell_ids"]
+            base, deck, params["volume_id"], params["expected_shell_ids"], cards
         )
         readback_error = None
     except Exception as exc:
@@ -1225,13 +1539,17 @@ def execute(state, tool, params):
         scope_errors.append("post-mesh full model readback is unknown")
     else:
         try:
-            output = _validate_new_solids(before, after, preflight, params)
+            output = _validate_new_solids(before, after, preflight, params, cards)
         except Exception as exc:
             scope_errors.append(_error(exc))
         if output is not None:
-            scope_errors.extend(_scope_errors(before, after, params, preflight, output))
+            scope_errors.extend(
+                _scope_errors(before, after, params, preflight, output, cards)
+            )
         else:
-            scope_errors.extend(_scope_errors(before, after, params, preflight, None))
+            scope_errors.extend(
+                _scope_errors(before, after, params, preflight, None, cards)
+            )
     if readback_error:
         scope_errors.append("post-mesh readback: " + readback_error)
     if context_error:
@@ -1269,6 +1587,12 @@ def execute(state, tool, params):
         "expected_shell_ids": params["expected_shell_ids"],
         "psolid_id": preflight["property_id"],
         "mat1_id": preflight["material_id"],
+        "solid_property_id": preflight["property_id"],
+        "material_id": preflight["material_id"],
+        "solid_property_type": cards.solid_property,
+        "material_type": cards.material_type,
+        "density_field": preflight["density_field"],
+        "density": preflight["density"],
         "backup": backup,
         "before": _evidence(before),
         "after": _evidence(after),

@@ -11,6 +11,8 @@ import uuid
 
 from ansa_mcp_shared.identity import process_start_filetime
 
+from .deck_adapter import find_mesh_cards
+
 
 class BridgeState:
     def __init__(self, runtime_home):
@@ -167,8 +169,9 @@ class BridgeState:
         self._guard_observed = True
         model_guarded = bool(self._model_witness is not None and self._model_witness.is_usable())
         grid_guarded = bool(self._witness is not None and self._witness.is_usable() and deck == constants.NASTRAN)
-        write_decks = (constants.NASTRAN, constants.ABAQUS, getattr(constants, "LSDYNA", None))
-        guarded = bool(scope_supported and type(deck) is int and deck in write_decks and (model_guarded or grid_guarded))
+        cards = find_mesh_cards(deck, constants)
+        guarded = bool(scope_supported and cards is not None and cards.model_write_validated
+                       and (model_guarded or grid_guarded))
         self.model_detection = "retained_model_lifetime" if guarded and model_guarded else "retained_grid_lifetime" if guarded else "unwitnessed_write_closed"
         snapshot = {
             "pid": self.pid, "process_start": self.process_start,

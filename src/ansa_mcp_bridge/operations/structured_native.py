@@ -11,6 +11,7 @@ import re
 
 from ansa_mcp_shared.framing import MAX_FRAME_BYTES
 
+from ..deck_adapter import mesh_cards
 from . import entity_catalog as catalog
 from . import geometry_delete, inspection, model_files, meshing, volume_meshing
 
@@ -32,7 +33,6 @@ _SCOPE_EVIDENCE_MAX_BUDGET = 64 * 1024 * 1024
 _SWEEP_SNAPSHOT_BUDGET = MAX_FRAME_BYTES * 2
 _CAPTURE_BUDGET = MAX_FRAME_BYTES // 2
 _SHA256_RE = re.compile(r"[0-9a-f]{64}\Z")
-_GRID_FIELDS = ("NID", "CP", "X1", "X2", "X3")
 _PART_DERIVED_FIELDS = ("Last Edit", "Ixx", "Iyy", "Izz", "Ixy", "Ixz", "Iyz")
 _PART_AGGREGATE_FIELDS = frozenset(("Mass", "Area", "COG x", "COG y", "COG z", "Diagonal",
     "Min x", "Min y", "Min z", "Max x", "Max y", "Max z", "Size x", "Size y", "Size z", "Size min", "Size max",
@@ -193,6 +193,67 @@ def _check_nastran(constants, deck):
         raise ValueError("structured native operations are supported only in the NASTRAN deck")
 
 
+def _check_structured_deck(constants, deck):
+    mesh_cards(deck, constants)
+
+
+def _is_deck(deck, name):
+    try:
+        from ansa import constants
+    except ImportError:
+        return False
+    return type(deck) is int and deck == getattr(constants, name, None)
+
+
+def _is_abaqus(deck):
+    return _is_deck(deck, "ABAQUS")
+
+
+def _is_lsdyna(deck):
+    return _is_deck(deck, "LSDYNA")
+
+
+def _node_kind(deck):
+    return mesh_cards(deck).node_type
+
+
+def _node_card(deck):
+    cards = mesh_cards(deck)
+    return cards.node_id_field, cards.basic_coordinate_fields, cards.xyz_fields
+
+
+def _shell_property_kind(deck):
+    return mesh_cards(deck).shell_property
+
+
+def _shell_kind(deck):
+    return mesh_cards(deck).shell_type
+
+
+def _solid_property_kind(deck):
+    return mesh_cards(deck).solid_property
+
+
+def _solid_kind(deck):
+    return mesh_cards(deck).solid_type
+
+
+def _material_kind(deck):
+    return mesh_cards(deck).material_type
+
+
+def _node_xyz(fields, deck, ident):
+    id_field, systems, coordinates = _node_card(deck)
+    label = f"{_node_kind(deck)} {ident}"
+    if _positive_int(fields[id_field], f"{label} {id_field}") != ident:
+        raise RuntimeError(f"{label} card identity does not match the native entity")
+    for system in systems:
+        value = fields[system]
+        if not (value is None or value == "" or (type(value) in (int, float) and value == 0)):
+            raise ValueError(f"{label} requires basic coordinates ({system}=0 or unset)")
+    return [_finite(fields[name], f"{label} {name}") for name in coordinates]
+
+
 def _card(base, deck, entity, reference, label, required_fields=()):
     return volume_meshing._read_full_card(
         base, deck, entity, reference, label, omit_derived=True,
@@ -201,6 +262,9 @@ def _card(base, deck, entity, reference, label, required_fields=()):
 
 
 def _read_elements(base, deck, element_type, entity_ids, allowed_types):
+    source = element_type == "SHELL"
+    cards = mesh_cards(deck)
+    element_type = cards.shell_type if source else cards.solid_type
     rows = []
     for entity_id in sorted(entity_ids):
         entity, reference = catalog._get_entity(base, deck, element_type, entity_id)
@@ -211,12 +275,18 @@ def _read_elements(base, deck, element_type, entity_ids, allowed_types):
             raise NotImplementedError(f"{element_type} {entity_id} has no readable card type field")
         card_type = catalog._read_card(base, deck, entity, reference, labels)
         kind = card_type.get("type")
+        if cards.named_element_shapes:
+            kinds = {"QUAD": "CQUAD4", "TRIA": "CTRIA3"} if source else {
+                "HEXA": "CHEXA", "PENTA": "CPENTA"}
+            kind = kinds.get(kind)
         if kind not in allowed_types:
             raise ValueError(
-                f"{element_type} {entity_id} type {kind!r} is outside the supported linear element set"
+                f"{element_type} {entity_id} type {card_type.get('type')!r} is outside the supported linear element set"
             )
         node_count = {"CTRIA3": 3, "CQUAD4": 4, "CPENTA": 6, "CHEXA": 8}[kind]
-        required = ("EID", "PID", "type", *(f"G{i}" for i in range(1, node_count + 1)))
+        id_field = cards.shell_id_field if source else "EID"
+        node_fields = tuple(f"{cards.connectivity_prefix}{i}" for i in range(1, node_count + 1))
+        required = (id_field, "PID", "type", *node_fields)
         missing = sorted(set(required) - set(labels))
         if missing:
             raise NotImplementedError(
@@ -224,11 +294,10 @@ def _read_elements(base, deck, element_type, entity_ids, allowed_types):
             )
         card = _card(base, deck, entity, reference, f"{element_type} {entity_id}", required)
         fields = card["fields"]
-        if _positive_int(fields["EID"], f"{element_type} {entity_id} EID") != entity_id:
-            raise RuntimeError(f"{element_type} {entity_id} card EID does not match its entity ID")
+        if _positive_int(fields[id_field], f"{element_type} {entity_id} {id_field}") != entity_id:
+            raise RuntimeError(f"{element_type} {entity_id} card ID does not match its entity ID")
         node_ids = [
-            _positive_int(fields[f"G{index}"], f"{element_type} {entity_id} G{index}")
-            for index in range(1, node_count + 1)
+            _positive_int(fields[field], f"{element_type} {entity_id} {field}") for field in node_fields
         ]
         if len(node_ids) != len(set(node_ids)):
             raise ValueError(f"{element_type} {entity_id} has repeated GRID IDs")
@@ -244,24 +313,24 @@ def _read_elements(base, deck, element_type, entity_ids, allowed_types):
 
 def _read_grids(base, deck, node_ids):
     rows = []
+    kind = _node_kind(deck)
+    id_field, systems, coordinates = _node_card(deck)
     for node_id in sorted(node_ids):
-        entity, reference = catalog._get_entity(base, deck, "GRID", node_id)
-        if reference["id"] != node_id or reference["type"] != "GRID":
-            raise RuntimeError(f"GRID {node_id} identity did not match its explicit lookup")
-        card = _card(base, deck, entity, reference, f"GRID {node_id}", _GRID_FIELDS)
-        fields = card["fields"]
-        if _positive_int(fields["NID"], f"GRID {node_id} NID") != node_id:
-            raise RuntimeError(f"GRID {node_id} card NID does not match its entity ID")
-        cp = fields["CP"]
-        if not (cp is None or cp == "" or (type(cp) in (int, float) and cp == 0)):
-            raise ValueError(f"GRID {node_id} must use NASTRAN basic coordinate system CP=0")
-        xyz = [_finite(fields[name], f"GRID {node_id} {name}") for name in ("X1", "X2", "X3")]
+        entity, reference = catalog._get_entity(base, deck, kind, node_id)
+        if reference["id"] != node_id or reference["type"] != kind:
+            raise RuntimeError(f"{kind} {node_id} identity did not match its explicit lookup")
+        card = _card(base, deck, entity, reference, f"{kind} {node_id}", (id_field, *systems, *coordinates))
+        xyz = _node_xyz(card["fields"], deck, node_id)
         rows.append({"id": node_id, "xyz": xyz})
     return rows
 
 
-def _capture_elements(base, constants, deck, entity_ids, *, source, collect_ownership=True):
-    _check_nastran(constants, deck)
+def _capture_elements(base, constants, deck, entity_ids, *, source, collect_ownership=True,
+                      allow_structured_decks=False):
+    if allow_structured_decks:
+        _check_structured_deck(constants, deck)
+    else:
+        _check_nastran(constants, deck)
     maximum = _MAX_SOURCE_CAPTURE_ELEMENTS if source else _MAX_CAPTURE_ELEMENTS
     ids = sorted(_id_list(entity_ids, "shell_ids" if source else "entity_ids", maximum))
     allowed = {"CTRIA3", "CQUAD4"} if source else {"CHEXA", "CPENTA"}
@@ -273,7 +342,7 @@ def _capture_elements(base, constants, deck, entity_ids, *, source, collect_owne
         if type(volumes) in (list, tuple) and len(volumes) <= 200:
             candidates = {entity_id: [] for entity_id in ids}
             for volume in volumes:
-                members = base.CollectEntities(deck, volume, "SOLID")
+                members = base.CollectEntities(deck, volume, _solid_kind(deck))
                 if type(members) not in (list, tuple):
                     raise RuntimeError("native VOLUME/SOLID membership is unreadable")
                 for member in members:
@@ -311,17 +380,18 @@ def _capture_elements(base, constants, deck, entity_ids, *, source, collect_owne
     return {**body, "snapshot_sha256": hashlib.sha256(encoded).hexdigest()}
 
 
-def capture_mesh(base, constants, deck, entity_ids, *, collect_ownership=True):
+def capture_mesh(base, constants, deck, entity_ids, *, collect_ownership=True, allow_structured_decks=False):
     """Return explicit NASTRAN CHEXA/CPENTA cards and their basic-coordinate GRID rows."""
     if type(collect_ownership) is not bool:
         raise ValueError("collect_ownership must be a boolean")
     return _capture_elements(base, constants, deck, entity_ids, source=False,
-                             collect_ownership=collect_ownership)
+                             collect_ownership=collect_ownership, allow_structured_decks=allow_structured_decks)
 
 
-def capture_source(base, constants, deck, shell_ids):
+def capture_source(base, constants, deck, shell_ids, *, allow_structured_decks=False):
     """Return an auditable NASTRAN CTRIA3/CQUAD4 source snapshot for sweep planning."""
-    return _capture_elements(base, constants, deck, shell_ids, source=True)
+    return _capture_elements(base, constants, deck, shell_ids, source=True,
+                             allow_structured_decks=allow_structured_decks)
 
 
 def _source_interface_issues(snapshot):
@@ -417,7 +487,7 @@ def _scope_row(base, deck, entity, reference):
     label = f"{reference['type']} {reference['id']}"
     row = _card(base, deck, entity, reference, label)
     result = {"entity": reference, "card_fields": row["card_fields"], "fields": row["fields"]}
-    if reference["type"] in ("SHELL", "ELEMENT_SHELL", "SOLID", "VOLUME"):
+    if reference["type"] in ("SHELL", "ELEMENT_SHELL", "SOLID", "ELEMENT_SOLID", "VOLUME"):
         values = catalog._read_card(base, deck, entity, reference, ("__part__",))
         result["part_id"] = _assignment_id(values.get("__part__"), "ANSAPART", "__part__")
     if reference["type"] == "FACE":
@@ -427,7 +497,7 @@ def _scope_row(base, deck, entity, reference):
         )
         result["assignments"] = {
             "__part__": _assignment_id(assignments.get("__part__"), "ANSAPART", "__part__"),
-            "__prop__": _assignment_id(assignments.get("__prop__"), "PSHELL", "__prop__"),
+            "__prop__": _assignment_id(assignments.get("__prop__"), _shell_property_kind(deck), "__prop__"),
         }
     elif reference["type"] == "ANSAPART":
         # Native Part display inertia is recomputed from its tessellation and
@@ -441,7 +511,7 @@ def _scope_row(base, deck, entity, reference):
         point = [_finite(row["fields"].get(axis), "HOT POINT " + axis) for axis in ("X", "Y", "Z")]
         result["geometry"] = {"bounds": point + point}
     elif reference["type"] == "VOLUME":
-        members = base.CollectEntities(deck, entity, "SOLID")
+        members = base.CollectEntities(deck, entity, _solid_kind(deck))
         if type(members) not in (list, tuple):
             raise RuntimeError("VOLUME SOLID members are unreadable")
         result["solid_ids"] = sorted(member._id for member in members)
@@ -542,7 +612,7 @@ def _face_assignments(base, deck, face, face_id):
     values = catalog._read_card(base, deck, face, reference, ("__part__", "__prop__"))
     return {
         "part_id": _assignment_id(values.get("__part__"), "ANSAPART", "__part__"),
-        "property_id": _assignment_id(values.get("__prop__"), "PSHELL", "__prop__"),
+        "property_id": _assignment_id(values.get("__prop__"), _shell_property_kind(deck), "__prop__"),
     }
 
 
@@ -568,7 +638,7 @@ def _scope_summary(snapshot):
 def _partition_plan(state, base, mesh, constants, params):
     normalized = _normalize_partition(params, applying=False)
     deck = inspection._deck(base, normalized)
-    _check_nastran(constants, deck)
+    cards = mesh_cards(deck, constants)
     context = _context_for_preview(state, deck)
     scope = _capture_scope(base, deck)
     rows = _scope_map(scope)
@@ -588,12 +658,12 @@ def _partition_plan(state, base, mesh, constants, params):
             "geometry": row["geometry"],
         })
     if len({(row["part_id"], row["property_id"]) for row in assignments}) != 1:
-        raise ValueError("all partition source FACEs must share one readable ANSAPART and PSHELL")
+        raise ValueError(f"all partition source FACEs must share one readable ANSAPART and {cards.shell_property}")
     part_id, property_id = assignments[0]["part_id"], assignments[0]["property_id"]
     part, part_row = _property_entity(base, deck, "ANSAPART", part_id, ("Name",))
-    prop, prop_row = _property_entity(base, deck, "PSHELL", property_id, ("PID",))
+    prop, prop_row = _property_entity(base, deck, cards.shell_property, property_id, ("PID",))
     if part is None or prop is None or prop_row["fields"].get("PID") != property_id:
-        raise RuntimeError("partition ANSAPART/PSHELL identity could not be verified")
+        raise RuntimeError(f"partition ANSAPART/{cards.shell_property} identity could not be verified")
 
     source_by_id = {row["id"]: row for row in source_faces}
     if set(source_by_id) != set(normalized["face_ids"]):
@@ -741,7 +811,7 @@ def _partition_diff(before, after, target_ids, source_faces, expected_assignment
         if entity_type in ("FACE", "CONS", "CURVE", "HOT POINT") and _bounds_local(row, bounds):
             if entity_type == "FACE" and expected_assignments is not None \
                     and row.get("assignments") != expected_assignments:
-                errors.append(f"new FACE {entity_id} has an unverified ANSAPART/PSHELL assignment")
+                errors.append(f"new FACE {entity_id} has an unverified Part or shell property assignment")
             continue
         errors.append(f"added entity outside verifiable partition bounds: {entity_type} {entity_id}")
 
@@ -841,7 +911,7 @@ def _backup_failure_result(tool, deck, backup, before, after, error, *, api_call
 def _run_partition(state, base, mesh, constants, params):
     clean = _normalize_partition(params, applying=True)
     deck = inspection._deck(base, clean)
-    _check_nastran(constants, deck)
+    cards = mesh_cards(deck, constants)
     context = volume_meshing._execution_context(state, deck)
     plan_params = {key: value for key, value in clean.items()
                    if key not in ("expected_plan_sha256", "backup_path")}
@@ -892,7 +962,7 @@ def _run_partition(state, base, mesh, constants, params):
     source_entities = [catalog._get_entity(base, deck, "FACE", face_id)[0]
                        for face_id in clean["face_ids"]]
     part, _part_ref, _part_row = _row_for(base, deck, "ANSAPART", planned["_part_id"])
-    prop, _prop_ref, _prop_row = _row_for(base, deck, "PSHELL", planned["_property_id"])
+    prop, _prop_ref, _prop_row = _row_for(base, deck, cards.shell_property, planned["_property_id"])
     api_status = None
     api_error = None
     try:
@@ -1032,7 +1102,9 @@ def _face_volume_count_delta(old_row, new_row):
     return delta if delta > 0 else None
 
 
-def _collect_sweep_volume_boundary_faces(base, mesh, deck, volume_ids, source_shell_ids, before, after):
+def _collect_sweep_volume_boundary_faces(
+    base, mesh, deck, volume_ids, source_shell_ids, before, after, *, shell_kind="SHELL"
+):
     volume_ids = sorted(_id_list(
         volume_ids, "new VOLUME IDs", _MAX_NEW_VOLUMES, allow_empty=True
     ))
@@ -1084,7 +1156,7 @@ def _collect_sweep_volume_boundary_faces(base, mesh, deck, volume_ids, source_sh
         for entity in boundary:
             reference = catalog._entity_reference(base, deck, entity)
             entity_type, entity_id = reference["type"], reference["id"]
-            if entity_type not in ("FACE", "SHELL"):
+            if entity_type not in ("FACE", shell_kind):
                 raise RuntimeError(f"VOLUME {volume_id} boundary returned unknown entity type {entity_type!r}")
             key = (entity_type, entity_id)
             if key in seen:
@@ -1141,7 +1213,8 @@ def _collect_sweep_volume_boundary_faces(base, mesh, deck, volume_ids, source_sh
                             f"source macro SHELL evidence exceeds {_MAX_SOURCE_CAPTURE_ELEMENTS} entities"
                         )
                     macro_shell_refs = [
-                        catalog._entity_reference(base, deck, shell, "SHELL") for shell in macro_shells
+                        catalog._entity_reference(base, deck, shell, shell_kind)
+                        for shell in macro_shells
                     ]
                     macro_shell_ids = [reference["id"] for reference in macro_shell_refs]
                     if len(macro_shell_ids) != len(set(macro_shell_ids)):
@@ -1163,14 +1236,24 @@ def _collect_sweep_volume_boundary_faces(base, mesh, deck, volume_ids, source_sh
     return result
 
 
-def _sweep_scope_diff(before, after, params=None, volume_boundary_faces=None):
+def _sweep_scope_diff(before, after, params=None, volume_boundary_faces=None, *, cards=None):
+    if cards is None:
+        deck = params.get("deck") if type(params) is dict else None
+        cards = mesh_cards(deck) if type(deck) is int and deck > 0 else None
+    node_kind = cards.node_type if cards is not None else "GRID"
+    shell_kind = cards.shell_type if cards is not None else "SHELL"
+    solid_kind = cards.solid_type if cards is not None else "SOLID"
+    solid_property_kind = cards.solid_property if cards is not None else "PSOLID"
+    material_kind = cards.material_type if cards is not None else "MAT1"
     old, new = _scope_map(before), _scope_map(after)
     old_keys, new_keys = set(old), set(new)
     added, removed = new_keys - old_keys, old_keys - new_keys
     errors = []
     for entity_type, entity_id in sorted(removed):
         errors.append(f"existing {entity_type} {entity_id} was removed")
-    allowed = {"GRID", "SOLID"} | ({"VOLUME", "PSOLID", "MAT1"} if params is not None else set())
+    allowed = {node_kind, solid_kind}
+    if params is not None:
+        allowed.update({"VOLUME", solid_property_kind, material_kind})
     unexpected = sorted(key for key in added if key[0] not in allowed)
     errors.extend(f"unexpected new entity: {kind} {entity_id}" for kind, entity_id in unexpected)
     new_volume_ids = {entity_id for kind, entity_id in added if kind == "VOLUME"}
@@ -1276,23 +1359,29 @@ def _sweep_scope_diff(before, after, params=None, volume_boundary_faces=None):
     errors.extend(f"existing card or geometry changed: {kind} {entity_id}" for kind, entity_id in changed)
     if params is not None:
         owners = Counter()
-        solids = {eid for kind,eid in added if kind == "SOLID"}
+        solids = {eid for kind,eid in added if kind == solid_kind}
         new_volumes = new_volume_ids
-        aux_props = {eid for kind,eid in added if kind == "PSOLID"}
-        aux_materials = {eid for kind,eid in added if kind == "MAT1"}
+        aux_props = {eid for kind,eid in added if kind == solid_property_kind}
+        aux_materials = {eid for kind,eid in added if kind == material_kind}
         if len(aux_props) > len(new_volumes) or len(aux_materials) > len(new_volumes):
             errors.append("native auxiliary property/material count exceeds the VOLUME budget")
         for pid in aux_props:
-            if any(row["entity"]["type"] in ("FACE","SHELL","SOLID","VOLUME")
+            if any(row["entity"]["type"] in ("FACE",shell_kind,solid_kind,"VOLUME")
                    and row["fields"].get("PID") == pid for row in new.values()):
-                errors.append(f"native auxiliary PSOLID {pid} is referenced by geometry or FE")
+                errors.append(
+                    f"native auxiliary {solid_property_kind} {pid} is referenced by geometry or FE"
+                )
         for mid in aux_materials:
             for row in new.values():
-                if row["entity"]["type"] in ("ANSAPART","MAT1"): continue
+                if row["entity"]["type"] in ("ANSAPART", material_kind):
+                    continue
                 for field in ("MID","MID1","MID2","MID3","MID4"):
                     if row["fields"].get(field) == mid and not (
-                            row["entity"]["type"] == "PSOLID" and row["entity"]["id"] in aux_props):
-                        errors.append(f"native auxiliary MAT1 {mid} has an outside reference")
+                            row["entity"]["type"] == solid_property_kind
+                            and row["entity"]["id"] in aux_props):
+                        errors.append(
+                            f"native auxiliary {material_kind} {mid} has an outside reference"
+                        )
         for key in sorted(added):
             if key[0] != "VOLUME": continue
             row = new[key]
@@ -1308,11 +1397,17 @@ def _sweep_scope_diff(before, after, params=None, volume_boundary_faces=None):
             errors.append("new SOLIDs do not have unique complete native VOLUME membership")
     return {
         "errors": errors,
+        "node_type": node_kind,
+        "new_node_ids": sorted(entity_id for kind, entity_id in added if kind == node_kind),
         "new_grid_ids": sorted(entity_id for kind, entity_id in added if kind == "GRID"),
-        "new_solid_ids": sorted(entity_id for kind, entity_id in added if kind == "SOLID"),
+        "new_solid_ids": sorted(entity_id for kind, entity_id in added if kind == solid_kind),
         "new_volume_ids": sorted(entity_id for kind, entity_id in added if kind == "VOLUME"),
-        "native_auxiliary_properties": sorted(eid for kind,eid in added if kind == "PSOLID"),
-        "native_auxiliary_materials": sorted(eid for kind,eid in added if kind == "MAT1"),
+        "native_auxiliary_properties": sorted(
+            entity_id for kind, entity_id in added if kind == solid_property_kind
+        ),
+        "native_auxiliary_materials": sorted(
+            entity_id for kind, entity_id in added if kind == material_kind
+        ),
         "removed_ids": [list(key) for key in sorted(removed)],
         "changed_ids": [list(key) for key in changed],
         "unexpected_added_ids": [list(key) for key in unexpected],
@@ -1406,18 +1501,18 @@ def _verify_sweep_mesh(source, output, new_grid_ids, params):
     new_node_positions = [output_coords[node_id] for node_id in new_grid_ids]
     for point in expected_positions:
         if not any(math.dist(point, candidate) <= tolerance for candidate in new_node_positions):
-            raise ValueError("one or more expected translated GRID positions are missing")
+            raise ValueError("one or more expected translated node positions are missing")
     for node_id in new_grid_ids:
         point = output_coords.get(node_id)
         if point is None or not any(math.dist(point, expected) <= tolerance for expected in expected_positions):
-            raise ValueError(f"new GRID {node_id} is outside the expected straight sweep layers")
+            raise ValueError(f"new node {node_id} is outside the expected straight sweep layers")
 
     matches = Counter()
     volumes = {}
     source_layer_map = []
     for element in output_elements:
         if element["property_id"] != params["property_id"]:
-            raise ValueError(f"SOLID {element['id']} has an unexpected PSOLID assignment")
+            raise ValueError(f"SOLID {element['id']} has an unexpected solid property assignment")
         volume = _positive_element_volume(element, output_coords)
         volumes[element["id"]] = volume
         expected_source_type = "CQUAD4" if element["type"] == "CHEXA" else "CTRIA3"
@@ -1460,9 +1555,13 @@ def _verify_sweep_mesh(source, output, new_grid_ids, params):
             if len(found) != 1:
                 raise ValueError("sweep node mapping is missing, duplicated or nonconformal")
             if layer == 0 and found[0] != source_id:
-                raise ValueError("sweep bottom layer must reuse the actual source GRID identity")
-            layers.append({"layer": layer, "grid_id": found[0]})
-        node_map.append({"source_grid_id": source_id, "layers": layers})
+                raise ValueError("sweep bottom layer must reuse the actual source node identity")
+            layers.append({"layer": layer, "node_id": found[0], "grid_id": found[0]})
+        node_map.append({
+            "source_node_id": source_id,
+            "source_grid_id": source_id,
+            "layers": layers,
+        })
     return {
         "solid_count": len(output_elements),
         "solid_type_counts": dict(sorted(Counter(row["type"] for row in output_elements).items())),
@@ -1504,13 +1603,13 @@ def _capture_freeze_scope(base, deck):
     return snapshot
 
 
-def _read_source_frozen(base, deck, shell_ids):
+def _read_source_frozen(base, deck, shell_ids, *, shell_kind="SHELL"):
     states, errors = {}, []
     for shell_id in shell_ids:
         try:
-            entity, reference = catalog._get_entity(base, deck, "SHELL", shell_id)
-            if reference["type"] != "SHELL" or reference["id"] != shell_id:
-                raise RuntimeError("SHELL identity mismatch")
+            entity, reference = catalog._get_entity(base, deck, shell_kind, shell_id)
+            if reference["type"] != shell_kind or reference["id"] != shell_id:
+                raise RuntimeError(f"{shell_kind} identity mismatch")
             labels = volume_meshing._card_fields(entity, deck, f"SHELL {shell_id}")
             if "FROZEN" not in labels:
                 raise RuntimeError("FROZEN card field is unavailable")
@@ -1524,16 +1623,16 @@ def _read_source_frozen(base, deck, shell_ids):
     return states, errors
 
 
-def _freeze_scope_errors(before, after, shell_ids):
+def _freeze_scope_errors(before, after, shell_ids, *, shell_kind="SHELL"):
     old, new = _scope_map(before), _scope_map(after)
     errors = []
     if set(old) != set(new):
         errors.append("entity identities changed during source freeze")
     for key in sorted(set(old) & set(new)):
         expected = old[key]
-        if key[0] == "SHELL" and key[1] in shell_ids:
+        if key[0] == shell_kind and key[1] in shell_ids:
             if "FROZEN" not in expected.get("card_fields", []) or expected["fields"].get("FROZEN") != "NO":
-                errors.append(f"SHELL {key[1]} was not explicitly unfrozen in the scope snapshot")
+                errors.append(f"{shell_kind} {key[1]} was not explicitly unfrozen in the scope snapshot")
                 continue
             expected = {**expected, "fields": {**expected["fields"], "FROZEN": "YES"}}
         if not catalog._strict_equal(expected, new[key]):
@@ -1544,7 +1643,8 @@ def _freeze_scope_errors(before, after, shell_ids):
 def _run_sweep(state, base, mesh, constants, params):
     clean = _normalize_sweep(params)
     deck = inspection._deck(base, clean)
-    _check_nastran(constants, deck)
+    cards = mesh_cards(deck, constants)
+    _check_structured_deck(constants, deck)
     if not callable(getattr(base, "SaveAs", None)):
         raise NotImplementedError("ANSA base.SaveAs is unavailable")
     extrude_type = getattr(mesh, "VolumesExtrude", None)
@@ -1556,15 +1656,20 @@ def _run_sweep(state, base, mesh, constants, params):
         freeze = inspection._require_api(base, "FreezeElements", "ansa.base.FreezeElements")
     context = volume_meshing._execution_context(state, deck)
     before = _capture_scope(base, deck, budget=_SWEEP_SNAPSHOT_BUDGET)
-    source = capture_source(base, constants, deck, clean["shell_ids"])
+    source = capture_source(
+        base, constants, deck, clean["shell_ids"], allow_structured_decks=True
+    )
     if source["snapshot_sha256"] != clean["expected_source_sha256"]:
         raise ValueError("expected_source_sha256 does not match the explicit SHELL source snapshot")
     source_audit = _source_preflight(source, clean)
-    prop, _property_snapshot = _psolid_preflight(base, deck, clean["property_id"])
+    from . import map_block_inspection
+    prop, property_evidence = map_block_inspection.property_preflight(
+        base, deck, clean["property_id"]
+    )
     get_current = inspection._require_api(base, "GetCurrentEntity", "ansa.base.GetCurrentEntity")
     set_current = inspection._require_api(base, "SetCurrentEntity", "ansa.base.SetCurrentEntity")
-    previous_property = get_current(deck, "PSOLID")
-    before_source_shells = _entity_ids(before, "SHELL")
+    previous_property = get_current(deck, cards.solid_property)
+    before_source_shells = _entity_ids(before, cards.shell_type)
     if not set(clean["shell_ids"]).issubset(before_source_shells):
         raise RuntimeError("source SHELL IDs are not all present in the full model snapshot")
     backup_path, current_path, current_fingerprint = _backup_preflight(base, clean)
@@ -1593,7 +1698,9 @@ def _run_sweep(state, base, mesh, constants, params):
     try:
         volume_meshing._same_context(state, deck, context)
         after_backup = _capture_scope(base, deck, budget=_SWEEP_SNAPSHOT_BUDGET)
-        source_after_backup = capture_source(base, constants, deck, clean["shell_ids"])
+        source_after_backup = capture_source(
+            base, constants, deck, clean["shell_ids"], allow_structured_decks=True
+        )
         if after_backup != before or source_after_backup["snapshot_sha256"] != clean["expected_source_sha256"]:
             raise RuntimeError("model or source changed after backup; native call was not made")
         volume_meshing._same_context(state, deck, context)
@@ -1603,7 +1710,7 @@ def _run_sweep(state, base, mesh, constants, params):
             _error_text(exc), possible_effects=True,
         )
 
-    source_entities = [catalog._get_entity(base, deck, "SHELL", shell_id)[0]
+    source_entities = [catalog._get_entity(base, deck, cards.shell_type, shell_id)[0]
                        for shell_id in clean["shell_ids"]]
     sweep_before = before
     freeze_report = None
@@ -1618,12 +1725,14 @@ def _run_sweep(state, base, mesh, constants, params):
                 "before": None, "after_freeze": None, "after_sweep": None},
                 "recovery_required": False})
             return result
-        states_before, frozen_errors = _read_source_frozen(base, deck, clean["shell_ids"])
+        states_before, frozen_errors = _read_source_frozen(
+            base, deck, clean["shell_ids"], shell_kind=cards.shell_type
+        )
         if any(value != "NO" for value in states_before.values()) or len(states_before) != len(clean["shell_ids"]):
             frozen_errors.append("all source SHELLs must be explicitly FROZEN=NO")
         scope_rows = _scope_map(freeze_before)
         for shell_id in clean["shell_ids"]:
-            row = scope_rows[("SHELL", shell_id)]
+            row = scope_rows[(cards.shell_type, shell_id)]
             if "FROZEN" not in row.get("card_fields", []) or row["fields"].get("FROZEN") != "NO":
                 frozen_errors.append(f"SHELL {shell_id} scope does not show FROZEN=NO")
         if frozen_errors:
@@ -1646,17 +1755,24 @@ def _run_sweep(state, base, mesh, constants, params):
         except Exception as exc:
             freeze_errors.append("FreezeElements: " + _error_text(exc))
         try:
-            states_after, read_errors = _read_source_frozen(base, deck, clean["shell_ids"])
+            states_after, read_errors = _read_source_frozen(
+                base, deck, clean["shell_ids"], shell_kind=cards.shell_type
+            )
             freeze_report["after_freeze"] = states_after
             freeze_errors.extend(read_errors)
             if len(states_after) != len(clean["shell_ids"]) or any(v != "YES" for v in states_after.values()):
                 freeze_errors.append("not all source SHELLs read back FROZEN=YES")
             freeze_after = _capture_freeze_scope(base, deck)
-            freeze_errors.extend(_freeze_scope_errors(freeze_before, freeze_after, set(clean["shell_ids"])))
+            freeze_errors.extend(_freeze_scope_errors(
+                freeze_before, freeze_after, set(clean["shell_ids"]),
+                shell_kind=cards.shell_type,
+            ))
             freeze_report["scope_sha256_before"] = _hash(freeze_before)
             freeze_report["scope_sha256_after_freeze"] = _hash(freeze_after)
             sweep_before = _capture_scope(base, deck, budget=_SWEEP_SNAPSHOT_BUDGET)
-            frozen_source = capture_source(base, constants, deck, clean["shell_ids"])
+            frozen_source = capture_source(
+                base, constants, deck, clean["shell_ids"], allow_structured_decks=True
+            )
             freeze_report["source_sha256_before"] = source["snapshot_sha256"]
             freeze_report["source_sha256_after_freeze"] = frozen_source["snapshot_sha256"]
             if frozen_source["snapshot_sha256"] != source["snapshot_sha256"]:
@@ -1676,7 +1792,9 @@ def _run_sweep(state, base, mesh, constants, params):
     api_error = None
     try:
         if set_current(prop) != 0:
-            raise RuntimeError("cannot select requested PSOLID before creating native extrusion")
+            raise RuntimeError(
+                f"cannot select requested {cards.solid_property} before creating native extrusion"
+            )
         extrude = extrude_type()
         translate = getattr(extrude, "translate", None)
         if not callable(translate):
@@ -1693,9 +1811,9 @@ def _run_sweep(state, base, mesh, constants, params):
     finally:
         try:
             status = (set_current(previous_property) if previous_property is not None else
-                      set_current("PSOLID", current=None, deck=deck))
+                      set_current(cards.solid_property, current=None, deck=deck))
             if status != 0:
-                raise RuntimeError("current PSOLID restoration failed")
+                raise RuntimeError(f"current {cards.solid_property} restoration failed")
         except Exception as exc:
             api_error = (api_error + "; " if api_error else "") + _error_text(exc)
 
@@ -1710,20 +1828,27 @@ def _run_sweep(state, base, mesh, constants, params):
             )
             try:
                 volume_boundary_faces = _collect_sweep_volume_boundary_faces(
-                    base, mesh, deck, new_volume_ids, clean["shell_ids"], sweep_before, after
+                    base, mesh, deck, new_volume_ids, clean["shell_ids"], sweep_before, after,
+                    shell_kind=cards.shell_type,
                 )
             except Exception as exc:
                 volume_boundary_error = _error_text(exc)
         diff = _sweep_scope_diff(
-            sweep_before, after, clean, volume_boundary_faces=volume_boundary_faces
+            sweep_before, after, clean, volume_boundary_faces=volume_boundary_faces,
+            cards=cards,
         )
         new_solid_ids = diff["new_solid_ids"]
         if len(new_solid_ids) > _MAX_NEW_SOLIDS:
             raise ValueError("post-sweep SOLID count exceeds the configured limit")
-        output = capture_mesh(base, constants, deck, new_solid_ids) if new_solid_ids else None
+        output = (
+            capture_mesh(
+                base, constants, deck, new_solid_ids, allow_structured_decks=True
+            )
+            if new_solid_ids else None
+        )
         if output is None:
             raise ValueError("post-sweep readback found no new SOLID elements")
-        mesh_report = _verify_sweep_mesh(source, output, diff["new_grid_ids"], clean)
+        mesh_report = _verify_sweep_mesh(source, output, diff["new_node_ids"], clean)
         new_mesh_error = None
     except Exception as exc:
         after = locals().get("after")
@@ -1732,14 +1857,18 @@ def _run_sweep(state, base, mesh, constants, params):
         mesh_report = None
         new_mesh_error = _error_text(exc)
     try:
-        source_after = capture_source(base, constants, deck, clean["shell_ids"])
+        source_after = capture_source(
+            base, constants, deck, clean["shell_ids"], allow_structured_decks=True
+        )
         source_unchanged = source_after["snapshot_sha256"] == clean["expected_source_sha256"]
         source_error = None if source_unchanged else "source SHELL snapshot changed after sweep"
     except Exception as exc:
         source_after, source_unchanged, source_error = None, False, _error_text(exc)
     frozen_after_error = None
     if freeze_report is not None:
-        states_after_sweep, read_errors = _read_source_frozen(base, deck, clean["shell_ids"])
+        states_after_sweep, read_errors = _read_source_frozen(
+            base, deck, clean["shell_ids"], shell_kind=cards.shell_type
+        )
         freeze_report["after_sweep"] = states_after_sweep
         freeze_report["source_sha256_after_sweep"] = source_after["snapshot_sha256"] if source_after else None
         if read_errors or len(states_after_sweep) != len(clean["shell_ids"]) or any(
@@ -1774,11 +1903,13 @@ def _run_sweep(state, base, mesh, constants, params):
         "ok": ok,
         "tool": "mesh_sweep",
         "deck": deck,
+        "node_type": cards.node_type,
         "shell_ids": clean["shell_ids"],
         "direction": clean["direction"],
         "distance": clean["distance"],
         "steps": clean["steps"],
         "property_id": clean["property_id"],
+        "property_preflight": property_evidence,
         "expected_source_sha256": clean["expected_source_sha256"],
         "source_audit": source_audit,
         "backup": backup,
@@ -1791,6 +1922,7 @@ def _run_sweep(state, base, mesh, constants, params):
         "api_error": api_error,
         "scope_verified": scope_ok,
         "possible_effects": not ok,
+        "new_node_ids": diff["new_node_ids"] if diff else [],
         "new_grid_ids": diff["new_grid_ids"] if diff else [],
         "new_solid_ids": diff["new_solid_ids"] if diff else [],
         "new_volume_ids": diff["new_volume_ids"] if diff else [],

@@ -314,7 +314,7 @@ class ControlledFreeNodes(unittest.TestCase):
 
         self.base.GetEntityCardValues = FakeBase.GetEntityCardValues.__get__(self.base)
         self.base.deck = 2
-        with self.assertRaisesRegex(ValueError, "only the NASTRAN"):
+        with self.assertRaisesRegex(ValueError, "supports NASTRAN, ABAQUS, LSDYNA"):
             self.run_check({"deck": 2, "check": "free_nodes", "entity_ids": [11]})
         self.assertEqual(self.base.factory_calls, 0)
 

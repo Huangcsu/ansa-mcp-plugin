@@ -269,7 +269,7 @@ class MeshChecks(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "positive integer"):
                     self.run_check(self.params(deck=deck))
         self.base.deck = 2
-        with self.assertRaisesRegex(ValueError, "only the NASTRAN deck"):
+        with self.assertRaisesRegex(ValueError, "supports NASTRAN, ABAQUS, LSDYNA"):
             self.run_check(self.params(deck=2))
         self.base.deck = 1
         with self.assertRaisesRegex(ValueError, "current ANSA deck"):

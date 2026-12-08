@@ -1,4 +1,4 @@
-"""Run the verified Basic geometry check on an explicit NASTRAN FACE scope."""
+"""Run the native Basic geometry check on an explicit FACE scope."""
 
 import json
 
@@ -336,7 +336,7 @@ def _serialize_reports(base, deck, reports, selected_face_ids, cons_references, 
 
 
 def execute(state, tool, params):
-    """Run Basic geometry checks on explicit, verified NASTRAN FACE entities."""
+    """Run Basic geometry checks on explicit, verified FACE entities."""
     state.assert_main()
     if type(tool) is not str:
         raise TypeError("tool must be a string")
@@ -363,17 +363,10 @@ def execute(state, tool, params):
         params["entity_ids"], "entity_ids", maximum=_MAX_FACES
     )
 
-    from ansa import base, constants
+    from ansa import base
 
     inspection._require_api(base, "CurrentDeck", "ansa.base.CurrentDeck")
-    nastran = getattr(constants, "NASTRAN", _MISSING)
-    if type(nastran) is not int or nastran <= 0:
-        raise inspection.CapabilityUnavailableError(
-            "capability unavailable: ansa.constants.NASTRAN is missing or invalid"
-        )
     deck = inspection._deck(base, params)
-    if deck != nastran:
-        raise ValueError("geometry_check supports only the current NASTRAN deck")
 
     inspection._require_api(base, "GetEntity", "ansa.base.GetEntity")
     inspection._require_api(
@@ -419,7 +412,7 @@ def execute(state, tool, params):
         )
     if not available_value:
         raise inspection.CapabilityUnavailableError(
-            f"capability unavailable: {_API} is unavailable in NASTRAN"
+            f"capability unavailable: {_API} is unavailable in the active deck"
         )
 
     options, option_readback = _check_options(check, single_cons)
@@ -444,7 +437,7 @@ def execute(state, tool, params):
         entities=faces,
     )
     report_result = _serialize_reports(
-        base, nastran, reports, selected_face_ids, cons_references, reverse_owners
+        base, deck, reports, selected_face_ids, cons_references, reverse_owners
     )
 
     result = {

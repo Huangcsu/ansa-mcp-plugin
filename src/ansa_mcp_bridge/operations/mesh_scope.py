@@ -3,6 +3,7 @@
 import copy
 import re
 
+from ..deck_adapter import mesh_cards
 from . import entity_catalog as catalog, geometry_delete, inspection, structured_evidence as evidence
 from . import structured_native as native, volume_meshing as guards
 
@@ -11,6 +12,7 @@ _READ_TYPES = {"FACE", "CONS", "SHELL", "SOLID", "VOLUME"}
 _FREEZE_TYPES = {"FACE", "SHELL", "SOLID"}
 _LIMITS = {"FACE": 1000, "CONS": 8000, "SHELL": 20000, "SOLID": 20000,
            "GRID": 50000, "VOLUME": 1000, "FE PERIMETER": 8000}
+_NATIVE_ALIASES = {"ELEMENT_SHELL": "SHELL", "ELEMENT_SOLID": "SOLID"}
 _MAX_MODEL_ENTITIES = 100000
 _MAX_MEMBERSHIPS = 200000
 _MAX_SCOPE_BYTES = 32 * 1024 * 1024
@@ -42,7 +44,7 @@ def _entities(base, deck, values, kind, label, *, zero_empty=False):
         values = []
     if type(values) not in (list, tuple):
         raise RuntimeError(label + " did not return a complete entity list")
-    limit = _LIMITS.get(kind, _MAX_MEMBERSHIPS)
+    limit = _LIMITS.get(_NATIVE_ALIASES.get(kind, kind), _MAX_MEMBERSHIPS)
     if len(values) > limit:
         raise ValueError(label + " exceeds the entity budget")
     found = {}
@@ -63,7 +65,10 @@ def _collect(base, deck, container, kind):
 def _card(base, deck, entity, kind):
     ref = catalog._entity_reference(base, deck, entity, kind)
     row = guards._read_full_card(base, deck, entity, ref, kind + " scope card")
-    field = "FROZEN" if kind in {"SHELL", "SOLID"} else "Frozen"
+    field = "FROZEN" if _NATIVE_ALIASES.get(kind, kind) in {"SHELL", "SOLID"} else "Frozen"
+    alternate_field = "Frozen" if field == "FROZEN" else "FROZEN"
+    if field not in row["card_fields"] and alternate_field in row["card_fields"]:
+        field = alternate_field
     value = row["fields"].get(field)
     row["freeze_state"] = {"field": field, "value": value,
                            "known": field in row["card_fields"] and value in ("YES", "NO")}
@@ -99,11 +104,13 @@ def capture(state, base, mesh, constants, params):
     state.assert_main()
     clean = normalize(params)
     deck, kind = clean["deck"], clean["entity_type"]
-    native._check_nastran(constants, deck)
+    cards = mesh_cards(deck, constants)
+    shell_type, solid_type, node_type = cards.shell_type, cards.solid_type, cards.node_type
+    root_type = {"SHELL": shell_type, "SOLID": solid_type}.get(kind, kind)
     if base.CurrentDeck() != deck:
         raise ValueError("requested deck must be active")
     context = native._context_for_preview(state, deck)
-    roots = {ident: catalog._get_entity(base, deck, kind, ident)[0] for ident in clean["entity_ids"]}
+    roots = {ident: catalog._get_entity(base, deck, root_type, ident)[0] for ident in clean["entity_ids"]}
     faces, macros, cons, perimeters = {}, {}, {}, {}
     shells = dict(roots) if kind == "SHELL" else {}
     solids = dict(roots) if kind == "SOLID" else {}
@@ -119,7 +126,7 @@ def capture(state, base, mesh, constants, params):
             members = _entities(base, deck, base.GetFacesOfMacros([macro]), "FACE", "GetFacesOfMacros")
             if face._id not in members or ident not in members:
                 raise RuntimeError("FACE/Macro membership identity is inconsistent")
-            attached = _entities(base, deck, mesh.GetMacroShells([macro]), "SHELL", "GetMacroShells", zero_empty=True)
+            attached = _entities(base, deck, mesh.GetMacroShells([macro]), shell_type, "GetMacroShells", zero_empty=True)
             raw = mesh.PerimetersOfMacro([macro])
             if type(raw) not in (list, tuple) or not raw:
                 raise RuntimeError("Macro perimeters are unavailable")
@@ -167,8 +174,8 @@ def capture(state, base, mesh, constants, params):
         for volume in roots.values():
             for face in _collect(base, deck, volume, "FACE").values():
                 add_macro(face, True)
-            shells.update(_collect(base, deck, volume, "SHELL"))
-            solids.update(_collect(base, deck, volume, "SOLID"))
+            shells.update(_collect(base, deck, volume, shell_type))
+            solids.update(_collect(base, deck, volume, solid_type))
 
     # Expand only the root macros' CAD boundaries and one adjacent Macro hop.
     # No recursive flood fill through the entire part or all volume boundaries.
@@ -200,8 +207,8 @@ def capture(state, base, mesh, constants, params):
     volumes, occurrences = [], 0
     for ident, volume in _collect(base, deck, None, "VOLUME").items():
         vf = _collect(base, deck, volume, "FACE")
-        vs = _collect(base, deck, volume, "SHELL")
-        ve = _collect(base, deck, volume, "SOLID")
+        vs = _collect(base, deck, volume, shell_type)
+        ve = _collect(base, deck, volume, solid_type)
         occurrences += len(vf) + len(vs) + len(ve)
         if occurrences > _MAX_MEMBERSHIPS:
             raise ValueError("VOLUME membership scan exceeds the budget")
@@ -232,17 +239,20 @@ def capture(state, base, mesh, constants, params):
                 volume_membership[entity_kind].setdefault(ident, []).append(volume["entity"]["id"])
 
     shell_rows, solid_rows, grid_ids = [], [], set()
-    for element_kind, entities, rows in (("SHELL", shells, shell_rows), ("SOLID", solids, solid_rows)):
+    connectivity = re.compile(re.escape(cards.connectivity_prefix) + r"[1-9][0-9]*")
+    for element_kind, element_type, entities, rows in (
+        ("SHELL", shell_type, shells, shell_rows), ("SOLID", solid_type, solids, solid_rows)
+    ):
         if len(entities) > _LIMITS[element_kind]:
             raise ValueError(element_kind + " expansion exceeds the budget")
         for ident, entity in sorted(entities.items()):
-            row = _card(base, deck, entity, element_kind)
+            row = _card(base, deck, entity, element_type)
             node_ids = []
             for field, value in row["fields"].items():
-                if re.fullmatch(r"G[1-9][0-9]*", field) and value not in (None, "", 0):
+                if connectivity.fullmatch(field) and value not in (None, "", 0):
                     node_ids.append(native._positive_int(value, element_kind + " " + field))
             if not node_ids or len(node_ids) != len(set(node_ids)):
-                raise NotImplementedError("element has no complete distinct NASTRAN G* node fields")
+                raise NotImplementedError("element has no complete distinct native node fields")
             row["node_ids"] = sorted(node_ids)
             if element_kind == "SHELL":
                 row["macro_ids"] = sorted(shell_macros.get(ident, []))
@@ -250,20 +260,20 @@ def capture(state, base, mesh, constants, params):
             rows.append(row)
             grid_ids.update(node_ids)
     if len(grid_ids) > _LIMITS["GRID"]:
-        raise ValueError("related GRID scope exceeds the budget")
-    grids = {ident: catalog._get_entity(base, deck, "GRID", ident)[0] for ident in sorted(grid_ids)}
+        raise ValueError("related node scope exceeds the budget")
+    grids = {ident: catalog._get_entity(base, deck, node_type, ident)[0] for ident in sorted(grid_ids)}
     attached = base.NodesToElements(list(grids.values()), sources=["entities", "bcs"]) if grids else {}
     if type(attached) is not dict:
         raise RuntimeError("NodesToElements did not return a complete mapping")
     node_context, link_count = {}, 0
     for node, values in attached.items():
-        ref = catalog._entity_reference(base, deck, node, "GRID")
+        ref = catalog._entity_reference(base, deck, node, node_type)
         ident = ref["id"]
         if ident not in grids or ident in node_context or type(values) not in (list, tuple):
             raise RuntimeError("NodesToElements returned invalid node membership")
         refs = [catalog._entity_reference(base, deck, entity) for entity in values]
         keys = [(r["type"], r["id"]) for r in refs]
-        if len(keys) != len(set(keys)) or any(r["type"] == "GRID" for r in refs):
+        if len(keys) != len(set(keys)) or any(r["type"] == node_type for r in refs):
             raise RuntimeError("NodesToElements returned duplicate or invalid attachments")
         link_count += len(refs)
         if link_count > _MAX_MEMBERSHIPS:
@@ -284,7 +294,7 @@ def capture(state, base, mesh, constants, params):
             "macros": [{**row, "primary": mid in primary_macros} for mid, row in sorted(macros.items())],
             "cons": cons_rows, "shells": shell_rows, "solids": solid_rows, "volumes": volumes,
             "fe_perimeters": [_card(base, deck, entity, "FE PERIMETER") for (t, _), entity in sorted(perimeters.items()) if t == "FE PERIMETER"],
-            "nodes": [{"card": guards._read_full_card(base, deck, node, catalog._entity_reference(base, deck, node, "GRID"), "related GRID"),
+            "nodes": [{"card": guards._read_full_card(base, deck, node, catalog._entity_reference(base, deck, node, node_type), "related node"),
                        "attached_entities": node_context[ident]} for ident, node in grids.items()],
             "freeze_effects": {"face_ids": sorted(primary_faces) if kind == "FACE" else [],
                                "cons_ids": target_cons},
@@ -300,8 +310,10 @@ def capture(state, base, mesh, constants, params):
             "summary": {name: len(body[name]) for name in ("faces", "macros", "cons", "shells", "solids", "nodes", "volumes")}}
 
 
-def _guard(base, deck):
+def _guard(base, deck, cards=None):
     """Keep raw cards and native geometry/ownership while bounding the whole-model read."""
+    cards = cards or mesh_cards(deck)
+    membership_types = ("FACE", cards.shell_type, cards.solid_type)
     raw = base.CollectEntities(deck, None, "__ALL_ENTITIES__", False, filter_visible=False, hidden_entities=True)
     if type(raw) not in (list, tuple) or len(raw) > _MAX_MODEL_ENTITIES:
         raise ValueError("freeze protection requires at most 100000 model entities")
@@ -319,12 +331,12 @@ def _guard(base, deck):
             if type(bounds) not in (list, tuple) or len(bounds) != 6:
                 raise RuntimeError("protected CAD bounds are unavailable")
             row["bounds"] = [native._finite(v, "protected CAD bound") for v in bounds]
-        if ref["type"] in {"FACE", "SHELL", "SOLID", "VOLUME"}:
+        if ref["type"] in (*membership_types, "VOLUME"):
             # Unassigned geometry is valid input: preserve the actual nullable
             # assignments instead of imposing a meshing property's prerequisites.
             row["assignments"] = catalog._read_card(base, deck, entity, ref, ("__part__", "__prop__"))
         if ref["type"] == "VOLUME":
-            row["members"] = {kind: sorted(_collect(base, deck, entity, kind)) for kind in ("FACE", "SHELL", "SOLID")}
+            row["members"] = {kind: sorted(_collect(base, deck, entity, kind)) for kind in membership_types}
         size += len(evidence._encoded(row))
         if size > _MAX_GUARD_BYTES:
             raise ValueError("freeze protection exceeds the 64 MiB raw-card budget")
@@ -336,13 +348,16 @@ def _targets(scope):
     result = {}
     for section, kind in (("faces", "FACE"), ("cons", "CONS"), ("shells", "SHELL"), ("solids", "SOLID")):
         ids = set(scope["freeze_targets"][kind])
+        found = set()
         for row in scope[section]:
             if row["entity"]["id"] in ids:
                 frozen = row["freeze_state"]
                 if not frozen["known"]:
                     raise NotImplementedError(kind + " has no explicit YES/NO frozen state")
-                result[(kind, row["entity"]["id"])] = frozen["field"]
-        if ids != {ident for entity_kind, ident in result if entity_kind == kind}:
+                entity = row["entity"]
+                found.add(entity["id"])
+                result[(entity["type"], entity["id"])] = frozen["field"]
+        if ids != found:
             raise RuntimeError("freeze targets are missing from relationship readback")
     if not result:
         raise ValueError("selection has no supported freeze targets")
@@ -418,6 +433,9 @@ def freeze(state, base, mesh, constants, params):
               "possible_effects": False, "recovery_required": False}
     context, targets = None, {}
     try:
+        cards = mesh_cards(clean["deck"], constants)
+        if not cards.model_write_validated:
+            raise NotImplementedError("no validated mesh write layout for this deck")
         context = guards._execution_context(state, clean["deck"])
         before_scope = capture(state, base, mesh, constants, selection)
         if before_scope["scope_sha256"] != clean["expected_scope_sha256"]:
@@ -438,7 +456,7 @@ def freeze(state, base, mesh, constants, params):
             guards._same_context(state, clean["deck"], context)
             return {**result, "ok": True, "scope_verified": True, "no_op": True,
                     "scope_sha256_after": before_scope["scope_sha256"], "changes": []}
-        before = _guard(base, clean["deck"])
+        before = _guard(base, clean["deck"], cards)
         # Check complete target availability before saving or calling a writer.
         if not set(targets) <= before.keys():
             raise RuntimeError("freeze targets missing from model protection snapshot")
@@ -455,15 +473,15 @@ def freeze(state, base, mesh, constants, params):
         result["backup"] = native._verify_backup(base, constants, *args)
         result["backup_verified"] = True
         guards._same_context(state, clean["deck"], context)
-        if not catalog._strict_equal(_guard(base, clean["deck"]), before) or capture(state, base, mesh, constants, selection)["scope_sha256"] != before_scope["scope_sha256"]:
+        if not catalog._strict_equal(_guard(base, clean["deck"], cards), before) or capture(state, base, mesh, constants, selection)["scope_sha256"] != before_scope["scope_sha256"]:
             raise RuntimeError("model changed during backup; freeze API not called")
-        ids = before_scope["freeze_targets"]["FACE"] if clean["entity_type"] == "FACE" else clean["entity_ids"]
-        entities = [catalog._get_entity(base, clean["deck"], clean["entity_type"], ident)[0] for ident in ids]
+        entity_type = next(iter(targets))[0]
+        entities = [catalog._get_entity(base, clean["deck"], kind, ident)[0] for kind, ident in targets]
         result.update(api_called=True, api="ansa.base." + api_name, no_op=False)
         error = None
         try:
             returned = (api(entities, unfreeze=clean["action"] == "unfreeze")
-                        if clean["entity_type"] == "FACE" else api(clean["deck"], clean["entity_type"], entities))
+                        if clean["entity_type"] == "FACE" else api(clean["deck"], entity_type, entities))
             result["api_return"] = catalog._json_value(returned, base, clean["deck"])
             if clean["entity_type"] == "FACE":
                 if type(returned) is not int or returned <= 0:
@@ -475,7 +493,7 @@ def freeze(state, base, mesh, constants, params):
             result["native_error"] = error
         # Observe after exceptions too, but never attribute another model's entities.
         guards._same_context(state, clean["deck"], context)
-        after = _guard(base, clean["deck"])
+        after = _guard(base, clean["deck"], cards)
         result["protection_after"] = {"entity_count": len(after), "sha256": native._hash(
             [after[key] for key in sorted(after)])}
         after_scope = capture(state, base, mesh, constants, selection)

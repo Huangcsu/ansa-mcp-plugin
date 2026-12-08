@@ -180,6 +180,33 @@ def _fixture():
 
 
 class MapBlockFillAuditTests(unittest.TestCase):
+    def test_abaqus_hexa_binding_keeps_original_node_fields(self):
+        before, after, args = _fixture()
+        for snapshot in (before, after):
+            for row in snapshot["entities"]:
+                reference, fields = row["entity"], row["fields"]
+                reference["deck"] = 4
+                if reference["type"] == "GRID":
+                    reference["type"] = "NODE"
+                    fields.pop("TYPE")
+                    for old, new in zip(("NID", "X1", "X2", "X3"), ("ID", "X", "Y", "Z")):
+                        fields[new] = fields.pop(old)
+                    for key in ("CP", "CD", "PS", "SEID"):
+                        fields.pop(key)
+                    fields.update(SYSTEM=None, TRANSFORM=None)
+                    row["card_fields"][:] = fields
+                elif reference["type"] == "PSOLID":
+                    reference["type"] = "SOLID_SECTION"
+                elif reference["type"] == "SOLID":
+                    fields["type"] = "HEXA"
+        args["output"]["deck"] = 4
+        args.update(node_kind="NODE", solid_property_kind="SOLID_SECTION",
+                    native_default_fields={"SYSTEM": None, "TRANSFORM": None})
+        self.assertEqual(audit_changes(before, after, **args)["new_node_ids"], [5, 6, 7, 8])
+        _row(after, "NODE", 1)["fields"]["TRANSFORM"] = 4
+        with self.assertRaisesRegex(RuntimeError, "changed an original NODE"):
+            audit_changes(before, after, **args)
+
     def test_new_grid_cannot_acquire_solver_constraints_or_local_displacement_system(self):
         for field, value in (("PS", "123"), ("CD", 42), ("SEID", 9)):
             before, after, args = _fixture()

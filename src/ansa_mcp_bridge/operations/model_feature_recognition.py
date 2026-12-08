@@ -115,6 +115,7 @@ def _requested(clean):
 
 
 def _capture_shell_perimeters(base, mesh, deck, scope):
+    shell_type = native._shell_kind(deck)
     rows = native._scope_map(scope)
     perimeters = volume._collect(base, deck, "FE PERIMETER", expected_type="FE PERIMETER")
     if {ref["id"] for _, ref in perimeters} != {ident for kind, ident in rows if kind == "FE PERIMETER"}:
@@ -123,14 +124,15 @@ def _capture_shell_perimeters(base, mesh, deck, scope):
         shells = mesh.GetFEPerimeterShells([perimeter])
         if type(shells) not in (list, tuple) or not shells:
             raise RuntimeError("FE perimeter has no readable adjacent shells")
-        shell_ids = {catalog._entity_reference(base, deck, shell, "SHELL")["id"] for shell in shells}
-        if any(("SHELL", ident) not in rows for ident in shell_ids):
+        shell_ids = {catalog._entity_reference(base, deck, shell, shell_type)["id"] for shell in shells}
+        if any((shell_type, ident) not in rows for ident in shell_ids):
             raise RuntimeError("FE perimeter has adjacent shells outside the captured model")
         rows[("FE PERIMETER", ref["id"])]["adjacent_shell_ids"] = sorted(shell_ids)
 
 
 def _perimeter_part_ids(rows, perimeter):
-    return {rows[("SHELL", ident)]["part_id"] for ident in perimeter["adjacent_shell_ids"]}
+    shell_type = native._shell_kind(perimeter["entity"]["deck"])
+    return {rows[(shell_type, ident)]["part_id"] for ident in perimeter["adjacent_shell_ids"]}
 
 
 def _capture(base, deck, *, shell_mesh_api=None):
@@ -180,7 +182,9 @@ def _fastener_library_identity():
 
 def _prepare(state, base, constants, clean, *, shell_mesh_api=None):
     deck = catalog._deck(base, clean)
-    native._check_nastran(constants, deck)
+    cards = native.mesh_cards(deck, constants)
+    if not cards.model_write_validated:
+        raise NotImplementedError("no validated mesh write layout for this deck")
     for name in ("FeatureHandler", "BCSettingsGetValues", "BCSettingsSetValues"):
         if not callable(getattr(base, name, None)):
             raise NotImplementedError("required ANSA API is unavailable: " + name)
@@ -195,7 +199,7 @@ def _prepare(state, base, constants, clean, *, shell_mesh_api=None):
             if volume._collect(base, deck, "FACE", container=part, expected_type="FACE"):
                 raise ValueError("shell_mesh input requires selected Parts without CAD FACE contents")
             elements = volume._collect(base, deck, "__ELEMENTS__", container=part)
-            if not elements or any(ref["type"] != "SHELL" for _, ref in elements):
+            if not elements or any(ref["type"] != cards.shell_type for _, ref in elements):
                 raise ValueError("shell_mesh input requires selected Parts containing only shell elements")
             continue
         if not volume._collect(base, deck, "FACE", container=part, expected_type="FACE"):

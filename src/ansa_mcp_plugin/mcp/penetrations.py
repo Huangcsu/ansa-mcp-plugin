@@ -29,11 +29,11 @@ def register(server, submit):
         factor: Factor,
         ttl_seconds: TTL = 300,
     ) -> Annotated[CallToolResult, ToolResult]:
-        """只读检查两组显式 NASTRAN CQUAD4/CTRIA3；每组 1–200 项。
+        """只读检查两组显式一阶四边形或三角形，单组 1–200 项。
 
-        thickness_mode=property 时 factor 是 PSHELL 厚度倍率；user 时是用户厚度值，
-        使用模型长度单位，必须为正有限数。两种模式均要求有效的正厚度 PSHELL；
-        两组不能共享属性，因为本机原生厚度模式会忽略同属性壳对。
+        property 模式使用 NASTRAN PSHELL 的正厚度，factor 为倍率。
+        user 模式支持 NASTRAN、ABAQUS 和 LS-DYNA，factor 为模型单位下的正有限厚度。
+        两组需引用不同的有效壳属性。ABAQUS 和 LS-DYNA 的 user 模式厚度证据来自 factor。
         仅检查组间，隐藏单元仍参与；分别返回相交、穿透和并集实体，原生计数不代表壳对数。
         不修复或改变显示、卡片和模型文件。
         """

@@ -27,9 +27,9 @@ def register(server, submit):
         ttl_seconds: TTL = 300,
         entity_type: Literal["SHELL", "SOLID"] = "SHELL",
     ) -> Annotated[CallToolResult, ToolResult]:
-        """只读检查两组显式 NASTRAN 单元的交叉相交；每组 1–200 个同类 SHELL 或 SOLID。
+        """在 NASTRAN、ABAQUS 或 LS-DYNA 中只读检查两组显式单元的相交，每组 1–200 个同类 SHELL 或 SOLID。
 
-        SHELL 支持 CQUAD4/CTRIA3，SOLID 支持 CHEXA8/CPENTA6。
+        SHELL 支持一阶四边形和三角形，SOLID 支持一阶六面体和五面体。返回当前 deck 的原生实体类型。
         只检查两组之间，不检查每组内部；native_count 不是已核实的相交对数。
         """
         params = {"deck": deck, "first_ids": first_ids, "second_ids": second_ids}

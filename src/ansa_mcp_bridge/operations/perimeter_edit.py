@@ -4,6 +4,7 @@ import copy
 import math
 import time
 
+from ..deck_adapter import is_set_type
 from . import cons_seed as seeds, entity_catalog as catalog, geometry_features as features
 from . import inspection, mesh_scope, meshing_context, structured_native as native
 from . import volume_meshing as guards
@@ -147,7 +148,9 @@ def _expected(clean, witness):
 
 def _preflight(state, base, mesh, constants, clean, result):
     deck = clean["deck"]
-    native._check_nastran(constants, deck)
+    cards = native.mesh_cards(deck, constants)
+    if not cards.model_write_validated:
+        raise NotImplementedError("no validated perimeter write layout for this deck")
     context = guards._execution_context(state, deck)
     scope = mesh_scope.capture(state, base, mesh, constants, _selection(clean))
     if scope["scope_sha256"] != clean["edit"]["expected_scope_sha256"]:
@@ -197,51 +200,59 @@ def _preflight(state, base, mesh, constants, clean, result):
     backup = native._backup_preflight(base, clean)
     guards._same_context(state, deck, context)
     return {"context": context, "scope": scope, "witness": witness, "before": before,
-            "requested": requested, "backup": backup}
+            "requested": requested, "backup": backup, "node_kind": cards.node_type}
 
 
 def _set_nodes(base, deck, snapshot):
+    node_type = native._node_kind(deck)
     result, total = {}, 0
     for row in snapshot["entities"]:
-        if row["entity"]["type"] != "SET":
+        kind = row["entity"]["type"]
+        if not is_set_type(kind):
             continue
         ident = row["entity"]["id"]
-        entity = features._entity(base, deck, "SET", ident)
+        entity = features._entity(base, deck, kind, ident)
         values = mesh_scope._entities(base, deck, base.CollectEntities(
-            deck, entity, "GRID", True, filter_visible=False, hidden_entities=True), "GRID", "SET GRID members")
+            deck, entity, node_type, True, filter_visible=False, hidden_entities=True), node_type, "SET node members")
         total += len(values)
         if total > 200000:
             raise ValueError("SET node membership exceeds the protection budget")
-        result[ident] = sorted(values)
+        result[(kind, ident)] = sorted(values)
     return result
 
 
-def _virtual_definition(row):
-    """Only disposable perimeter points may lose their original GRID identity."""
+def _virtual_definition(row, cards):
+    """Only disposable perimeter points may lose their original identity."""
     card = row.get("card", {})
     fields = card.get("fields", {})
     labels = card.get("card_fields", [])
-    for key in ("CP", "CD", "PS", "SEID"):
+    deck_fields = cards.perimeter_constraint_fields
+    for key in deck_fields:
         if key not in labels or key not in fields:
-            raise ValueError("GRID engineering definition is incomplete: " + key)
+            raise ValueError("node engineering definition is incomplete: " + key)
         value = fields[key]
+        if key in ("TC", "RC") and value == "0: none":
+            continue
         if value is not None and not (type(value) is str and value in ("", "0")) and not (
                 type(value) in (int, float) and value == 0):
-            raise ValueError("perimeter GRID carries a coordinate system, permanent constraint or superelement: " + key)
-    defaults = {"TYPE": "GRID", "FROZEN_ID": "NO", "FROZEN_DELETE": "NO",
+            raise ValueError("perimeter node carries a coordinate system, permanent constraint or superelement: " + key)
+    defaults = {"TYPE": cards.node_card_type, "FROZEN_ID": "NO", "FROZEN_DELETE": "NO",
                 "DEFINED": "YES", "AUXILIARY": "NO"}
+    ignored = {cards.node_id_field, *cards.xyz_fields, *deck_fields}
     for key, value in fields.items():
-        if key in {"NID", "CP", "CD", "PS", "SEID", "X1", "X2", "X3"}:
+        if key in ignored:
             continue
         if key in defaults:
             if value != defaults[key]:
-                raise ValueError("perimeter GRID has a protected definition flag: " + key)
+                raise ValueError("perimeter node has a protected definition flag: " + key)
         elif value not in (None, "", [], 0):
-            raise ValueError("perimeter GRID has non-default metadata or membership: " + key)
+            raise ValueError("perimeter node has non-default metadata or membership: " + key)
 
 
 def _materialize(state, base, clean, prepared, result):
     deck = clean["deck"]
+    cards = native.mesh_cards(deck)
+    node_type = cards.node_type
     original = prepared["before"]
     result["materialization_attempted"] = True
     initialized = seeds._guard_snapshot(state, base, deck, materialize=True, budget_base=original)
@@ -253,7 +264,7 @@ def _materialize(state, base, clean, prepared, result):
         raise RuntimeError("perimeter materialization changed an existing GRID")
     owned = {i for ids in initialized["perimeters"].values() for i in ids}
     original_rows = [r for r in initialized["entities"]
-                     if not (r["entity"]["type"] == "GRID" and r["entity"]["id"] in added)]
+                     if not (r["entity"]["type"] == node_type and r["entity"]["id"] in added)]
     if (not added <= owned or original_rows != original["entities"]
             or initialized["cad_sha256"] != original["cad_sha256"]):
         raise RuntimeError("materialization changed original definitions, topology or CAD")
@@ -271,17 +282,17 @@ def _materialize(state, base, clean, prepared, result):
     candidate = {i for ident in clean["target_ids"] for i in initialized["perimeters"][ident]}-fixed
     for ident in sorted(candidate):
         try:
-            _virtual_definition(new_grids[ident])
+            _virtual_definition(new_grids[ident], cards)
         except ValueError:
             result.setdefault("blocked_defined_grid_ids", []).append(ident)
             raise
-    nodes = [features._entity(base, deck, "GRID", i) for i in sorted(candidate)]
+    nodes = [features._entity(base, deck, node_type, i) for i in sorted(candidate)]
     attached = base.NodesToElements(nodes, sources=["entities", "bcs"]) if nodes else {}
     if type(attached) is not dict:
         raise RuntimeError("node attachment map is unavailable")
     seen, referenced = set(), set()
     for node, entities in attached.items():
-        ident = catalog._entity_reference(base, deck, node, "GRID")["id"]
+        ident = catalog._entity_reference(base, deck, node, node_type)["id"]
         if ident not in candidate or ident in seen or type(entities) not in (list, tuple):
             raise RuntimeError("node attachment map is incomplete or ambiguous")
         seen.add(ident)
@@ -344,6 +355,7 @@ def _invoke(state, base, mesh, clean, prepared, result):
 
 def _verify(state, base, calc, clean, prepared, result):
     deck = clean["deck"]
+    cards = native.mesh_cards(deck)
     guards._same_context(state, deck, prepared["context"])
     readback = seeds.capture(state, base, deck, clean["face_ids"], clean["selected_ids"])
     result["readback"] = readback
@@ -364,7 +376,7 @@ def _verify(state, base, calc, clean, prepared, result):
     for ident in clean["target_ids"]:
         for point in rows[ident]["points"]:
             if point["id"] not in rows[ident]["endpoint_grid_ids"]:
-                _virtual_definition(grid_rows[point["id"]])
+                _virtual_definition(grid_rows[point["id"]], cards)
     if clean["edit"]["action"] != "length":
         if any(rows[i]["segments"] != count for i, count in prepared["requested"].items()):
             raise RuntimeError("native edge/total-node count readback differs from the request")

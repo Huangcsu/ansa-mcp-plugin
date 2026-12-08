@@ -12,6 +12,55 @@ from unittest.mock import patch
 from ansa_mcp_bridge.operations import hexa_meshing
 
 
+_DECK_LAYOUTS = {
+    "NASTRAN": {
+        "node_type": "GRID",
+        "node_id_field": "NID",
+        "basic_coordinate_fields": {"CP": 0},
+        "xyz_fields": ("X1", "X2", "X3"),
+        "shell_type": "SHELL",
+        "shell_id_field": "EID",
+        "shell_shape": "CQUAD4",
+        "solid_type": "SOLID",
+        "solid_shape": "CHEXA",
+        "solid_property": "PSOLID",
+        "material_type": "MAT1",
+        "density_field": "RHO",
+        "connectivity_prefix": "G",
+    },
+    "ABAQUS": {
+        "node_type": "NODE",
+        "node_id_field": "ID",
+        "basic_coordinate_fields": {"SYSTEM": None, "TRANSFORM": None},
+        "xyz_fields": ("X", "Y", "Z"),
+        "shell_type": "SHELL",
+        "shell_id_field": "ID",
+        "shell_shape": "QUAD",
+        "solid_type": "SOLID",
+        "solid_shape": "HEXA",
+        "solid_property": "SOLID_SECTION",
+        "material_type": "MATERIAL",
+        "density_field": "DENS",
+        "connectivity_prefix": "G",
+    },
+    "LSDYNA": {
+        "node_type": "NODE",
+        "node_id_field": "NID",
+        "basic_coordinate_fields": {},
+        "xyz_fields": ("X", "Y", "Z"),
+        "shell_type": "ELEMENT_SHELL",
+        "shell_id_field": "EID",
+        "shell_shape": "QUAD",
+        "solid_type": "ELEMENT_SOLID",
+        "solid_shape": "HEXA",
+        "solid_property": "SECTION_SOLID",
+        "material_type": "MAT1 MAT_ELASTIC",
+        "density_field": "RO",
+        "connectivity_prefix": "N",
+    },
+}
+
+
 def _middle_node_id(x, y):
     return {
         (0, 0): 19,
@@ -76,8 +125,10 @@ class FakeEntity:
 class FakeBase:
     Entity = FakeEntity
 
-    def __init__(self, current_path):
-        self.deck = 4
+    def __init__(self, current_path, deck_name="ABAQUS", deck=4):
+        self.deck_name = deck_name
+        self.deck = deck
+        self.layout = _DECK_LAYOUTS[deck_name]
         self.database_path = Path(current_path)
         self.database_path.write_bytes(b"current model")
         self.entities = {}
@@ -91,15 +142,35 @@ class FakeBase:
         self.on_save = None
         self.after_map = None
         self.add("ANSAPART", 1, Name="ProbePart", **{"Module Id": "probe"})
-        self.add("SOLID_SECTION", 2, MID=1, Name="SolidSection", **{"Num. Elem": 0})
         self.add(
-            "MATERIAL",
+            self.layout["solid_property"],
+            2,
+            PID=2,
+            MID=1,
+            Name="SolidSection",
+            **{"Num. Elem": 0},
+        )
+        self.add(
+            self.layout["material_type"],
             1,
             Name="Steel",
             E=210000.0,
             NU=0.3,
-            **{"*DENSITY": "YES", "DENS": 0.002},
+            **(
+                {}
+                if deck_name == "ABAQUS"
+                else {"MID": 1, "DEFINED": "YES"}
+            ),
+            **{
+                self.layout["density_field"]: (
+                    0.002 if deck_name == "ABAQUS" else 7.85e-9
+                )
+            }
         )
+        if deck_name == "ABAQUS":
+            self.entities[
+                (self.layout["material_type"], 1)
+            ].fields["*DENSITY"] = "YES"
         self.add("KIN_MARKER", 7, Name="marker")
         for layer, x, y in (
             (layer, x, y)
@@ -111,7 +182,11 @@ class FakeBase:
                 continue
             node_id = _node_id(layer, x, y)
             px, py, pz = _coords(layer, x, y)
-            self.add("NODE", node_id, X=px, Y=py, Z=pz)
+            self.add(
+                self.layout["node_type"],
+                node_id,
+                **self._node_fields(node_id, (px, py, pz)),
+            )
         self.master_ids = []
         self.slave_ids = []
         self.round_ids = []
@@ -120,15 +195,9 @@ class FakeBase:
             for x in (0, 1):
                 for y in (0, 1):
                     self.add(
-                        "SHELL",
+                        self.layout["shell_type"],
                         shell_id,
-                        type="QUAD",
-                        ID=shell_id,
-                        PID=1,
-                        **{
-                            f"G{index}": node
-                            for index, node in enumerate(_quad(layer, x, y), 1)
-                        },
+                        **self._shell_fields(shell_id, _quad(layer, x, y)),
                     )
                     (self.master_ids if layer == 0 else self.slave_ids).append(shell_id)
                     shell_id += 1
@@ -150,18 +219,31 @@ class FakeBase:
                             _node_id(layer + 1, across, fixed_value),
                         )
                     self.add(
-                        "SHELL",
+                        self.layout["shell_type"],
                         shell_id,
-                        type="QUAD",
-                        ID=shell_id,
-                        PID=1,
-                        **{
-                            f"G{index}": node
-                            for index, node in enumerate(nodes, 1)
-                        },
+                        **self._shell_fields(shell_id, nodes),
                     )
                     self.round_ids.append(shell_id)
                     shell_id += 1
+
+    def _node_fields(self, node_id, point):
+        return {
+            self.layout["node_id_field"]: node_id,
+            **self.layout["basic_coordinate_fields"],
+            **dict(zip(self.layout["xyz_fields"], point)),
+        }
+
+    def _shell_fields(self, shell_id, nodes):
+        prefix = self.layout["connectivity_prefix"]
+        return {
+            "type": self.layout["shell_shape"],
+            self.layout["shell_id_field"]: shell_id,
+            "PID": 1,
+            **{
+                f"{prefix}{index}": node
+                for index, node in enumerate(nodes, 1)
+            },
+        }
 
     def add(self, entity_type, entity_id, **fields):
         entity = FakeEntity(entity_type, entity_id, fields)
@@ -204,9 +286,9 @@ class FakeBase:
                 if kind == entity_type
             ]
         if containers is self.entities.get(("VOLUME", 1)):
-            if entity_type == "SHELL":
+            if entity_type == self.layout["shell_type"]:
                 return list(self.volume_shells)
-            if entity_type == "SOLID":
+            if entity_type == self.layout["solid_type"]:
                 return list(self.volume_solids)
         if containers is self.entities.get(("ANSAPART", 1)):
             if entity_type == "VOLUME":
@@ -227,24 +309,34 @@ class FakeBase:
         return 400.0
 
     def apply_map(self, steps, property_id):
-        self.add("NODE", 27, X=10.0, Y=10.0, Z=10.0)
+        self.add(
+            self.layout["node_type"],
+            27,
+            **self._node_fields(27, (10.0, 10.0, 10.0)),
+        )
         if self.mode == "orphan_node":
-            self.add("NODE", 28, X=5.0, Y=5.0, Z=5.0)
+            self.add(
+                self.layout["node_type"],
+                28,
+                **self._node_fields(28, (5.0, 5.0, 5.0)),
+            )
         solids = []
         for index, nodes in enumerate(_CELLS, 1):
             cell_nodes = nodes
             if self.mode == "flipped_hexa" and index == 1:
                 cell_nodes = (nodes[1], nodes[0], *nodes[2:])
             fields = {
-                "type": "HEXA",
+                "type": self.layout["solid_shape"],
                 "EID": index,
                 "PID": 99 if self.mode == "wrong_pid" and index == 1 else property_id,
                 **{
-                    f"G{position}": node
+                    f"{self.layout['connectivity_prefix']}{position}": node
                     for position, node in enumerate(cell_nodes, 1)
                 },
             }
-            solids.append(self.add("SOLID", index, **fields))
+            solids.append(
+                self.add(self.layout["solid_type"], index, **fields)
+            )
         volume = self.add(
             "VOLUME",
             1,
@@ -275,12 +367,14 @@ class FakeBase:
             MBContainers=[],
         )
         self.volume_shells = [
-            self.entities[("SHELL", shell_id)]
+            self.entities[(self.layout["shell_type"], shell_id)]
             for shell_id in (*self.master_ids, *self.slave_ids, *self.round_ids)
         ]
         self.volume_solids = solids
         self.part_volumes = [volume]
-        self.entities[("SOLID_SECTION", 2)].fields["Num. Elem"] = 8
+        self.entities[
+            (self.layout["solid_property"], 2)
+        ].fields["Num. Elem"] = 8
         if self.after_map:
             self.after_map(self)
 
@@ -346,7 +440,7 @@ class FakeState:
             "process_start": 20,
             "instance_id": "instance",
             "session_id": "session",
-            "deck": 4,
+            "deck": self.base.deck,
             "model": {"epoch": self.epoch, "write_enabled": True},
             "authorization": {
                 "active": True,
@@ -365,47 +459,61 @@ class HexaMeshingTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.ansa = types.ModuleType("ansa")
-        self.ansa.constants = types.SimpleNamespace(ABAQUS=4)
+        self.ansa.constants = types.SimpleNamespace(
+            NASTRAN=1, ABAQUS=4, LSDYNA=13
+        )
         self.reset_model("current")
         self.module_patch = patch.dict(sys.modules, {"ansa": self.ansa})
         self.module_patch.start()
         self.addCleanup(self.module_patch.stop)
 
-    def reset_model(self, name):
-        self.base = FakeBase(self.root / (name + ".ansa"))
+    def reset_model(self, name, deck_name="ABAQUS"):
+        deck = getattr(self.ansa.constants, deck_name)
+        self.base = FakeBase(
+            self.root / (name + ".ansa"), deck_name=deck_name, deck=deck
+        )
         self.state = FakeState(self.base)
         self.mesh = FakeMesh(self.base)
         self.ansa.base = self.base
         self.ansa.mesh = self.mesh
 
     def shell_condition(self, shell_id):
-        fields = self.base.entities[("SHELL", shell_id)].fields
+        fields = self.base.entities[
+            (self.base.layout["shell_type"], shell_id)
+        ].fields
+        prefix = self.base.layout["connectivity_prefix"]
         return {
-            "type": "SHELL",
+            "type": self.base.layout["shell_type"],
             "id": shell_id,
             "expected_fields": {
                 name: fields[name]
-                for name in ("PID", "G1", "G2", "G3", "G4")
+                for name in (
+                    "PID",
+                    f"{prefix}1",
+                    f"{prefix}2",
+                    f"{prefix}3",
+                    f"{prefix}4",
+                )
             },
         }
 
     def params(self, **overrides):
         values = {
-            "deck": 4,
+            "deck": self.base.deck,
             "master": [self.shell_condition(i) for i in self.base.master_ids],
             "slave": [self.shell_condition(i) for i in self.base.slave_ids],
             "round": [self.shell_condition(i) for i in self.base.round_ids],
             "method": "Normal parts",
             "steps": 2,
             "part": {
-                "deck": 4,
+                "deck": self.base.deck,
                 "type": "ANSAPART",
                 "id": 1,
                 "expected_fields": {"Name": "ProbePart"},
             },
             "property": {
-                "deck": 4,
-                "type": "SOLID_SECTION",
+                "deck": self.base.deck,
+                "type": self.base.layout["solid_property"],
                 "id": 2,
                 "expected_fields": {"MID": 1},
             },
@@ -449,7 +557,7 @@ class HexaMeshingTests(unittest.TestCase):
         )
         self.assertEqual(
             result["scope_card_coverage"]["unclassified_entities_identity_only"],
-            [{"deck": 4, "type": "KIN_MARKER", "id": 7}],
+            [{"deck": self.base.deck, "type": "KIN_MARKER", "id": 7}],
         )
         self.assertNotIn(
             "ANSAPART",
@@ -464,6 +572,80 @@ class HexaMeshingTests(unittest.TestCase):
         self.assertEqual(material["*DENSITY"], "YES")
         self.assertEqual(material["DENS"], 0.002)
         json.dumps(result, allow_nan=False)
+
+    def test_explicit_steps_uses_each_decks_native_cards(self):
+        expected = {
+            "NASTRAN": {
+                "node": "GRID",
+                "shell": "SHELL",
+                "solid": "SOLID",
+                "solid_property": "PSOLID",
+                "material": "MAT1",
+                "create_solid_type": "CHEXA",
+            },
+            "ABAQUS": {
+                "node": "NODE",
+                "shell": "SHELL",
+                "solid": "SOLID",
+                "solid_property": "SOLID_SECTION",
+                "material": "MATERIAL",
+                "create_solid_type": "HEXA",
+            },
+            "LSDYNA": {
+                "node": "NODE",
+                "shell": "ELEMENT_SHELL",
+                "solid": "ELEMENT_SOLID",
+                "solid_property": "SECTION_SOLID",
+                "material": "MAT1 MAT_ELASTIC",
+                "create_solid_type": "HEXA",
+            },
+        }
+        for deck_name, native_types in expected.items():
+            with self.subTest(deck=deck_name):
+                self.reset_model("native-" + deck_name, deck_name)
+                params = self.params(
+                    backup_path=str(
+                        self.root / ("native-" + deck_name + "-backup.ansa")
+                    )
+                )
+
+                result = self.run_operation(params)
+
+                self.assertTrue(result["ok"], result["error"])
+                self.assertEqual(
+                    result["mesh_readback"]["mesh_card_types"]["node"],
+                    native_types["node"],
+                )
+                self.assertEqual(
+                    result["mesh_readback"]["mesh_card_types"]["shell"],
+                    native_types["shell"],
+                )
+                self.assertEqual(
+                    result["mesh_readback"]["mesh_card_types"]["solid"],
+                    native_types["solid"],
+                )
+                self.assertEqual(
+                    result["mesh_readback"]["mesh_card_types"][
+                        "solid_property"
+                    ],
+                    native_types["solid_property"],
+                )
+                self.assertEqual(
+                    result["mesh_readback"]["mesh_card_types"]["material"],
+                    native_types["material"],
+                )
+                self.assertEqual(
+                    result["before"]["sections"][0]["entity"]["type"],
+                    native_types["solid_property"],
+                )
+                self.assertEqual(
+                    result["before"]["materials"][0]["entity"]["type"],
+                    native_types["material"],
+                )
+                self.assertEqual(
+                    result["mesh_readback"]["solid_types"],
+                    [native_types["create_solid_type"]],
+                )
 
     def test_target_length_derives_steps_from_centroid_delta(self):
         params = self.params()
@@ -492,9 +674,12 @@ class HexaMeshingTests(unittest.TestCase):
         params = self.params()
         params.pop("steps")
         params["target_length"] = 5.0
-        shell = self.base.entities[("SHELL", params["master"][0]["id"])]
-        shell.fields["G1"] = 19
-        params["master"][0]["expected_fields"]["G1"] = 19
+        shell = self.base.entities[
+            (self.base.layout["shell_type"], params["master"][0]["id"])
+        ]
+        node_field = f"{self.base.layout['connectivity_prefix']}1"
+        shell.fields[node_field] = 19
+        params["master"][0]["expected_fields"][node_field] = 19
 
         with self.assertRaisesRegex(ValueError, "planar, parallel"):
             self.run_operation(params)
@@ -538,7 +723,8 @@ class HexaMeshingTests(unittest.TestCase):
 
     def test_stale_shell_condition_rejects_before_backup(self):
         params = self.params()
-        params["round"][0]["expected_fields"]["G1"] = 999
+        node_field = f"{self.base.layout['connectivity_prefix']}1"
+        params["round"][0]["expected_fields"][node_field] = 999
 
         with self.assertRaisesRegex(RuntimeError, "changed since they were read"):
             self.run_operation(params)
@@ -643,7 +829,7 @@ class HexaMeshingTests(unittest.TestCase):
 
     def test_material_active_card_change_is_rejected(self):
         self.base.after_map = lambda base: base.entities[
-            ("MATERIAL", 1)
+            (base.layout["material_type"], 1)
         ].fields.update({"E": 1.0})
 
         result = self.run_operation()
@@ -652,17 +838,22 @@ class HexaMeshingTests(unittest.TestCase):
         self.assertTrue(result["possible_effects"])
         self.assertIn("material 1 card changed", result["error"])
         self.assertIn(
-            "MATERIAL",
+            self.base.layout["material_type"],
             result["scope_card_coverage"]["card_verified_types"],
         )
 
     def test_volume_tolerance_uses_local_hexa_scale_not_far_coordinates(self):
         for entity in self.base.entities.values():
-            if entity._type == "NODE":
-                entity.fields["X"] += 1.0e6
-                entity.fields["Y"] += 1.0e6
-                entity.fields["Z"] += 1.0e6
-        self.base.add("NODE", 999, X=1.0e9, Y=1.0e9, Z=1.0e9)
+            if entity._type == self.base.layout["node_type"]:
+                for field in self.base.layout["xyz_fields"]:
+                    entity.fields[field] += 1.0e6
+        self.base.add(
+            self.base.layout["node_type"],
+            999,
+            **self.base._node_fields(
+                999, (1.0e9, 1.0e9, 1.0e9)
+            ),
+        )
         self.base.volume_delta = 0.05
 
         result = self.run_operation()
@@ -779,6 +970,14 @@ class HexaMeshingTests(unittest.TestCase):
                 invalid["target_length"] = value
                 with self.assertRaises(ToolError):
                     asyncio.run(server.call_tool("ansa_mesh_hex_map", invalid))
+
+        self.reset_model("mcp-lsdyna", "LSDYNA")
+        lsdyna = {**valid, **self.params(), "operation_id": "hexa-map-lsdyna"}
+        asyncio.run(server.call_tool("ansa_mesh_hex_map", lsdyna))
+        self.assertEqual(submitted[-1], "mesh_hex_map")
+        lsdyna["master"][0]["expected_fields"].pop("N4")
+        with self.assertRaisesRegex(ToolError, "N4"):
+            asyncio.run(server.call_tool("ansa_mesh_hex_map", lsdyna))
 
 
 if __name__ == "__main__":

@@ -3,11 +3,13 @@
 import copy
 import hashlib
 from pathlib import Path
+import sys
 import types
 import unittest
 from unittest.mock import patch
 
 from ansa_mcp_bridge.operations import structured_native
+from ansa_mcp_bridge.operations import map_block_inspection
 from ansa_mcp_bridge.operations import mesh_planning
 from ansa_mcp_bridge.operations import volume_meshing
 
@@ -167,7 +169,7 @@ class StructuredNativeChecks(unittest.TestCase):
                     ] + [{"entity": {"type": "GRID", "id": 1}, "fields": {"X1": state["outside"]},
                           "card_fields": ["X1"]}]}
                 digest = "a" * 64
-                def source(*_args):
+                def source(*_args, **_kwargs):
                     return {"snapshot_sha256": "b" * 64 if state["source_changed"] else digest,
                             "elements": [], "nodes": []}
                 def backup(*_args):
@@ -178,6 +180,7 @@ class StructuredNativeChecks(unittest.TestCase):
                           "expected_source_sha256": digest, "backup_path": "unused.ansa"}
                 if scenario != "default": params["freeze_source"] = True
                 diff = {"errors": [], "scope_verified": True, "new_grid_ids": [], "new_solid_ids": [90],
+                        "node_type": "GRID", "new_node_ids": [],
                         "new_volume_ids": [], "native_auxiliary_properties": [], "native_auxiliary_materials": []}
                 with (patch.object(volume_meshing, "_execution_context", return_value={"deck": 1}),
                       patch.object(volume_meshing, "_same_context"),
@@ -185,7 +188,7 @@ class StructuredNativeChecks(unittest.TestCase):
                       patch.object(structured_native, "_capture_freeze_scope", side_effect=scope),
                       patch.object(structured_native, "capture_source", side_effect=source),
                       patch.object(structured_native, "_source_preflight", return_value={}),
-                      patch.object(structured_native, "_psolid_preflight", return_value=(object(), {})),
+                      patch.object(map_block_inspection, "property_preflight", return_value=(object(), {})),
                       patch.object(structured_native, "_backup_preflight", return_value=(Path("unused.ansa"), "model.ansa", {})),
                       patch.object(structured_native, "_verify_backup", side_effect=backup),
                       patch.object(structured_native, "_sweep_scope_diff", return_value=diff) as audit,
@@ -207,6 +210,112 @@ class StructuredNativeChecks(unittest.TestCase):
                     self.assertEqual(result["possible_effects"], scenario not in ("already_frozen", "missing_field"))
                     self.assertEqual(result["recovery_required"], scenario not in ("already_frozen", "missing_field"))
                 self.assertEqual(state["freeze_calls"], 0 if scenario in ("already_frozen", "missing_field", "default") else 1)
+
+    def test_sweep_write_routes_entity_and_property_types_from_the_active_deck(self):
+        constants = types.SimpleNamespace(NASTRAN=1, ABAQUS=2, LSDYNA=3)
+        cases = (
+            (1, "GRID", "SHELL", "PSOLID"),
+            (2, "NODE", "SHELL", "SOLID_SECTION"),
+            (3, "NODE", "ELEMENT_SHELL", "SECTION_SOLID"),
+        )
+        for deck, node_kind, shell_kind, property_kind in cases:
+            with self.subTest(deck=deck):
+                base = FakeBase()
+                base.deck = deck
+                shell = FakeEntity(shell_kind, 10, {"FROZEN": "NO"})
+                prop_entity = object()
+                digest = "a" * 64
+                source = {
+                    "snapshot_sha256": digest,
+                    "elements": [{"id": 10, "type": "CQUAD4", "nodes": [1, 2, 3, 4]}],
+                    "nodes": [],
+                }
+                before = {
+                    "complete": True,
+                    "deck": deck,
+                    "entities": [{
+                        "entity": {"type": shell_kind, "id": 10},
+                        "fields": {"FROZEN": "NO"},
+                        "card_fields": ["FROZEN"],
+                    }],
+                }
+                diff = {
+                    "errors": [],
+                    "scope_verified": True,
+                    "node_type": node_kind,
+                    "new_node_ids": [101],
+                    "new_grid_ids": [101] if node_kind == "GRID" else [],
+                    "new_solid_ids": [90],
+                    "new_volume_ids": [],
+                    "native_auxiliary_properties": [],
+                    "native_auxiliary_materials": [],
+                }
+                calls = {"property": [], "current": [], "source_types": [], "translate": []}
+
+                base.SaveAs = lambda *_args, **_kwargs: 0
+                base.GetCurrentEntity = lambda deck_id, kind: (
+                    calls["current"].append((deck_id, kind)) or None
+                )
+                base.SetCurrentEntity = lambda *args, **kwargs: 0
+
+                def get_entity(_base, deck_id, kind, entity_id):
+                    calls["source_types"].append((deck_id, kind, entity_id))
+                    return shell, {"deck": deck_id, "type": kind, "id": entity_id}
+
+                class Extrude:
+                    def translate(self, **kwargs):
+                        calls["translate"].append(kwargs)
+                        return 1
+
+                mesh = types.SimpleNamespace(VolumesExtrude=Extrude)
+                params = {
+                    "deck": deck,
+                    "shell_ids": [10],
+                    "direction": [0, 0, 1],
+                    "distance": 1.0,
+                    "steps": 1,
+                    "property_id": 12,
+                    "expected_source_sha256": digest,
+                    "backup_path": "unused.ansa",
+                }
+
+                def property_preflight(_base, deck_id, property_id):
+                    calls["property"].append((deck_id, property_id))
+                    return prop_entity, {"property_kind": property_kind}
+
+                with (
+                    patch.object(volume_meshing, "_execution_context", return_value={"deck": deck}),
+                    patch.object(volume_meshing, "_same_context"),
+                    patch.object(structured_native, "_capture_scope", return_value=before),
+                    patch.object(structured_native, "capture_source", return_value=source),
+                    patch.object(structured_native, "_source_preflight", return_value={}),
+                    patch.object(map_block_inspection, "property_preflight", side_effect=property_preflight),
+                    patch.object(structured_native, "_backup_preflight", return_value=(
+                        Path("unused.ansa"), "model.ansa", {}
+                    )),
+                    patch.object(structured_native, "_verify_backup", return_value={"verified": True}),
+                    patch.object(structured_native, "_sweep_scope_diff", return_value=diff),
+                    patch.object(structured_native, "capture_mesh", return_value={
+                        "snapshot_sha256": digest, "integrity": {},
+                    }),
+                    patch.object(structured_native, "_verify_sweep_mesh", return_value={}),
+                    patch.object(structured_native.catalog, "_get_entity", side_effect=get_entity),
+                ):
+                    result = structured_native._run_sweep(
+                        object(), base, mesh, constants, params
+                    )
+
+                self.assertTrue(result["ok"], result["error"])
+                self.assertEqual(calls["property"], [(deck, 12)])
+                self.assertEqual(calls["current"], [(deck, property_kind)])
+                self.assertEqual(calls["source_types"], [(deck, shell_kind, 10)])
+                self.assertEqual(calls["translate"][0]["source"], [shell])
+                self.assertIs(calls["translate"][0]["property"], prop_entity)
+                self.assertEqual(result["node_type"], node_kind)
+                self.assertEqual(result["new_node_ids"], [101])
+                self.assertEqual(
+                    result["new_grid_ids"], [101] if node_kind == "GRID" else []
+                )
 
     def test_sweep_freeze_source_bridge_validation_is_strict(self):
         params = {"deck": 1, "shell_ids": [10], "direction": [0, 0, 1], "distance": 1.,
@@ -232,6 +341,17 @@ class StructuredNativeChecks(unittest.TestCase):
             shell.fields["Num. Elem"] = 2
             changed = structured_native._capture_freeze_scope(base, 1)
             self.assertTrue(structured_native._freeze_scope_errors(before, changed, {10}))
+
+        lsdyna_before = copy.deepcopy(reduced)
+        lsdyna_before["entities"][0]["entity"]["type"] = "ELEMENT_SHELL"
+        lsdyna_after = copy.deepcopy(lsdyna_before)
+        lsdyna_after["entities"][0]["fields"]["FROZEN"] = "YES"
+        self.assertEqual(
+            structured_native._freeze_scope_errors(
+                lsdyna_before, lsdyna_after, {10}, shell_kind="ELEMENT_SHELL"
+            ),
+            [],
+        )
 
     def _mesh_base(self):
         base = FakeBase()
@@ -319,6 +439,55 @@ class StructuredNativeChecks(unittest.TestCase):
         base.entities[("SOLID", 90)].fields["type"] = "CTETRA"
         with self.assertRaisesRegex(ValueError, "outside the supported"):
             structured_native.capture_mesh(base, self.constants, 1, [90])
+
+    def test_capture_source_and_mesh_use_abaqus_and_lsdyna_cards(self):
+        constants = types.SimpleNamespace(NASTRAN=1, ABAQUS=2, LSDYNA=3)
+        cases = (
+            (2, "NODE", "SHELL", "SOLID", "ID", "G", "EID"),
+            (3, "NODE", "ELEMENT_SHELL", "ELEMENT_SOLID", "EID", "N", "EID"),
+        )
+        for deck, node_kind, shell_kind, solid_kind, shell_id_field, prefix, solid_id_field in cases:
+            with self.subTest(deck=deck), patch.dict(
+                sys.modules, {"ansa": types.SimpleNamespace(constants=constants)}
+            ):
+                base = FakeBase()
+                base.deck = deck
+                points = {
+                    1: (0, 0, 0), 2: (1, 0, 0), 3: (1, 1, 0), 4: (0, 1, 0),
+                    5: (0, 0, 1), 6: (1, 0, 1), 7: (1, 1, 1), 8: (0, 1, 1),
+                }
+                for node_id, point in points.items():
+                    node_fields = {
+                        "ID": node_id, "NID": node_id,
+                        "X": point[0], "Y": point[1], "Z": point[2],
+                    }
+                    if deck == 2:
+                        node_fields.update(SYSTEM=None, TRANSFORM=None)
+                    base.add(node_kind, node_id, **node_fields)
+                base.add(
+                    shell_kind, 10, **{
+                        shell_id_field: 10, "PID": 8, "type": "QUAD",
+                        **{f"{prefix}{index}": index for index in range(1, 5)},
+                    }
+                )
+                base.add(
+                    solid_kind, 90, **{
+                        solid_id_field: 90, "PID": 12, "type": "HEXA",
+                        **{f"{prefix}{index}": index for index in range(1, 9)},
+                    }
+                )
+
+                source = structured_native.capture_source(
+                    base, constants, deck, [10], allow_structured_decks=True
+                )
+                output = structured_native.capture_mesh(
+                    base, constants, deck, [90], allow_structured_decks=True
+                )
+
+                self.assertEqual(source["nodes"][0]["id"], 1)
+                self.assertEqual(source["elements"][0]["type"], "CQUAD4")
+                self.assertEqual(output["elements"][0]["type"], "CHEXA")
+                self.assertEqual(output["elements"][0]["property_id"], 12)
 
     def test_partition_plan_is_readonly_explicit_and_hashes_derived_assignments(self):
         base = FakeBase()
@@ -422,7 +591,7 @@ class StructuredNativeChecks(unittest.TestCase):
         disconnected = copy.deepcopy(output)
         for node in disconnected["nodes"][:4]: node["id"] += 1000
         disconnected["elements"][0]["nodes"][:4] = [1001,1002,1003,1004]
-        with self.assertRaisesRegex(ValueError, "source GRID identity"):
+        with self.assertRaisesRegex(ValueError, "source node identity"):
             structured_native._verify_sweep_mesh(source, disconnected, [5,6,7,8], params)
         source_params = {"shell_ids": [10], "steps": 1, "distance": 1., "direction": [0., 0., 1.]}
         self.assertEqual(structured_native._source_preflight(source, source_params)["status"], "incomplete")
@@ -469,7 +638,7 @@ class StructuredNativeChecks(unittest.TestCase):
             patch.object(structured_native, "_capture_scope", return_value=before),
             patch.object(structured_native, "capture_source", return_value=source),
             patch.object(structured_native, "_source_preflight", return_value={"status": "incomplete"}),
-            patch.object(structured_native, "_psolid_preflight", return_value=(object(), {})),
+            patch.object(map_block_inspection, "property_preflight", return_value=(object(), {})),
             patch.object(structured_native, "_backup_preflight", return_value=(Path("unused.ansa"), "model.ansa", {})),
             patch.object(structured_native, "_verify_backup", return_value={"verified": True}),
             patch.object(structured_native.catalog, "_get_entity", return_value=(shell, reference)),
@@ -498,6 +667,66 @@ class StructuredNativeChecks(unittest.TestCase):
         after["entities"][1]["fields"]["PID"]=12
         after["entities"][2]["solid_ids"]=[999]
         self.assertFalse(structured_native._sweep_scope_diff(before,after,params)["scope_verified"])
+
+    def test_sweep_scope_diff_recognizes_abaqus_and_lsdyna_node_and_solid_types(self):
+        from ansa_mcp_bridge.deck_adapter import mesh_cards
+
+        constants = types.SimpleNamespace(NASTRAN=1, ABAQUS=2, LSDYNA=3)
+        cases = (
+            (2, "NODE", "SOLID", "SOLID_SECTION", "MATERIAL"),
+            (3, "NODE", "ELEMENT_SOLID", "SECTION_SOLID", "MAT1 MAT_ELASTIC"),
+        )
+        for deck, node_kind, solid_kind, property_kind, material_kind in cases:
+            with self.subTest(deck=deck), patch.dict(
+                sys.modules, {"ansa": types.SimpleNamespace(constants=constants)}
+            ):
+                cards = mesh_cards(deck, constants)
+                before = {"entities": [{
+                    "entity": {"type": property_kind, "id": 12},
+                    "fields": {"PID": 12, "MID": 1},
+                }]}
+                after = {"entities": before["entities"] + [
+                    {"entity": {"type": node_kind, "id": 101}, "fields": {}},
+                    {"entity": {"type": solid_kind, "id": 90}, "fields": {"PID": 12}},
+                    {
+                        "entity": {"type": "VOLUME", "id": 7},
+                        "fields": {
+                            "Type": "Extrude", "Algorithm": "Translate", "PID": 12,
+                            "Extrude steps": 1, "Distance": 1.0,
+                            "Order": "1st", "Status": "Meshed",
+                        },
+                        "solid_ids": [90],
+                    },
+                ]}
+                params = {"deck": deck, "property_id": 12, "steps": 1, "distance": 1.0}
+
+                result = structured_native._sweep_scope_diff(
+                    before, after, params, cards=cards
+                )
+
+                self.assertTrue(result["scope_verified"], result["errors"])
+                self.assertEqual(result["node_type"], node_kind)
+                self.assertEqual(result["new_node_ids"], [101])
+                self.assertEqual(result["new_grid_ids"], [])
+                self.assertEqual(result["new_solid_ids"], [90])
+
+                with_auxiliary = copy.deepcopy(after)
+                with_auxiliary["entities"].extend([
+                    {
+                        "entity": {"type": property_kind, "id": 13},
+                        "fields": {"PID": 13, "MID": 2},
+                    },
+                    {
+                        "entity": {"type": material_kind, "id": 2},
+                        "fields": {"MID": 2},
+                    },
+                ])
+                auxiliary = structured_native._sweep_scope_diff(
+                    before, with_auxiliary, params, cards=cards
+                )
+                self.assertTrue(auxiliary["scope_verified"], auxiliary["errors"])
+                self.assertEqual(auxiliary["native_auxiliary_properties"], [13])
+                self.assertEqual(auxiliary["native_auxiliary_materials"], [2])
 
     def test_sweep_diff_allows_only_evidenced_face_volume_count_increment(self):
         def row(kind, eid, fields, **extra):
@@ -590,6 +819,14 @@ class StructuredNativeChecks(unittest.TestCase):
 
         evidence = structured_native._collect_sweep_volume_boundary_faces(
             base, mesh, 1, [20], [10], before, after
+        )
+        self.assertEqual(evidence, {20: [1]})
+
+        lsdyna_shell = base.add("ELEMENT_SHELL", 12)
+        mesh.GetMacroShells = lambda _macros: [lsdyna_shell]
+        evidence = structured_native._collect_sweep_volume_boundary_faces(
+            base, mesh, 1, [20], [12], before, after,
+            shell_kind="ELEMENT_SHELL",
         )
         self.assertEqual(evidence, {20: [1]})
 

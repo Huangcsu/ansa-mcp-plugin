@@ -21,6 +21,7 @@ ENTRY_SOURCE = Path("packaging/ansa/AnsaMcpPlugin.py")
 SOURCE_FILES = (
     "ansa_mcp_bridge/__init__.py",
     "ansa_mcp_bridge/bootstrap.py",
+    "ansa_mcp_bridge/deck_adapter.py",
     "ansa_mcp_bridge/executor.py",
     "ansa_mcp_bridge/journal.py",
     "ansa_mcp_bridge/state.py",

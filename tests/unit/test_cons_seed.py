@@ -112,6 +112,7 @@ class ConsSeedTests(unittest.TestCase):
         params = {"deck": 1, "face_ids": [5], "assignments": [{"cons_id": 10, "segments": 4}],
                   "expected_seed_snapshot_sha256": "d"*64, "backup_path": "new.ansa"}
         base = SimpleNamespace(GetFaceMacro=Mock(return_value=macro))
+        constants = SimpleNamespace(NASTRAN=1)
         mesh = SimpleNamespace(NumberPerimeters=Mock(), GetMacroShells=Mock(return_value=0))
         with (patch.dict(sys.modules, {"ansa": SimpleNamespace(mesh=mesh)}),
               patch.object(cons_seed.guards, "_execution_context", return_value={}),
@@ -122,10 +123,10 @@ class ConsSeedTests(unittest.TestCase):
               patch.object(cons_seed, "_point_budget"),
               patch.object(cons_seed, "_collect", return_value=[]),
               patch.object(cons_seed.native, "_backup_preflight", return_value=()),):
-            cons_seed.preflight(SimpleNamespace(assert_main=lambda: None), base, object(), params)
+            cons_seed.preflight(SimpleNamespace(assert_main=lambda: None), base, constants, params)
             mesh.GetMacroShells.return_value = None
             with self.assertRaisesRegex(ValueError, "unmeshed"):
-                cons_seed.preflight(SimpleNamespace(assert_main=lambda: None), base, object(), params)
+                cons_seed.preflight(SimpleNamespace(assert_main=lambda: None), base, constants, params)
 
     def test_global_point_budget_rejects_before_cons_grid_collection(self):
         edges = [Entity("CONS", 1), Entity("CONS", 2)]

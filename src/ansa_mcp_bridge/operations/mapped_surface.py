@@ -34,7 +34,7 @@ def preflight(state, base, mesh, constants, params):
     state.assert_main()
     inspection._params(params, ("deck", "faces", "element_type", "method", "seed_scope"))
     deck = params["deck"]
-    native._check_nastran(constants, deck)
+    native._check_structured_deck(constants, deck)
     if params["element_type"] != "quad" or params["method"] != "mapped_existing_seeds":
         raise ValueError("mapped_existing_seeds requires quad output")
     for owner, name in ((mesh, "Create4SidedMesh"), (mesh, "SaveMeshParams"),
@@ -106,13 +106,15 @@ def preflight(state, base, mesh, constants, params):
     guards._same_context(state, deck, context)
     return {"before": before, "witness": witness, "source_faces": faces,
             "assignments": [{"cons_id": r["cons_id"], "segments": r["segments"]} for r in witness["boundaries"]],
-            "context": context, "backup_preflight": backup,
+            "context": context, "node_kind": native._node_kind(deck), "shell_kind": native._shell_kind(deck),
+            "backup_preflight": backup,
             "unmeshed_tessellation_face_ids": unmeshed_adjacent,
             "boundary_restore_tolerance_mm": restore_limit}
 
 
 def _restore_boundary_roundoff(base, deck, prepared, changes, *, state=None):
     """Restore bounded native reevaluation; keep final original GRID cards exact."""
+    _, _, coordinates = native._node_card(deck)
     limit=prepared.get("boundary_restore_tolerance_mm", _ROUNDING_MM)
     if type(limit) not in (int,float) or not math.isfinite(limit) or not _ROUNDING_MM <= limit <= 1e-5:
         raise RuntimeError("invalid explicit native boundary restoration budget")
@@ -120,13 +122,13 @@ def _restore_boundary_roundoff(base, deck, prepared, changes, *, state=None):
     old = {r["id"]: r["card"] for r in prepared["before"]["grids"] if r["id"] in ids}
     candidates = []
     for ident, card in sorted(old.items()):
-        node = features._entity(base, deck, "GRID", ident)
+        node = features._entity(base, deck, native._node_kind(deck), ident)
         current = seeds._card(base, deck, node)
         if current == card:
             continue
         a, b = copy.deepcopy(card), copy.deepcopy(current)
-        xyz = [native._finite(a["fields"].pop(k), k) for k in ("X1", "X2", "X3")]
-        now = [native._finite(b["fields"].pop(k), k) for k in ("X1", "X2", "X3")]
+        xyz = [native._finite(a["fields"].pop(k), k) for k in coordinates]
+        now = [native._finite(b["fields"].pop(k), k) for k in coordinates]
         distance = math.dist(xyz, now)
         if a != b or distance > limit:
             raise RuntimeError("native mapped mesh changed protected boundary GRID beyond numerical roundoff")
@@ -155,7 +157,7 @@ def _restore_boundary_roundoff(base, deck, prepared, changes, *, state=None):
                "distance_mm": distance, "maximum_allowed_mm": limit, "restored": False,
                "policy": "explicit_native_perimeter_projection" if limit>_ROUNDING_MM else "numerical_roundoff"}
         changes.append(row)
-        status = base.SetEntityCardValues(deck, node, dict(zip(("X1", "X2", "X3"), xyz)))
+        status = base.SetEntityCardValues(deck, node, dict(zip(coordinates, xyz)))
         row["return_code"] = status
         row["restored"] = seeds._card(base, deck, node) == old[node._id]
         if type(status) is not int or status != 0 or not row["restored"]:
@@ -205,7 +207,9 @@ def _audit(prepared, after, created_shells, created_nodes, *, observed=None):
     if before["perimeters"] != after["perimeters"]:
         raise RuntimeError("mapped meshing changed native perimeter point identities")
     old, new = native._scope_map(before), native._scope_map(after)
-    expected_added = {("SHELL", i) for i in created_shells} | {("GRID", i) for i in created_nodes}
+    node_kind = prepared.get("node_kind", "GRID")
+    shell_kind = prepared.get("shell_kind", "SHELL")
+    expected_added = {(shell_kind, i) for i in created_shells} | {(node_kind, i) for i in created_nodes}
     if old.keys()-new.keys() or new.keys()-old.keys() != expected_added:
         raise RuntimeError("mapped meshing removed original entities or created unrelated entities")
     allowed_parts = {f["part_id"] for f in prepared["source_faces"]}
@@ -291,12 +295,20 @@ def _audit(prepared, after, created_shells, created_nodes, *, observed=None):
 
 
 def _check_new_grids(base, deck, node_ids):
+    if native._is_abaqus(deck):
+        # The connectivity readback validates SYSTEM and TRANSFORM with coordinates.
+        return
+    kind = native._node_kind(deck)
+    ls_dyna = native._is_lsdyna(deck)
+    names = ("TC", "RC") if ls_dyna else ("CD", "PS", "SEID")
     for ident in node_ids:
-        row = seeds._card(base, deck, features._entity(base, deck, "GRID", ident))
-        for name in ("CD", "PS", "SEID"):
+        row = seeds._card(base, deck, features._entity(base, deck, kind, ident))
+        for name in names:
             if name not in row["fields"]:
-                raise RuntimeError("new mapped GRID lacks readable " + name)
+                raise RuntimeError(f"new mapped {kind} lacks readable {name}")
             value = row["fields"][name]
+            if ls_dyna and value == "0: none":
+                continue
             if not (value is None or type(value) is str and value == ""
                     or type(value) in (int, float) and value == 0):
                 raise RuntimeError("new mapped GRID has nondefault displacement coordinates, constraint or superelement: " + name)
@@ -307,8 +319,11 @@ def _observe_entities(base, deck, prepared, observed):
     entities = seeds._collect(base, deck, None, "__ALL_ENTITIES__")
     current = {(e.ansa_type(deck), e._id) for e in entities}
     added, removed = current-old.keys(), old.keys()-current
-    observed.update(created_shell_ids=sorted(i for t,i in added if t == "SHELL"),
-                    new_grid_ids=sorted(i for t,i in added if t == "GRID"),
+    node_kind = native._node_kind(deck)
+    node_ids = sorted(i for t, i in added if t == node_kind)
+    observed.update(created_shell_ids=sorted(i for t,i in added if t == native._shell_kind(deck)),
+                    node_type=node_kind, new_node_ids=node_ids,
+                    new_grid_ids=node_ids if node_kind == "GRID" else [],
                     observed_added_entities=[{"type":t,"id":i} for t,i in sorted(added)],
                     observed_removed_entities=[{"type":t,"id":i} for t,i in sorted(removed)])
     observed["created_shell_count"] = len(observed["created_shell_ids"])
@@ -322,9 +337,13 @@ def _readback(state, base, mesh, deck, prepared, observed=None):
     _observe_entities(base, deck, prepared, observed)
     after = seeds._guard_snapshot(state, base, deck, materialize=True, budget_base=prepared["budget_base"])
     old, new = native._scope_map(prepared["before"]), native._scope_map(after)
-    created = sorted(i for t, i in new.keys()-old.keys() if t == "SHELL")
-    node_ids = sorted(i for t, i in new.keys()-old.keys() if t == "GRID")
-    observed.update(created_shell_ids=created, created_shell_count=len(created), new_grid_ids=node_ids,
+    shell_kind = native._shell_kind(deck)
+    node_kind = native._node_kind(deck)
+    created = sorted(i for t, i in new.keys()-old.keys() if t == shell_kind)
+    node_ids = sorted(i for t, i in new.keys()-old.keys() if t == node_kind)
+    observed.update(created_shell_ids=created, created_shell_count=len(created),
+                    node_type=node_kind, new_node_ids=node_ids,
+                    new_grid_ids=node_ids if node_kind == "GRID" else [],
                     source_geometry_unchanged=after["cad_sha256"] == prepared["before"]["cad_sha256"],
                     after_scope_sha256=features._hash(after))
     if not created or len(created) > _MAX_SHELLS:
@@ -348,7 +367,7 @@ def _readback(state, base, mesh, deck, prepared, observed=None):
         if len(own) != len(ids) or any(r["property_id"] != meshing._field_id(snapshot["fields"]["PID"], "FACE PID") for r in own):
             raise RuntimeError("mapped SHELL property or FACE attribution is inconsistent")
         for ident in ids:
-            part = base.GetEntityPart(features._entity(base, deck, "SHELL", ident))
+            part = base.GetEntityPart(features._entity(base, deck, shell_kind, ident))
             if part is None or part._id != prior["part_id"]:
                 raise RuntimeError("mapped SHELL has incorrect Part ownership")
         paths = _boundary_paths(own, rows, prior["sides"])
@@ -375,7 +394,9 @@ def _readback(state, base, mesh, deck, prepared, observed=None):
         raise RuntimeError("created mapped mesh is not confined to the selected FACE macros")
     changes = _audit(prepared, after, created, node_ids, observed=observed)
     guards._same_context(state, deck, prepared["context"])
-    return {"created_shell_ids": created, "created_shell_count": len(created), "new_grid_ids": node_ids,
+    return {"created_shell_ids": created, "created_shell_count": len(created),
+            "node_type": node_kind, "new_node_ids": node_ids,
+            "new_grid_ids": node_ids if node_kind == "GRID" else [],
             "faces_after": face_rows, "elements": elements,
             "nodes": [{"id": k, "xyz": v} for k,v in sorted(coords.items())],
             "source_geometry_unchanged": True, "seeds_preserved": True,

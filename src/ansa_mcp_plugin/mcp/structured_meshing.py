@@ -304,7 +304,7 @@ def register(server, submit):
         cad_boundary: CadBoundary | None = None,
         ttl_seconds: TTL = 300,
     ) -> Annotated[CallToolResult, ToolResult]:
-        """只读审计明确 NASTRAN CHEXA8/CPENTA6。孔壁由显式面片归属后全部测量。
+        """只读审计 NASTRAN、ABAQUS 或 LS-DYNA 的明确一阶六面体和五面体。孔壁由显式面片归属后全部测量。
 
         期望边界为整个显式范围的外皮全集；块归属或CAD覆盖未知时返回incomplete。
         拓扑、几何、质量与再生状态分别报告；不会由连接组件数推断完整几何合格。
@@ -343,7 +343,7 @@ def register(server, submit):
         annular_options: AnnularSourceOptions | None = None,
         ttl_seconds: TTL = 300,
     ) -> Annotated[CallToolResult, ToolResult]:
-        """读取明确NASTRAN CQUAD4/CTRIA3源面及可选目标面，检查截面和直线扫掠前提。
+        """读取 NASTRAN、ABAQUS 或 LS-DYNA 的一阶四边形或三角形源面及可选目标面，检查直线扫掠前提。
 
         返回源面指纹、短边/角度/对应关系和未验证项。annular_options额外检查
         显式同轴环带的FE源面拓扑和弦误差，不证明原始CAD解析等价或授予写权限。
@@ -380,7 +380,7 @@ def register(server, submit):
         produce_plane_faces: Annotated[bool, Field(strict=True)] = False,
         ttl_seconds: TTL = 300,
     ) -> Annotated[CallToolResult, ToolResult]:
-        """备份并执行一次明确NASTRAN FACE平面切分；核对计划和范围外状态。
+        """备份并执行一次明确 FACE 平面切分。支持 NASTRAN、ABAQUS 和 LS-DYNA，核对计划和范围外状态。
 
         失败可能已有副作用，须查询原任务并核对备份；不自动重试或把日志视为模型事务。
         """
@@ -399,10 +399,10 @@ def register(server, submit):
         ttl_seconds: TTL = 300,
         freeze_source: Annotated[bool, Field(strict=True)] = False,
     ) -> Annotated[CallToolResult, ToolResult]:
-        """受控NASTRAN直线扫掠：四边形源面生成CHEXA8，三角形源面生成CPENTA6。
+        """在 NASTRAN、ABAQUS 或 LS-DYNA 中受控直扫。四边形扫成六面体，三角形扫成五面体。
 
         多个已就绪源面块先用ansa_mesh_sweep_prepare做合并预检，再按返回组调用本入口。
-        只接受明确源SHELL、PSOLID及新鲜源面指纹，先备份；检查新FE和范围外不变性。
+        使用明确源壳、当前 deck 的既有实体属性及新鲜源面指纹。备份后执行并核对新 FE 和保护范围。
         不自动粘接既有目标，不使用TETRA/Hexa Fit；完整CAD覆盖和求解器精度另验。
         """
         return submit("mesh_sweep", {"deck": deck, "shell_ids": shell_ids,
@@ -454,8 +454,8 @@ def register(server, submit):
     ) -> Annotated[CallToolResult, ToolResult]:
         """将显式六面矩形CAD分块组一次交给原生MapBlock，统一生成共享面网格。
 
-        限已保存NASTRAN毫米、完整单Part未网格模型，2..20个轴对齐矩形块、
-        同一PSHELL/既有PSOLID。face_groups须覆盖全部CAD，共面接口须共用同一FACE。
+        支持 NASTRAN、ABAQUS 和 LS-DYNA 的已保存毫米模型，范围为一个未划分 Part 的 2..20 个轴对齐矩形块。
+        所有 FACE 使用同一壳属性，目标需有既有实体属性。face_groups 须覆盖全部 CAD，共面接口须共用同一 FACE。
         plan绑定有限CAD域/材料/配置；apply先备份，再核对实际块、边界、来源与保护范围。
         仅准备待填充块，不生成SOLID；随后用ansa_mesh_map_block_fill(volume_ids=...)。
         """
@@ -485,13 +485,14 @@ def register(server, submit):
         工程流程要求填充前用 ansa_mesh_map_block_inspect 回读源面、目标面和侧面，
         按预期流向、层数和接口分段核对选面。需要调整时显式设置 caps，回读后重新计划。
 
-        volume_id沿用单块契约；volume_ids选择完整单Part矩形块组中的待填充块，
+        volume_id 支持 NASTRAN、ABAQUS 和 LS-DYNA 的六面直扫单块。
+        volume_ids 选择这三个 deck 的完整单 Part 矩形块组中的待填充块，
         允许保留其他已填充块。二者须且只能给一个。组模式检查共享FACE/GRID、
         全部CAD归属及矩形域不交叠，最多20块且完整边界不超过400个CQUAD4。
         annular_options仅用于四个volume_ids组成的局部孔环块组，不可与volume_id同用；
         键为4个source_face_ids、3个center坐标、3分量单位axis、inner_radius、outer_radius、distance、max_chord_error，
         由后端严格校验。省略时保持现有单块/矩形组行为。
-        孔环分支限完整单Part、64FACE、2000边界SHELL和每端盖400SHELL，允许CHEXA/CPENTA；
+        三个 deck 的孔环分支要求完整单 Part，最多 64 FACE、2000 边界壳和每端盖 400 壳，允许一阶六面体与五面体。
         材料从当前原生块读取，不另建体。矩形分支另验证端盖、层数和逐层占位。
         plan只读并绑定完整模型和导出配置；apply另须新备份路径与计划哈希。
         保留原SHELL/GRID和材料，验证完整外皮、共享接口、正体积及配置状态。
@@ -526,7 +527,7 @@ def register(server, submit):
     ) -> Annotated[CallToolResult, ToolResult]:
         """为一个已有、未填充的 MapBlock 设置明确的 master/slave caps。
 
-        限已保存的 NASTRAN 毫米模型；模型内所有 VOLUME 均须为 MapBlock。
+        支持 NASTRAN、ABAQUS、LS-DYNA 已保存的毫米模型，模型内所有 VOLUME 均须为 MapBlock。
         目标须为 Ready to Mesh、Unmeshed、未冻结且无 SOLID。其他块的实体受保护。
         每组可含多个 FACE。最多读取20个 MapBlock、100个边界 FACE、5000个 SHELL、
         10000个 GRID/模型实体，完整快照最多8 MiB；只写 volume_id 并保护其他 caps。
@@ -563,7 +564,7 @@ def register(server, submit):
         property_id: EntityId, expected_plan_sha256: Digest | None = None,
         backup_path: BackupPath | None = None, ttl_seconds: TTL = 300,
     ) -> Annotated[CallToolResult, ToolResult]:
-        """准备已分区孔环的原生源面；限已保存NASTRAN毫米、完整单Part未网格局部域。
+        """为已分区孔环准备原生源面。支持 NASTRAN、ABAQUS 和 LS-DYNA 的已保存毫米模型。
 
         face_ids必须显式覆盖当前模型全部FACE（最多64），source_face_ids恰四个。
         不识别孔或切分CAD。plan只读返回模型/参数/完整配置绑定SHA；apply匹配SHA并
@@ -574,7 +575,7 @@ def register(server, submit):
         不保留原局部种子；实际perimeter GRID、完整CAD和范围外定义均独立核验。
         独立回读四个Ready块、完整边界/源成员和孔环审计；源面最多200个线性SHELL，
         固定几何审计容差1e-6毫米，记录于返回值annular_tolerance_mm及审计options。
-        新体绑定已有PSOLID/已定义MAT1，严格清理本轮新增未使用属性材料，恢复完整配置。
+        完整单 Part 局部域须尚未划分。新体绑定既有实体属性和材料，清理本轮新增且未用的资产，恢复原配置。
         成功返回source_ids/shell_ids、source_sha256和source_evidence；证据字段路径为
         /source_ids、/source_sha256、/source_snapshot/nodes和/source_snapshot/elements。
         后续ansa_mesh_sweep仍须独立核验源SHA并显式给定steps；失败后查询原任务和备份。
@@ -612,10 +613,10 @@ def register(server, submit):
         """对完整六面直扫域执行原生MapBlock准备：生成规则面网格和未填充体。
 
         准备完成后以返回的 VOLUME ID 调用 ansa_mesh_map_block_fill。
-        initial 用于已保存的 NASTRAN 毫米单 Part、单 PSHELL、未划分六面直扫域。
-        adjacent 用于已有实体的单 Part 矩形装配中的一个共面邻块，继承已有边界间距，
+        initial 支持 NASTRAN、ABAQUS 和 LS-DYNA 已保存的毫米单 Part、单壳属性、未划分六面直扫域。
+        adjacent 用于这三个 deck 已有实体的单 Part 矩形装配中的一个共面邻块，继承已有边界间距，
         保护已有 SOLID、SHELL 和 GRID；启用后通过 volume_ids 模式填充新块。
-        显式使用已有PSOLID/MAT1并清除本次新增的未使用默认属性材料。
+        property_id 指向当前 deck 的已有实体属性和材料。清理由本次新增且已确认无引用的默认资产。
         目标长度不得超过最短边，每边最多20个名义分段。保存并恢复完整已导出
         MeshParams、QualityCriteria和所有已导出F11行；不产生最终SOLID或宣称质量验收。
         plan只读，apply必须提供新备份路径和匹配计划哈希；失败后查询原任务，禁止盲重试。
@@ -645,7 +646,7 @@ def register(server, submit):
     ) -> Annotated[CallToolResult, ToolResult]:
         """在指定的未划 FACE 上生成保留现有 CONS 整数分段的原生四边形网格。
 
-        限 NASTRAN，1..4 个独立单 FACE Macro。faces 来自 ansa_mesh_faces；
+        支持 NASTRAN、ABAQUS 和 LS-DYNA，范围为 1..4 个独立单 FACE Macro。faces 来自 ansa_mesh_faces；
         seed_scope 必须覆盖目标所有 CONS 和邻接 FACE，并使用新鲜种子指纹和新备份。
         独立回读四边形格点、边界节点身份、相邻网格和范围外几何。
         """
@@ -664,6 +665,7 @@ def register(server, submit):
     ) -> Annotated[CallToolResult, ToolResult]:
         """撤回指定 MapBlock 块组的实体网格，保留 VOLUME、面网格和组外实体。
 
+        支持 NASTRAN、ABAQUS、LS-DYNA 已保存的毫米模型。
         plan 核对独占 SOLID 归属、公共面、冻结和外部引用。apply 需要新备份与原计划哈希。
         验证为可重填后，按需协调端盖及边界，再使用已有填充入口。
         """
@@ -692,7 +694,7 @@ def register(server, submit):
 
         最多20体、100 FACE、5000 SHELL、10000 GRID。区分Ready to Mesh与Non Mappable，
         不调用MapBlock或生成实体；原生ready不代表几何覆盖、共形或质量通过。
-        分页重新绑定CAD及面网格，首版限已保存NASTRAN毫米模型。
+        分页重新绑定 CAD 及面网格。支持 NASTRAN、ABAQUS 和 LS-DYNA 已保存的毫米模型。
         """
         return submit("mesh_map_block_inspect", {"deck": deck, "volume_ids": volume_ids},
                       operation_id, expected_target, expected_model, ttl_seconds)
@@ -709,7 +711,7 @@ def register(server, submit):
         原生拓扑预筛后检查有限IGES完整导出域；不自动切分，不创建VOLUME/网格。
         T2识别完整共形矩形块组，输出face_groups准备建议；共享FACE在本次读取中仅导出一次。
         开放、域外邻接、曲面及复杂组件保留拒绝原因；候选不能代替Map前的种子/面网格预检。
-        首版限已保存NASTRAN毫米模型，来源证据分页需重新核验原生范围。
+        使用当前 ANSA deck 的已保存毫米模型。来源证据分页需重新核验原生范围。
         """
         return submit("geometry_sweep_candidates", {
             "deck": deck, "face_ids": face_ids, "target_length": target_length,
@@ -726,7 +728,8 @@ def register(server, submit):
         ttl_seconds: TTL = 300,
     ) -> Annotated[CallToolResult, ToolResult]:
         """只读提取显式几何：最多 20 个 FACE 和 50 个 CURVE；FACE 仅报告局部曲率。
-        seed 建议只用于显式 IGES 100/110 曲线。初版限 NASTRAN 毫米单位，要求数据库已保存且实体已归属 Part。
+        使用当前 ANSA deck，要求数据库已保存、采用毫米单位且实体归属 Part。
+        seed 建议只用于显式 IGES 100/110 曲线。
         CONS 使用原生 HOT POINT 编号/坐标/双向邻接检查闭环；闭环仅证明连通，CONS 长度仍为近似值。
         每次缓存访问和特征证据分页都重新导出范围并核对原生 CAD 指纹与拓扑；不自动识别孔。
         sweep_options 可诊断显式六面直扫拓扑对应；不证明连续 CAD 几何，不开放实体扫掠写入。
@@ -770,7 +773,7 @@ def register(server, submit):
         face_ids: SeedFaceIds, cons_ids: SeedConsIds,
         ttl_seconds: TTL = 300,
     ) -> Annotated[CallToolResult, ToolResult]:
-        """只读读取明确 FACE/CONS 范围的原生边分段快照，用于后续带指纹的受控修改。"""
+        """读取当前 ANSA deck 中显式 FACE/CONS 的原生分段快照，供后续带指纹的受控修改。"""
         return submit("mesh_seed_read", {
             "deck": deck,
             "face_ids": face_ids,
@@ -787,7 +790,10 @@ def register(server, submit):
         edit: SeedEdit | None = None,
         ttl_seconds: TTL = 300,
     ) -> Annotated[CallToolResult, ToolResult]:
-        """备份后应用 CONS 分段编辑并核验 FACE/CONS 快照；失败可能需要恢复检查。"""
+        """备份后应用 CONS 分段并核验 FACE/CONS 快照。
+
+        assignments 首次整数分段与 edit 周界编辑支持 NASTRAN、ABAQUS 和 LS-DYNA。
+        """
         if (assignments is None) == (edit is None):
             raise ValueError("exactly one of assignments or edit must be provided")
         if assignments is not None:
@@ -819,14 +825,14 @@ def register(server, submit):
         backup_path: BackupPath | None = None,
         ttl_seconds: TTL = 300,
     ) -> Annotated[CallToolResult, ToolResult]:
-        """对已有 CQUAD4 边界的 NASTRAN 六面直扫域计划或生成原生 Map 六面体。
+        """用已有一阶四边形边界的六面直扫域计划或生成原生 Map 六面体。
 
         六个 FACE ID 必须唯一且为正整数；source_face_id 与 target_face_id 必须不同，
         且都包含在 face_ids 中。六面须已有相容规则 CQUAD4；首版拒绝模型中已有 SOLID/VOLUME。
         output_part_id 必须是已有、独立且为空的 Part；有限平面导出域和网格须通过独立核验。
         plan 只读取并生成计划，不授权写入，且拒绝 expected_plan_sha256 或 backup_path；
         apply 必须同时提供计划 SHA-256 和新的绝对 backup_path。失败后查询原 operation_id，
-        不会自动重试。仅限 NASTRAN 毫米模型和该六面映射范围，不代表其他 deck、单位或几何已支持。
+        适用 NASTRAN、ABAQUS、LS-DYNA 的毫米制六面直扫域。若失败，核对原任务和备份后再决定后续操作。
         """
         if source_face_id == target_face_id:
             raise ValueError("source_face_id and target_face_id must differ")

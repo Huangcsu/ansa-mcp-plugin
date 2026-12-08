@@ -215,9 +215,9 @@ class InspectionChecks(unittest.TestCase):
                         "deck": 1, "face_ids": [8], "include_geometry": invalid_option,
                     })
         self.base.deck = 2
-        with self.assertRaisesRegex(ValueError, "only for the NASTRAN deck"):
+        with self.assertRaisesRegex(ValueError, "current ANSA deck"):
             self.run_tool("face_properties", {
-                "deck": 2, "face_ids": [8], "include_geometry": True,
+                "deck": 1, "face_ids": [8], "include_geometry": True,
             })
         self.assertEqual(calls, [])
         self.base.deck = 1

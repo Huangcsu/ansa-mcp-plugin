@@ -1,5 +1,6 @@
-from types import SimpleNamespace
+import sys
 import unittest
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from ansa_mcp_bridge.operations import map_block_assembly_prepare as assembly
@@ -32,6 +33,72 @@ def _snapshot(rows):
 
 
 class MapBlockAssemblyPrepareTests(unittest.TestCase):
+    def test_non_nastran_node_summary_uses_the_deck_node_type(self):
+        node = _entity("NODE", 7, {"ID": 7, "X": 0.0, "Y": 0.0, "Z": 0.0})
+        snapshot = _snapshot([node])
+        snapshot["grids"] = [{
+            "id": 7,
+            "card": {key: node[key] for key in ("entity", "card_fields", "fields")},
+        }]
+
+        scoped = assembly._raw_scope_map(snapshot, "before", "NODE")
+
+        self.assertEqual(set(scoped), {("NODE", 7)})
+
+    def test_source_properties_and_materials_follow_each_deck_card(self):
+        cases = (
+            (
+                "PSHELL",
+                "MAT1",
+                {"PID": 1, "Name": "skin", "T": 1.0, "Num.Elem": 0,
+                 "MID1": 8, "MID2": 8, "MID3": 8, "MID4": None},
+            ),
+            (
+                "SHELL_SECTION",
+                "MATERIAL",
+                {"PID": 1, "Name": "skin", "T": 1.0, "Num.Elem": 0, "MID": 8},
+            ),
+            (
+                "SECTION_SHELL",
+                "MAT1 MAT_ELASTIC",
+                {"PID": 1, "Name": "skin", "T1": 1.0, "Num.Elem": 0, "MID": 8},
+            ),
+        )
+        for property_kind, material_kind, fields in cases:
+            with self.subTest(property_kind=property_kind):
+                old = {
+                    (property_kind, 1): _entity(property_kind, 1, fields),
+                    (material_kind, 8): _entity(
+                        material_kind, 8, {"MID": 8, "Name": "alloy"}
+                    ),
+                }
+                source_key, material_ids = assembly._source_property_materials(
+                    old, property_kind, material_kind, 1
+                )
+                self.assertEqual(source_key, (property_kind, 1))
+                self.assertEqual(material_ids, {8})
+
+    def test_preflight_uses_the_structured_deck_gate(self):
+        marker = RuntimeError("stop after deck gate")
+        with patch.object(assembly.inspection, "_deck", return_value=2), \
+             patch.object(assembly.native, "_check_structured_deck") as structured, \
+             patch.object(assembly.native, "_check_nastran") as nastran, \
+             patch.object(assembly.native, "_node_kind", return_value="NODE"), \
+             patch.object(assembly.native, "_shell_kind", return_value="SHELL"), \
+             patch.object(assembly.native, "_solid_kind", return_value="SOLID"), \
+             patch.object(assembly.native, "_shell_property_kind", return_value="SHELL_SECTION"), \
+             patch.object(assembly.native, "_solid_property_kind", return_value="SOLID_SECTION"), \
+             patch.object(assembly.native, "_material_kind", return_value="MATERIAL"), \
+             patch.object(assembly.guards, "_execution_context", side_effect=marker):
+            with self.assertRaisesRegex(RuntimeError, "stop after deck gate"):
+                assembly.preflight(
+                    SimpleNamespace(assert_main=lambda: None),
+                    Mock(), Mock(), object(), _params(),
+                )
+
+        structured.assert_called_once()
+        nastran.assert_not_called()
+
     def test_planar_face_derived_area_and_bounds_roundoff_are_recomputed(self):
         import copy,math
         from tests.unit.test_cad_sweep_topology import _cube_witness
@@ -183,6 +250,96 @@ class MapBlockAssemblyPrepareTests(unittest.TestCase):
             {"volume_id": 20, "face_ids": groups[0]},
             {"volume_id": 21, "face_ids": groups[1]},
         ])
+
+    def test_native_asset_cleanup_uses_each_deck_property_and_material_card(self):
+        constants = SimpleNamespace(NASTRAN=1, ABAQUS=2, LSDYNA=3)
+        cases = (
+            (1, "PSOLID", "MAT1", 201),
+            (2, "SOLID_SECTION", "MATERIAL", None),
+            (3, "SECTION_SOLID", "MAT1 MAT_ELASTIC", 201),
+        )
+        group = [1, 2, 3, 4, 5, 6]
+        with patch.dict(sys.modules, {"ansa": SimpleNamespace(constants=constants)}):
+            for deck, property_kind, material_kind, new_material_id in cases:
+                with self.subTest(deck=deck):
+                    before = _snapshot([
+                        _entity(material_kind, 8, {"MID": 8, "Name": "alloy"}),
+                        _entity(
+                            property_kind, 9,
+                            {"PID": 9, "MID": 8, "Name": "solid", "Num.Elem": 0},
+                        ),
+                    ])
+                    interim_rows = list(before["entities"])
+                    interim_rows.append(_entity(
+                        property_kind, 101,
+                        {"PID": 101, "MID": new_material_id or 8,
+                         "Name": "auto", "Num.Elem": 0},
+                    ))
+                    if new_material_id is not None:
+                        interim_rows.append(_entity(
+                            material_kind, new_material_id,
+                            {"MID": new_material_id, "Name": "auto"},
+                        ))
+                    interim_rows.append(_entity(
+                        "VOLUME", 20,
+                        {"ID": 20, "PID": 101, "Type": "Map Block"},
+                        part_id=1, solid_ids=[],
+                    ))
+                    final_rows = list(before["entities"])
+                    final_rows.append(_entity(
+                        "VOLUME", 20,
+                        {"ID": 20, "PID": 9, "Type": "Map Block"},
+                        part_id=1, solid_ids=[],
+                    ))
+                    prepared = {
+                        "clean": {
+                            "deck": deck,
+                            "face_groups": [group],
+                            "property_id": 9,
+                        },
+                        "part_id": 1,
+                        "before": before,
+                    }
+                    inspected = {
+                        "volumes": [{
+                            "volume_id": 20,
+                            "face_ids": group,
+                            "part_id": 1,
+                        }]
+                    }
+                    returned = [SimpleNamespace(
+                        _id=20, ansa_type=lambda _deck: "VOLUME"
+                    )]
+                    base = Mock()
+                    base.SetEntityCardValues.return_value = 0
+                    base.GetEntityCardValues.return_value = {"PID": 9}
+                    base.DeleteEntity.return_value = 0
+                    base.GetEntity.return_value = None
+                    result = {}
+                    with patch.object(
+                             assembly.cad_map, "_snapshot",
+                             side_effect=[_snapshot(interim_rows), _snapshot(final_rows)]), \
+                         patch.object(
+                             assembly.map_block_inspection, "capture",
+                             return_value=inspected), \
+                         patch.object(
+                             assembly.features, "_entity",
+                             side_effect=lambda _base, _deck, kind, ident: (kind, ident)):
+                        new_ids = assembly._bind_assets(
+                            Mock(), base, Mock(), constants, prepared, returned, result
+                        )
+
+                    self.assertEqual(new_ids, [20])
+                    self.assertEqual(result["created_auto_psolid_ids"], [101])
+                    expected_materials = [] if new_material_id is None else [new_material_id]
+                    self.assertEqual(result["created_auto_mat1_ids"], expected_materials)
+                    expected_deleted = [(property_kind, 101)]
+                    if new_material_id is not None:
+                        expected_deleted.append((material_kind, new_material_id))
+                    self.assertEqual(
+                        [call.args[0] for call in base.DeleteEntity.call_args_list],
+                        expected_deleted,
+                    )
 
     def test_stale_plan_does_not_back_up_or_call_native_mapblock(self):
         clean = assembly.normalize(_params())

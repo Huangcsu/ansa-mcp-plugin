@@ -162,6 +162,9 @@ def _inventory(base, deck, parts, handler):
 def _attached_shells(base, deck, part_id, members, max_members):
     """Verify reported FE membership without promoting FE to CAD geometry."""
     from ansa import mesh
+    from ..deck_adapter import mesh_cards
+
+    shell_type = mesh_cards(deck).shell_type
 
     direct = {
         ref["id"]: entity
@@ -207,7 +210,7 @@ def _attached_shells(base, deck, part_id, members, max_members):
                 "attached SHELL membership is unreadable or over budget"
             )
         refs = [
-            entity_catalog._entity_reference(base, deck, shell, "SHELL")
+            entity_catalog._entity_reference(base, deck, shell, shell_type)
             for shell in shells
         ]
         shell_ids = [ref["id"] for ref in refs]
@@ -227,7 +230,7 @@ def _attached_shells(base, deck, part_id, members, max_members):
         )
     reported = []
     for entity, ref in members:
-        if ref["type"] != "SHELL":
+        if ref["type"] != shell_type:
             continue
         owner = base.GetEntityPart(entity)
         if ref["id"] not in attached or owner is None or owner._id != part_id:
@@ -254,13 +257,9 @@ def execute(state, tool, params):
     if tool not in {"model_features_status", "model_features_list"}:
         raise ValueError("unsupported model Features read operation")
     _validate(tool, params)
-    from ansa import base, constants
+    from ansa import base
 
     deck = entity_catalog._deck(base, params)
-    if deck != constants.NASTRAN:
-        raise ValueError(
-            "model Features reads currently support the active NASTRAN deck only"
-        )
     # Resolve the whole explicit scope before constructing the native handler.
     parts = [
         entity_catalog._get_entity(base, deck, "ANSAPART", part_id)

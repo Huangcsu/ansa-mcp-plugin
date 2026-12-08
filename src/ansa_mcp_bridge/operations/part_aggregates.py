@@ -6,9 +6,11 @@ an independent analytical FE mass calculation. No definition field is ignored.
 import copy
 import math
 
+from ..deck_adapter import mesh_cards
 from . import geometry_features as features, structured_native as native
 
 MASS_FIELDS = ('Mass', 'COG x', 'COG y', 'COG z', 'Ixx', 'Iyy', 'Izz', 'Ixy', 'Ixz', 'Iyz')
+PRODUCTS_OF_INERTIA = frozenset(('Ixy', 'Ixz', 'Iyz'))
 
 
 def _scales(fields):
@@ -27,13 +29,19 @@ def capture(base, deck, part, row):
     if type(values) not in (list, tuple) or len(values) != 22:
         raise RuntimeError('native Part mass readback requires 22 finite values')
     values = [features._number(v, 'native Part mass value') for v in values]
+    # ABAQUS and LS-DYNA Part cards use the opposite sign from the
+    # off-diagonal terms in CalcElementMass's inertia tensor.
+    product_sign = mesh_cards(deck).product_of_inertia_sign
+    card_values = {key: value * product_sign if key in PRODUCTS_OF_INERTIA else value
+                   for key, value in zip(MASS_FIELDS, values)}
     fields = row['fields']; scales = _scales(fields)
-    for key, expected, scale in zip(MASS_FIELDS, values[:10], scales):
+    for key, scale in zip(MASS_FIELDS, scales):
         actual = features._number(fields.get(key), 'Part '+key)
-        if not math.isclose(actual, expected, rel_tol=1e-12, abs_tol=scale*1e-14):
+        if not math.isclose(actual, card_values[key], rel_tol=1e-12, abs_tol=scale*1e-14):
             raise RuntimeError('Part '+key+' differs from native CalcElementMass(Part)')
-    return {'part_id': part._id, 'values': dict(zip(MASS_FIELDS, values[:10])),
-            'native_values': values, 'origin': 'CalcElementMass(Part)',
+    return {'part_id': part._id, 'values': card_values, 'native_values': values,
+            **({'product_of_inertia_sign': product_sign} if product_sign != 1 else {}),
+            'origin': 'CalcElementMass(Part)',
             'meaning': 'native mixed CAD/FE/volume aggregate consistency'}
 
 

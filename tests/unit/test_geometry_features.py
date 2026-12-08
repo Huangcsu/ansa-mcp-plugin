@@ -63,6 +63,16 @@ class GeometryFeatureTests(unittest.TestCase):
     def capture(self, **kwargs):
         return features.capture(self.state, self.base, 1, [1], [3], **kwargs)
 
+    def test_read_only_capture_and_freshness_use_the_active_deck(self):
+        self.base.CurrentDeck.return_value = 22
+        result = features.capture(self.state, self.base, 22, [1], [3])
+        self.assertEqual(result["feature_context"]["deck"], 22)
+        self.assertFalse(result["usable_for_mutation"])
+        features.validate_report(self.state, self.base, 22, "geometry_features", result)
+        self.base.CurrentDeck.return_value = 1
+        with self.assertRaisesRegex(ValueError, "active ANSA deck"):
+            features.capture(self.state, self.base, 22, [1], [3])
+
     def test_fresh_cache_hit_skips_only_derivation_and_keeps_valid_seed(self):
         first = self.capture(seed_options=self.options)
         second = self.capture(seed_options=self.options)

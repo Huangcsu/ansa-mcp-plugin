@@ -15,6 +15,7 @@ from tests.unit.test_entity_catalog import FakeBase, FakeState
 class DeleteBase(FakeBase):
     def __init__(self):
         super().__init__()
+        self.deck = 1
         self.geometry = {}
         self.macros = {}
         self.cons_by_face = {}
@@ -31,8 +32,18 @@ class DeleteBase(FakeBase):
                 self.add("CONS", entity_id)
                 self.add("CURVE", entity_id)
         self.add("GRID", 88, X1=1.0, X2=2.0, X3=3.0)
+        self.add("NODE", 88, X=1.0, Y=2.0, Z=3.0)
+        self.add("SHELL", 77, EID=77, PID=1, G1=88, G2=88, G3=88, G4=88)
+        self.add("ELEMENT_SHELL", 78, EID=78, PID=1, N1=88, N2=88, N3=88, N4=88)
         self.add("PSHELL", 1, PID=1)
+        self.add("SHELL_SECTION", 1, PID=1)
+        self.add("SOLID_SECTION", 1, PID=1)
+        self.add("SECTION_SHELL", 1, PID=1)
+        self.add("SECTION_SOLID", 1, PID=1)
         self.add("MAT1", 1, MID=1)
+        self.add("MATERIAL", 1, MID=1)
+        self.add("MAT_ELASTIC", 1, MID=1)
+        self.add("CONNECTOR_ENTITY", 300, Name="original")
 
     def GetFaceArea(self, face):
         return self.geometry[face._id]["area"]
@@ -50,17 +61,30 @@ class DeleteBase(FakeBase):
         return face
 
     def GetFacesOfMacros(self, macros):
-        return [self.GetEntity(1, "FACE", entity_id) for entity_id in self.macros[macros[0]._id]]
+        return [self.GetEntity(self.deck, "FACE", entity_id)
+                for entity_id in self.macros[macros[0]._id]]
 
     def CollectEntities(self, deck, containers, entity_type, recursive=False):
         if entity_type == "CONS" and containers is not None:
             return [self.GetEntity(deck, "CONS", entity_id) for entity_id in self.cons_by_face[containers._id]]
-        if entity_type in ("__PROPERTIES__", "__MATERIALS__"):
-            entity_type = "PSHELL" if entity_type == "__PROPERTIES__" else "MAT1"
+        if entity_type == "__PROPERTIES__":
+            kinds = {
+                1: ("PSHELL",),
+                2: ("SHELL_SECTION", "SOLID_SECTION"),
+                3: ("SECTION_SHELL", "SECTION_SOLID"),
+            }[deck]
+            return [entity for kind in kinds
+                    for entity in self.CollectEntities(deck, containers, kind, recursive)]
+        if entity_type == "__MATERIALS__":
+            kinds = {1: ("MAT1",), 2: ("MATERIAL",), 3: ("MAT_ELASTIC",)}[deck]
+            return [entity for kind in kinds
+                    for entity in self.CollectEntities(deck, containers, kind, recursive)]
+        if entity_type == "__CONNECTIONS__":
+            return self.CollectEntities(deck, containers, "CONNECTOR_ENTITY", recursive)
         return super().CollectEntities(deck, containers, entity_type, recursive)
 
     def GetFacesOfCons(self, cons):
-        return [self.GetEntity(1, "FACE", face_id) for face_id, ids in self.cons_by_face.items()
+        return [self.GetEntity(self.deck, "FACE", face_id) for face_id, ids in self.cons_by_face.items()
                 if any(entity._id in ids for entity in cons)]
 
     def DeleteEntity(self, entities, force=False, compress=True):
@@ -73,7 +97,17 @@ class DeleteBase(FakeBase):
             raise RuntimeError("failed after one FACE")
         if self.mode == "outside":
             self.geometry[2]["area"] += 1.0
-            self.entities.pop(("GRID", 88))
+            node_type = "GRID" if self.deck == 1 else "NODE"
+            self.entities.pop((node_type, 88))
+        if self.mode == "corrupt_protected":
+            node_type = "GRID" if self.deck == 1 else "NODE"
+            self.entities[(node_type, 88)].fields["X1" if self.deck == 1 else "X"] += 1.0
+            shell_type = "ELEMENT_SHELL" if self.deck == 3 else "SHELL"
+            shell_id = 78 if self.deck == 3 else 77
+            self.entities[(shell_type, shell_id)].fields[
+                "N1" if self.deck == 3 else "G1"
+            ] = 999
+            self.entities[("CONNECTOR_ENTITY", 300)].fields["Name"] = "changed"
         return 1 if self.mode == "nonzero" else 0
 
 
@@ -82,7 +116,8 @@ class DeleteMesh:
         self.base = base
 
     def GetMacroShells(self, macros):
-        return [self.base.GetEntity(1, "SHELL", entity_id)
+        shell_type = "ELEMENT_SHELL" if self.base.deck == 3 else "SHELL"
+        return [self.base.GetEntity(self.base.deck, shell_type, entity_id)
                 for entity_id in self.base.mesh_ids.get(macros[0]._id, [])] or 0
 
 
@@ -90,21 +125,32 @@ class GeometryDeleteChecks(unittest.TestCase):
     def setUp(self):
         self.base = DeleteBase()
         self.mesh = DeleteMesh(self.base)
-        self.constants = types.SimpleNamespace(NASTRAN=1)
+        self.constants = types.SimpleNamespace(NASTRAN=1, ABAQUS=2, LSDYNA=3)
         self.state = FakeState()
-        ansa = types.ModuleType("ansa")
-        ansa.base, ansa.mesh, ansa.constants = self.base, self.mesh, self.constants
-        self.module_patch = patch.dict(sys.modules, {"ansa": ansa})
+        self.ansa = types.ModuleType("ansa")
+        self.ansa.base, self.ansa.mesh, self.ansa.constants = self.base, self.mesh, self.constants
+        self.module_patch = patch.dict(sys.modules, {"ansa": self.ansa})
         self.module_patch.start()
         self.addCleanup(self.module_patch.stop)
 
-    def conditions(self, ids=(1, 2)):
-        result = geometry_delete.prepare_preview(self.base, self.mesh, self.constants, 1, list(ids))
+    def reset_scenario(self):
+        self.base = DeleteBase()
+        self.mesh = DeleteMesh(self.base)
+        self.ansa.base, self.ansa.mesh = self.base, self.mesh
+
+    def conditions(self, ids=(1, 2), deck=1):
+        self.base.deck = deck
+        result = geometry_delete.prepare_preview(
+            self.base, self.mesh, self.constants, deck, list(ids)
+        )
         self.assertTrue(result["delete_ready"])
         return copy.deepcopy(result["delete_conditions"])
 
-    def delete(self, conditions):
-        return geometry_delete.execute(self.state, "geometry_delete", {"deck": 1, "faces": conditions})
+    def delete(self, conditions, deck=1):
+        self.base.deck = deck
+        return geometry_delete.execute(
+            self.state, "geometry_delete", {"deck": deck, "faces": conditions}
+        )
 
     def test_condition_preview_is_read_only_and_rejects_frozen_mesh_macros_and_shared_cons(self):
         preview = geometry.execute(self.state, "geometry_preview", {"deck": 1, "query": "largest_area",
@@ -159,9 +205,9 @@ class GeometryDeleteChecks(unittest.TestCase):
                 self.delete(original[:1])
         self.assertEqual(self.base.write_calls, [])
         self.assertIsNotNone(self.base.GetEntity(1, "FACE", 1))
-        self.base.deck = 2
-        with self.assertRaisesRegex(ValueError, "NASTRAN"):
-            geometry_delete.execute(self.state, "geometry_delete", {"deck": 2, "faces": original})
+        self.base.deck = 4
+        with self.assertRaisesRegex(ValueError, "ABAQUS"):
+            geometry_delete.execute(self.state, "geometry_delete", {"deck": 4, "faces": original})
 
     def test_exact_deletion_scope_preserves_nodes_curves_materials_and_properties(self):
         conditions = self.conditions((1,))
@@ -176,6 +222,38 @@ class GeometryDeleteChecks(unittest.TestCase):
         self.assertIn("warnings", result)
         self.assertIsNotNone(self.base.GetEntity(1, "FACE", 2))
         json.dumps(result, allow_nan=False)
+
+    def test_delete_preview_and_execution_cover_nastran_abaqus_and_lsdyna(self):
+        for deck in (1, 2, 3):
+            with self.subTest(deck=deck):
+                self.reset_scenario()
+                self.base.deck = deck
+                preview = geometry.execute(
+                    self.state,
+                    "geometry_preview",
+                    {"deck": deck, "query": "largest_area",
+                     "include_delete_conditions": True},
+                )
+                self.assertTrue(preview["delete_ready"])
+                result = self.delete(copy.deepcopy(preview["delete_conditions"]), deck)
+                self.assertTrue(result["scope_verified"])
+                self.assertEqual(result["deleted_face_ids"], [1, 2])
+                self.assertEqual(result["remaining_boundary_cons_ids"], [])
+
+    def test_protected_node_element_and_connection_cards_are_exact_for_each_deck(self):
+        for deck, node_type, shell_type in (
+            (1, "GRID", "SHELL"),
+            (2, "NODE", "SHELL"),
+            (3, "NODE", "ELEMENT_SHELL"),
+        ):
+            with self.subTest(deck=deck):
+                self.reset_scenario()
+                self.base.mode = "corrupt_protected"
+                result = self.delete(self.conditions((1,), deck), deck)
+                self.assertFalse(result["scope_verified"])
+                self.assertIn(node_type, result["changed_protected_types"])
+                self.assertIn(shell_type, result["changed_protected_types"])
+                self.assertIn("CONNECTOR_ENTITY", result["changed_protected_types"])
 
     def test_partial_or_outside_effects_keep_readback_and_never_claim_success(self):
         self.base.mode = "partial"
@@ -201,10 +279,10 @@ class GeometryDeleteChecks(unittest.TestCase):
             if self.base.write_calls and face._id == 2:
                 raise RuntimeError("late geometry readback failed")
             return area(face)
-        def late_protected_failure(deck, containers, kind):
+        def late_protected_failure(deck, containers, kind, recursive=False):
             if self.base.write_calls and kind == "__MATERIALS__":
                 raise RuntimeError("late material readback failed")
-            return collect(deck, containers, kind)
+            return collect(deck, containers, kind, recursive)
         with patch.object(self.base, "GetFaceArea", side_effect=late_area_failure), \
                 patch.object(self.base, "CollectEntities", side_effect=late_protected_failure):
             result = self.delete(conditions)

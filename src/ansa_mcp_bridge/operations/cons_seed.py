@@ -48,12 +48,7 @@ def _integer(value, label, minimum=0):
 
 def _grid(base, deck, entity):
     row = _card(base, deck, entity)
-    fields = row["fields"]
-    if fields.get("CP") not in (None, "", 0):
-        raise ValueError("native seed GRID requires basic coordinates")
-    xyz = [native._finite(fields.get(k), "seed GRID " + k) for k in ("X1", "X2", "X3")]
-    if fields.get("NID") != entity._id:
-        raise ValueError("seed GRID card identity mismatch")
+    xyz = native._node_xyz(row["fields"], deck, entity._id)
     return {"id": entity._id, "xyz": xyz, "card": row}
 
 
@@ -68,7 +63,7 @@ def _boundary(base, deck, cons, *, include_points=False):
     # or preflight. The card reports internal points, excluding open endpoints.
     points = None
     if include_points:
-        points = [_grid(base, deck, e) for e in _collect(base, deck, cons, "GRID")]
+        points = [_grid(base, deck, e) for e in _collect(base, deck, cons, native._node_kind(deck))]
         if len(points) > _MAX_POINTS:
             raise ValueError("CONS seed point budget exceeded")
     hot_points = _collect(base, deck, cons, "HOT POINT")
@@ -116,7 +111,8 @@ def capture(state, base, deck, face_ids, cons_ids):
     if not faces or not cons:
         raise ValueError("explicit nonempty FACE and CONS scopes are required")
     stats = {"scoped_export_calls": 0}
-    geometry, _ = features._witness(state, base, deck, {"face_ids": faces, "curve_ids": []}, stats)
+    geometry, _ = features._witness(state, base, deck, {"face_ids": faces, "curve_ids": []},
+                                    stats, all_active_decks=True)
     allowed = {v["id"] for v in geometry["boundaries"]}
     if not set(cons) <= allowed:
         raise ValueError("cons_ids must belong to explicit FACE boundaries")
@@ -164,21 +160,22 @@ def _point_budget(base, deck, cons, entity_count, grid_count, requested=None):
 
 
 def _guard_snapshot(state, base, deck, *, materialize=False, budget_base=None):
+    node_kind = native._node_kind(deck)
     cons = _collect(base, deck, None, "CONS")
     if len(cons) > 5000:
         raise ValueError("seed protection exceeds 5000 CONS")
     entities = _collect(base, deck, None, "__ALL_ENTITIES__")
     if len(entities) > 10000:
         raise ValueError("seed protection exceeds 10000 model entities")
-    grids = _collect(base, deck, None, "GRID")
+    grids = _collect(base, deck, None, node_kind)
     perimeter_ids = {}
     if materialize:
         budget_entities = len(budget_base["entities"]) if budget_base is not None else len(entities)
         budget_grids = len(budget_base["grids"]) if budget_base is not None else len(grids)
         _point_budget(base, deck, cons, budget_entities, budget_grids)
-        perimeter_ids = {e._id: sorted(x._id for x in _collect(base, deck, e, "GRID")) for e in cons}
+        perimeter_ids = {e._id: sorted(x._id for x in _collect(base, deck, e, node_kind)) for e in cons}
         entities = _collect(base, deck, None, "__ALL_ENTITIES__")
-        grids = _collect(base, deck, None, "GRID")
+        grids = _collect(base, deck, None, node_kind)
         if len(entities) > 10000:
             raise ValueError("native perimeter collection exceeded model entity budget")
     rows = [native._scope_row(base, deck, e, catalog._entity_reference(base, deck, e)) for e in entities]
@@ -218,7 +215,7 @@ def _materialize_points(state, base, deck, prepared):
     if not added <= perimeter_points:
         raise RuntimeError("perimeter point collection created unrelated GRID")
     original_rows = [r for r in initialized["entities"]
-                     if not (r["entity"]["type"] == "GRID" and r["entity"]["id"] in added)]
+                     if not (r["entity"]["type"] == native._node_kind(deck) and r["entity"]["id"] in added)]
     if original_rows != before["entities"] or initialized["cad_sha256"] != before["cad_sha256"]:
         raise RuntimeError("perimeter point collection changed original model definitions or CAD")
     boundaries = [_boundary(base, deck, features._entity(base, deck, "CONS", r["cons_id"]), include_points=True)
@@ -257,6 +254,7 @@ def preflight(state, base, constants, params):
     state.assert_main()
     inspection._params(params, ("deck", "face_ids", "assignments", "expected_seed_snapshot_sha256", "backup_path"))
     deck = params["deck"]
+    native._check_structured_deck(constants, deck)
     context = guards._execution_context(state, deck)
     wanted = _assignments(params["assignments"])
     witness = capture(state, base, deck, params["face_ids"], [r["cons_id"] for r in wanted])
@@ -293,7 +291,7 @@ def preflight(state, base, constants, params):
     backup = native._backup_preflight(base, params)
     guards._same_context(state, deck, context)
     return {"witness": witness, "before": before, "assignments": wanted,
-            "context": context, "backup_preflight": backup}
+            "context": context, "node_kind": native._node_kind(deck), "backup_preflight": backup}
 
 
 def _audit(prepared, after, readback):
@@ -306,8 +304,9 @@ def _audit(prepared, after, readback):
     parts = {r["part_id"] for r in prepared["witness"]["geometry_witness"]["parts"]
              if r["type"] == "FACE" and r["id"] in affected_faces}
     bp, ap = before["perimeters"], after["perimeters"]
+    node_kind = prepared.get("node_kind", "GRID")
     fixed = set(prepared.get("protected_grid_ids", [r["entity"]["id"] for r in before["entities"]
-                                                  if r["entity"]["type"] == "GRID"]))
+                                                  if r["entity"]["type"] == node_kind]))
     fixed.update(i for r in prepared["witness"]["boundaries"] for i in r["endpoint_grid_ids"])
     fixed.update(i for key, values in bp.items() if key not in targets for i in values)
     fixed.update(i for key, values in ap.items() if key not in targets for i in values)
@@ -316,7 +315,7 @@ def _audit(prepared, after, readback):
     changes = []
     def normalized(snapshot, editable):
         result = copy.deepcopy([r for r in snapshot["entities"]
-                                if not (r["entity"]["type"] == "GRID" and r["entity"]["id"] in editable)])
+                                if not (r["entity"]["type"] == node_kind and r["entity"]["id"] in editable)])
         for row in result:
             kind, ident = row["entity"]["type"], row["entity"]["id"]
             if kind == "CONS" and ident in targets:

@@ -120,9 +120,11 @@ def _endpoints(base, deck, edge, vertices, stats):
         "reason": None if len(ids) == 2 else "requires exactly two distinct native HOT POINTs; no endpoint inference"}
 
 
-def _witness(state, base, deck, scope, stats, *, face_limit=20):
-    if deck != 1 or base.CurrentDeck() != deck:
-        raise ValueError("geometry features currently require active NASTRAN deck")
+def _witness(state, base, deck, scope, stats, *, face_limit=20, all_active_decks=False):
+    if type(deck) is not int or deck <= 0 or base.CurrentDeck() != deck:
+        raise ValueError("geometry witnesses require the active ANSA deck")
+    if not all_active_decks and deck != 1:
+        raise ValueError("this geometry witness consumer requires the NASTRAN deck")
     if face_limit not in (20, 100):
         raise ValueError("unsupported geometry witness FACE budget")
     faces = _ids(scope.get("face_ids"), face_limit, "face_ids")
@@ -318,7 +320,8 @@ def capture(state, base, deck, face_ids, curve_ids, seed_options=None, sweep_opt
     started = time.monotonic()
     stats = {"scoped_export_calls": 0, "surface_info_calls": 0,
              "cons_hot_point_calls": 0, "hot_point_adjacency_calls": 0}
-    witness, entities = _witness(state, base, deck, {"face_ids": face_ids, "curve_ids": curve_ids}, stats)
+    witness, entities = _witness(state, base, deck, {"face_ids": face_ids, "curve_ids": curve_ids},
+                                 stats, all_active_decks=True)
     key = witness["source_snapshot_sha256"]
     cache = getattr(state, "_geometry_features_cache", None)
     if cache is None:
@@ -358,6 +361,7 @@ def validate_report(state, base, deck, kind, result):
     state.assert_main()
     if result.get("feature_context") != _context(state, base, deck):
         raise ValueError("geometry feature evidence is stale: target or model context changed")
-    witness, _ = _witness(state, base, deck, result["source_scope"], {"scoped_export_calls": 0})
+    witness, _ = _witness(state, base, deck, result["source_scope"], {"scoped_export_calls": 0},
+                          all_active_decks=True)
     if witness["source_snapshot_sha256"] != result.get("source_snapshot_sha256"):
         raise ValueError("geometry feature evidence is stale: scoped geometry or topology changed")

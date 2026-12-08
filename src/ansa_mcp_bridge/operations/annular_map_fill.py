@@ -79,11 +79,12 @@ def preflight(state, base, mesh, constants, params):
     state.assert_main()
     clean = normalize({k: params[k] for k in _PARAMS})
     deck = inspection._deck(base, clean)
-    native._check_nastran(constants, deck)
+    native._check_structured_deck(constants, deck)
+    cards, old_types = annular_map_prepare._deck_types(deck, constants)
     context = guards._execution_context(state, deck)
     if not callable(getattr(mesh, "VolumesRemesh", None)):
         raise NotImplementedError("native VolumesRemesh is required")
-    if seeds._collect(base, deck, None, "SOLID"):
+    if seeds._collect(base, deck, None, cards.solid_type):
         raise ValueError("annular fill requires an unfilled local model")
     if sorted(e._id for e in seeds._collect(base, deck, None, "VOLUME")) != clean["volume_ids"]:
         raise ValueError("volume_ids must cover every current model VOLUME")
@@ -94,7 +95,7 @@ def preflight(state, base, mesh, constants, params):
     shells = sorted(e["id"] for e in block["surface_mesh"]["elements"])
     if (len(faces) > 64 or not 1 <= len(shells) <= 2000
             or sorted(e._id for e in seeds._collect(base, deck, None, "FACE")) != faces
-            or sorted(e._id for e in seeds._collect(base, deck, None, "SHELL")) != shells):
+            or sorted(e._id for e in seeds._collect(base, deck, None, cards.shell_type)) != shells):
         raise ValueError("annular fill requires the complete bounded FACE/SHELL boundary")
     if any(not v["face_mesh_membership_complete"] or v["native_mapping_status"] != "native_ready"
            or v["card"]["fields"].get("Status") != "Unmeshed" or v["card"]["fields"].get("Frozen") != "NO"
@@ -102,7 +103,7 @@ def preflight(state, base, mesh, constants, params):
         raise ValueError("all four Map Blocks must have complete boundary membership and be ready, empty and unfrozen")
     before = cad_map._snapshot(state, base, deck)
     rows = native._scope_map(before)
-    allowed = annular_map_prepare._OLD_TYPES | {"SHELL", "VOLUME"}
+    allowed = old_types | {cards.shell_type, "VOLUME"}
     if any(kind not in allowed for kind, ident in rows):
         raise ValueError("annular fill requires an isolated local model with supported cards")
     parts = seeds._collect(base, deck, None, "ANSAPART")
@@ -131,11 +132,12 @@ def preflight(state, base, mesh, constants, params):
     for volume in block["volumes"]:
         prop_id = native._positive_int(volume["card"]["fields"].get("PID"), "MapBlock PID")
         if prop_id not in properties:
-            _, evidence = native._psolid_preflight(base, deck, prop_id)
-            if str(evidence["mat1"]["fields"].get("DEFINED")).casefold() != "yes":
+            _, evidence = map_block_inspection.property_preflight(base, deck, prop_id)
+            if cards.solid_property == "PSOLID" and str(evidence["material"]["fields"].get("DEFINED")).casefold() != "yes":
                 raise ValueError("annular PSOLID requires an explicitly defined MAT1")
-            if native._volume_count(rows[("PSOLID", prop_id)]["fields"].get("Num.Elem")) != 0:
-                raise ValueError("annular PSOLID must have zero SOLID count")
+            features._number(evidence["density"], "annular material density", True)
+            if native._volume_count(rows[(cards.solid_property, prop_id)]["fields"].get("Num.Elem")) != 0:
+                raise ValueError("annular solid property must have zero solid count")
             properties[prop_id] = evidence
         if rows[("VOLUME", volume["volume_id"])].get("solid_ids") != []:
             raise ValueError("annular MapBlock already has SOLID members")
@@ -150,7 +152,7 @@ def preflight(state, base, mesh, constants, params):
     source_ids = sorted({s["id"] for f in source_faces for s in members[f]["shells"]})
     if not 1 <= len(source_ids) <= 400:
         raise ValueError("annular source exceeds the 400-SHELL template budget")
-    source = native.capture_source(base, constants, deck, source_ids)
+    source = native.capture_source(base, constants, deck, source_ids, allow_structured_decks=True)
     source_template = _cap_audit(source, options, options["center"])
     surface = {"deck": deck, **block["surface_mesh"], "ownership": source["ownership"]}
     axial, envelope = _node_envelope(surface, options)
@@ -188,7 +190,10 @@ def public_plan(prepared):
 
 
 def readback(state, base, mesh, constants, prepared):
+    from .map_block_fill import _native_node_defaults
+
     deck = prepared["clean"]["deck"]
+    cards = native.mesh_cards(deck, constants)
     guards._same_context(state, deck, prepared["context"])
     after = cad_map._snapshot(state, base, deck)
     rows = native._scope_map(after)
@@ -196,14 +201,18 @@ def readback(state, base, mesh, constants, prepared):
     for volume in prepared["block"]["volumes"]:
         ident = volume["volume_id"]
         solid_ids = rows[("VOLUME", ident)]["solid_ids"]
-        output = native.capture_mesh(base, constants, deck, solid_ids)
+        output = native.capture_mesh(base, constants, deck, solid_ids, allow_structured_decks=True)
         _node_envelope(output, prepared["clean"]["annular_options"])
         fields = volume["card"]["fields"]
         blocks.append({"volume_id": ident, "part_id": prepared["part"]._id, "property_id": fields["PID"],
                        "solid_ids": solid_ids, "output": output, "expected_volume": fields["Volume"], "expected_mass": fields["Mass"]})
     aggregate = part_aggregates.capture(base, deck, prepared["part"], rows[("ANSAPART", prepared["part"]._id)])
-    checked = map_block_fill_audit.audit_many_changes(prepared["before"], after, blocks=blocks,
-                                                    part_aggregate=aggregate, allow_penta=True)
+    checked = map_block_fill_audit.audit_many_changes(
+        prepared["before"], after, blocks=blocks, part_aggregate=aggregate, allow_penta=True,
+        node_kind=cards.node_type, solid_kind=cards.solid_type, solid_property_kind=cards.solid_property,
+        native_default_fields=_native_node_defaults(deck), node_identity_field=cards.node_id_field,
+        node_coordinate_fields=cards.xyz_fields,
+    )
     current = map_block_inspection.capture(state, base, mesh, constants, deck, prepared["clean"]["volume_ids"])
     if (current["face_membership"] != prepared["block"]["face_membership"]
             or current["surface_mesh"] != prepared["block"]["surface_mesh"]
@@ -262,10 +271,14 @@ def apply_prepared(state, base, mesh, constants, params, prepared):
                 after = cad_map._snapshot(state, base, clean["deck"])
                 old, new = native._scope_map(prepared["before"]), native._scope_map(after)
                 added = new.keys()-old.keys()
-                result.update(new_solid_ids=sorted(i for k, i in added if k == "SOLID"),
-                              new_grid_ids=sorted(i for k, i in added if k == "GRID"), inventory_observation_complete=True,
+                cards = native.mesh_cards(clean["deck"], constants)
+                node_ids = sorted(i for k, i in added if k == cards.node_type)
+                result.update(new_solid_ids=sorted(i for k, i in added if k == cards.solid_type),
+                              new_grid_ids=node_ids if cards.node_type == "GRID" else [],
+                              new_node_ids=node_ids, node_type=cards.node_type, inventory_observation_complete=True,
                               removed_original_entities=[{"type": k, "id": i} for k, i in sorted(old.keys()-new.keys())],
-                              unexpected_new_entities=[{"type": k, "id": i} for k, i in sorted(added) if k not in ("GRID", "SOLID")])
+                              unexpected_new_entities=[{"type": k, "id": i} for k, i in sorted(added)
+                                                       if k not in (cards.node_type, cards.solid_type)])
             except Exception as observation:
                 result["observation_error"] = native._error_text(observation)
     return result

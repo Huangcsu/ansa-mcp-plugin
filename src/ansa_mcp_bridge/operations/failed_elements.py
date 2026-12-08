@@ -1,13 +1,13 @@
-"""Read-only MeshQuality failure counts for an explicit NASTRAN SHELL scope."""
+"""Read-only MeshQuality failure counts for explicitly scoped shells."""
 
 import hashlib
 import json
 
+from ..deck_adapter import mesh_cards
 from . import checks, inspection, mesh_checks
 
 
 _API = "ansa.base.checks.mesh.MeshQuality"
-_MISSING = object()
 
 
 def _configure_option(check, name, value):
@@ -44,7 +44,7 @@ def _criteria_snapshot(check):
 
 
 def execute(state, tool, params):
-    """Run MeshQuality silently on explicitly requested NASTRAN SHELL IDs."""
+    """Run MeshQuality silently on explicitly requested shell IDs."""
     state.assert_main()
     if type(tool) is not str:
         raise TypeError("tool must be a string")
@@ -61,13 +61,7 @@ def execute(state, tool, params):
 
     inspection._require_api(base, "CurrentDeck", "ansa.base.CurrentDeck")
     deck = inspection._deck(base, params)
-    nastran = getattr(constants, "NASTRAN", _MISSING)
-    if type(nastran) is not int or nastran <= 0:
-        raise inspection.CapabilityUnavailableError(
-            "capability unavailable: ansa.constants.NASTRAN is missing or invalid"
-        )
-    if deck != nastran:
-        raise ValueError("mesh_failed_elements supports only the NASTRAN deck")
+    cards = mesh_cards(deck, constants)
 
     inspection._require_api(base, "GetEntity", "ansa.base.GetEntity")
     inspection._require_api(
@@ -75,12 +69,12 @@ def execute(state, tool, params):
     )
     shells, shell_references = [], []
     for entity_id in entity_ids:
-        shell, reference = inspection._get_entity(base, deck, "SHELL", entity_id)
+        shell, reference = inspection._get_entity(base, deck, cards.shell_type, entity_id)
         shells.append(shell)
         shell_references.append(reference)
 
     context_keys, context_node_ids, context = mesh_checks._connection_context(
-        base, deck, shells, shell_references, check_name="MeshQuality"
+        base, deck, shells, shell_references, check_name="MeshQuality", cards=cards
     )
 
     check_class = getattr(base, "Check", None)
@@ -142,14 +136,14 @@ def execute(state, tool, params):
         set(entity_ids),
         context_keys,
         context_node_ids,
-        primary_type="SHELL",
+        primary_type=cards.shell_type, node_type=cards.node_type,
         check_name="MeshQuality",
     )
     result = {
         "deck": deck,
         "check": "failed_elements",
         "api": _API,
-        "entity_type": "SHELL",
+        "entity_type": cards.shell_type,
         "entities": shell_references,
         "options": options,
         "scope": "explicit",

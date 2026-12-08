@@ -117,6 +117,128 @@ class AnnularMapPrepareTests(unittest.TestCase):
         self.assertEqual(result["annular_tolerance_mm"], 1e-6)
         self.assertNotIn("report_id", result)
 
+    def test_cross_deck_cards_inventory_inertia_and_asset_cleanup(self):
+        constants = SimpleNamespace(NASTRAN=1, ABAQUS=4, LSDYNA=13)
+        layouts = {
+            4: {
+                "node": "NODE", "shell": "SHELL", "shell_property": "SHELL_SECTION",
+                "solid_property": "SOLID_SECTION", "material": "MATERIAL",
+                "thickness_field": "T", "creates_material": False,
+            },
+            13: {
+                "node": "NODE", "shell": "ELEMENT_SHELL", "shell_property": "SECTION_SHELL",
+                "solid_property": "SECTION_SOLID", "material": "MAT1 MAT_ELASTIC",
+                "thickness_field": "T1", "creates_material": True,
+            },
+        }
+        mass_values = [
+            2., 0., 0., 0., 4., 5., 6., .25, .3, .4,
+            0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0.,
+        ]
+        part_fields = {
+            "Mass": 2., "COG x": 0., "COG y": 0., "COG z": 0.,
+            "Ixx": 4., "Iyy": 5., "Izz": 6.,
+            "Ixy": -.25, "Ixz": -.3, "Iyz": -.4, "Diagonal": 10.,
+        }
+        fake_base = SimpleNamespace(CalcElementMass=lambda *args, **kwargs: mass_values)
+        part = SimpleNamespace(_id=7)
+
+        for deck, layout in layouts.items():
+            with self.subTest(deck=layout["shell_property"]):
+                cards, old_types = prepare._deck_types(deck, constants)
+                self.assertEqual(cards.node_type, layout["node"])
+                self.assertEqual(cards.shell_type, layout["shell"])
+                self.assertEqual(cards.shell_property, layout["shell_property"])
+                self.assertEqual(cards.solid_property, layout["solid_property"])
+                self.assertEqual(cards.material_type, layout["material"])
+                self.assertIn(cards.solid_property, old_types)
+
+                aggregate = prepare._part_aggregate(
+                    fake_base, deck, part, {"fields": part_fields}, cards=cards
+                )
+                self.assertEqual(aggregate["values"]["Ixy"], -.25)
+
+                source_property = row(
+                    cards.shell_property, 10, Name="skin", MID=80,
+                    **{layout["thickness_field"]: 1.},
+                )
+                target_property = row(
+                    cards.solid_property, 90, Name="solid", MID=81
+                )
+                shell_material = row(cards.material_type, 80, Name="shell alloy")
+                solid_material = row(cards.material_type, 81, Name="solid alloy")
+                scope = {
+                    (cards.shell_property, 10): source_property,
+                    (cards.solid_property, 90): target_property,
+                    (cards.material_type, 80): shell_material,
+                    (cards.material_type, 81): solid_material,
+                }
+                summary = prepare._expected_part_summary(scope, [10], 90, cards)
+                self.assertEqual((summary["PID"], summary["Thickness"]), ("10, 90", "1, -"))
+                self.assertEqual(summary["Material Name"], "shell alloy, solid alloy")
+                self.assertEqual(
+                    [item["Type"] for item in summary["Properties Info"]],
+                    [cards.shell_property, cards.solid_property],
+                )
+
+                before = snapshot([
+                    source_property, target_property, shell_material, solid_material,
+                ])
+                automatic_material = (
+                    row(cards.material_type, 82, Name="automatic") if layout["creates_material"] else None
+                )
+                automatic_property = row(cards.solid_property, 91, MID=82 if automatic_material else 81)
+                interim_rows = [
+                    *copy.deepcopy(before["entities"]),
+                    row(cards.node_type, 500),
+                    row(cards.shell_type, 600, PID=10),
+                    row("VOLUME", 700, PID=91),
+                    automatic_property,
+                ]
+                if automatic_material:
+                    interim_rows.append(automatic_material)
+                interim = snapshot(interim_rows)
+                _, _, additions = prepare._inventory(before, interim, cards=cards)
+                self.assertEqual(additions[cards.node_type], [500])
+                self.assertEqual(additions[cards.shell_type], [600])
+                self.assertEqual(additions[cards.solid_property], [91])
+                with self.assertRaises(RuntimeError):
+                    prepare._inventory(before, snapshot([*before["entities"], row("GRID", 500)]), cards=cards)
+
+                rebound_rows = copy.deepcopy(interim_rows)
+                next(item for item in rebound_rows if item["entity"] == {"type": "VOLUME", "id": 700})[
+                    "fields"
+                ]["PID"] = 90
+                rebound = snapshot(rebound_rows)
+                properties_deleted = snapshot([
+                    item for item in rebound_rows
+                    if item["entity"] != {"type": cards.solid_property, "id": 91}
+                ])
+                prepared = {
+                    "clean": {**params(), "deck": deck, "property_id": 90},
+                    "before": before,
+                    "cards": cards,
+                    "context": {},
+                }
+                base = Mock()
+                base.SetEntityCardValues.return_value = 0
+                base.GetEntityCardValues.return_value = {"PID": 90}
+                base.DeleteEntity.return_value = 0
+                base.GetEntity.return_value = None
+                snapshots = [rebound, properties_deleted] if automatic_material else [rebound]
+                with patch.object(prepare.guards, "_same_context"), \
+                     patch.object(prepare, "_snapshot", side_effect=snapshots), \
+                     patch.object(prepare.features, "_entity", side_effect=lambda b, d, k, i: (k, i)):
+                    result = {}
+                    prepare._bind_and_clean(Mock(), base, prepared, interim, additions, result)
+                deleted = [call.args[0][0] for call in base.DeleteEntity.call_args_list]
+                self.assertEqual(
+                    deleted,
+                    [cards.solid_property] + ([cards.material_type] if automatic_material else []),
+                )
+                self.assertTrue(all(call.kwargs == {"force": False, "compress": False}
+                                    for call in base.DeleteEntity.call_args_list))
+
     def test_size_budget_accepts_known_3mm_110_shell_case(self):
         case = {**params(), "inner_radius": 10., "outer_radius": 19.,
                 "distance": 16., "target_length": 3.}

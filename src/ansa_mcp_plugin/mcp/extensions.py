@@ -151,7 +151,7 @@ def register(server, service, submit):
         """Queue bounded inspection or a display change; options are checked for each action and no auto_fix is accepted.
 
         face_properties requires face_ids (1-100). Optional include_geometry is a strict bool (default False);
-        True adds NASTRAN FACE orientation, unit_normal, six-coordinate bounds and completeness flags.
+        True adds native FACE orientation, unit_normal, six-coordinate bounds and completeness flags.
         orientation is the ANSA face direction vector; unit_normal normalizes that vector, not a local curved-surface normal.
         Bounds and centers use model length units. Missing or invalid fields remain null with field errors;
         inspect complete before using an enriched result. The query is read-only and does not change selection or visibility.
@@ -175,13 +175,13 @@ def register(server, service, submit):
         inherited orientation, cycle detection, maximum depth 16 and 200,000 references.
         This is membership inspection, not a contact-gap or TIE-coverage test.
 
-        geometry_check supports NASTRAN Basic on 1-100 explicit FACE entity_ids only.
+        geometry_check uses native Basic on 1-100 explicit FACE IDs when available in the active deck.
         Options require entity_type="FACE" and entity_ids, with check="basic" and strict boolean single_cons=False
         as defaults. It verifies boundary CONS ownership and returns complete native report trees, leaf issue_counts,
         failed_cons_ids and affected_face_ids. CONS and extensive selections are unavailable.
         Native findings do not make the task fail when the complete check result is valid. It never calls try_fix.
 
-        visibility_snapshot reads NASTRAN FACE/SHELL IDs and visible_ids, rejecting more than 10,000 monitored entities.
+        visibility_snapshot reads FACE/SHELL IDs and visible_ids for NASTRAN, ABAQUS and LS-DYNA. Maximum 10,000 entities.
         entity_visibility without IDs retains type-level control. Explicit FACE/SHELL show_only/show_also/hide requires
         entity_ids (1-200), expected_visible from a fresh snapshot, and optional apply_on_contents (bool, default True).
         near requires a finite positive radius and optional dense_search (bool); neighb requires integer steps (1-20);

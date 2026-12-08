@@ -1,5 +1,6 @@
-"""Read-only, explicitly scoped NASTRAN shell or first-order solid checks."""
+"""Read-only checks for explicitly scoped shells or first-order solids."""
 
+from ..deck_adapter import mesh_cards
 from . import inspection, mesh_checks
 
 
@@ -7,7 +8,6 @@ _API = "ansa.base.CheckPenetration2Sets"
 _MAX_GROUP_IDS = 200
 _MAX_NATIVE_ENTITIES = 400
 _MAX_NATIVE_COUNT = (1 << 63) - 1
-_MISSING = object()
 
 
 def _native_result(base, deck, result, first_ids, second_ids, entity_type="SHELL"):
@@ -113,25 +113,20 @@ def execute(state, tool, params):
     inspection._require_api(base, "CollectEntities", "ansa.base.CollectEntities")
     check_intersections = inspection._require_api(base, "CheckPenetration2Sets", _API)
 
-    nastran = getattr(constants, "NASTRAN", _MISSING)
-    if type(nastran) is not int or nastran <= 0:
-        raise inspection.CapabilityUnavailableError(
-            "capability unavailable: ansa.constants.NASTRAN is missing or invalid"
-        )
     deck = inspection._deck(base, params)
-    if deck != nastran:
-        raise ValueError("mesh_intersections supports only the NASTRAN deck")
+    cards = mesh_cards(deck, constants)
+    native_type = cards.shell_type if entity_type == "SHELL" else cards.solid_type
 
     first_shells, first_references = [], []
     second_shells, second_references = [], []
     for entity_id in first_ids:
-        shell, reference = inspection._get_entity(base, deck, entity_type, entity_id)
+        shell, reference = inspection._get_entity(base, deck, native_type, entity_id)
         if not inspection._is_entity(shell, base):
             raise RuntimeError(f"ANSA returned an ambiguous {entity_type} entity object")
         first_shells.append(shell)
         first_references.append(reference)
     for entity_id in second_ids:
-        shell, reference = inspection._get_entity(base, deck, entity_type, entity_id)
+        shell, reference = inspection._get_entity(base, deck, native_type, entity_id)
         if not inspection._is_entity(shell, base):
             raise RuntimeError(f"ANSA returned an ambiguous {entity_type} entity object")
         second_shells.append(shell)
@@ -140,18 +135,19 @@ def execute(state, tool, params):
     if entity_type == "SHELL":
         mesh_checks._connection_context(
             base, deck, first_shells + second_shells,
-            first_references + second_references, check_name="CheckPenetration2Sets",
+            first_references + second_references, check_name="CheckPenetration2Sets", cards=cards,
         )
     else:
         # Reuse the bounded, strict CHEXA8/CPENTA6 card and basic-coordinate
-        # GRID reader. Never reinterpret shell connectivity or PSHELL thickness.
+        # node reader. Never reinterpret shell connectivity or property thickness.
         from .structured_native import capture_mesh
-        snapshot = capture_mesh(base, constants, deck, first_ids + second_ids, collect_ownership=False)
+        snapshot = capture_mesh(base, constants, deck, first_ids + second_ids,
+                                collect_ownership=False, allow_structured_decks=True)
         rows = {row["id"]: row for row in snapshot["elements"]}
         for solid in first_shells + second_shells:
             count = len(rows[solid._id]["nodes"])
             midside = [name for name in solid.card_fields(deck)
-                       if name.startswith("G") and name[1:].isdigit() and int(name[1:]) > count]
+                       if name.startswith(cards.connectivity_prefix) and name[1:].isdigit() and int(name[1:]) > count]
             if midside:
                 values = base.GetEntityCardValues(deck, solid, midside)
                 if (type(values) is not dict or any(name not in values for name in midside)
@@ -159,7 +155,7 @@ def execute(state, tool, params):
                                for name in midside)):
                     raise ValueError("mesh_intersections supports only first-order CHEXA8/CPENTA6")
     result = check_intersections(first_shells, second_shells, 1, 0.0, 0)
-    value = _native_result(base, deck, result, first_ids, second_ids, entity_type)
+    value = _native_result(base, deck, result, first_ids, second_ids, native_type)
     if entity_type == "SOLID":
         value["scope"]["entity_type"] = entity_type
         value["supported_element_types"] = ["CHEXA8", "CPENTA6"]

@@ -1,5 +1,6 @@
 """数据库 Feature 的有界只读关联与范围证据，不更新原生特征。"""
 
+from ..deck_adapter import mesh_cards
 from . import entity_catalog as catalog, geometry_features as geometry
 from . import (
     model_features as reads,
@@ -21,6 +22,7 @@ def _key(reference):
 
 def capture(state, base, deck, part_ids, feature_types=None):
     """每次从原生数据库重取，不缓存实体句柄或实例化 CONS 周界 GRID。"""
+    shell_type = mesh_cards(deck).shell_type
     context = evidence._context(state, deck)
     errors = {}
     try:
@@ -103,7 +105,7 @@ def capture(state, base, deck, part_ids, feature_types=None):
                 )
                 row["contents_status"] = "ok" if members else "empty"
                 if any(
-                    ref["type"] not in {"FACE", "CONS", "HOT POINT", "SHELL"}
+                    ref["type"] not in {"FACE", "CONS", "HOT POINT", shell_type}
                     for _, ref in members
                 ):
                     row["evidence_status"] = "unsupported"
@@ -112,7 +114,7 @@ def capture(state, base, deck, part_ids, feature_types=None):
                         "SHELL contents are supported"
                     )
                 else:
-                    if any(ref["type"] == "SHELL" for _, ref in members):
+                    if any(ref["type"] == shell_type for _, ref in members):
                         row["attached_fe"] = reads._attached_shells(
                             base,
                             deck,
@@ -123,7 +125,7 @@ def capture(state, base, deck, part_ids, feature_types=None):
                         row["cad_contents"] = [
                             ref
                             for ref in row["contents"]
-                            if ref["type"] != "SHELL"
+                            if ref["type"] != shell_type
                         ]
                     face_ids = {
                         ref["id"]
@@ -201,6 +203,7 @@ def capture(state, base, deck, part_ids, feature_types=None):
                 {"face_ids": sorted(faces), "curve_ids": []},
                 {"scoped_export_calls": 0},
                 face_limit=100,
+                all_active_decks=True,
             )
         except Exception as exc:
             errors["geometry"] = reads._error(exc)

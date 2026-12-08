@@ -49,14 +49,14 @@ def normalize(params, applying=False):
 
 def _capture(state, base, mesh, constants, deck):
     state.assert_main()
-    native._check_nastran(constants, deck)
+    native._check_structured_deck(constants, deck)
     if base.CurrentDeck() != deck:
         raise ValueError("requested deck must be active")
 
     context = guards._execution_context(state, deck)
     model_context = features._context(state, base, deck)
     if model_context.get("units") != "millimeter":
-        raise ValueError("MapBlock caps require a NASTRAN millimeter model")
+        raise ValueError("MapBlock caps require a millimeter model")
     database = model_context.get("database")
     if type(database) is not str or not database or not Path(database).is_file():
         raise ValueError("MapBlock caps require an already saved model")
@@ -99,7 +99,7 @@ def preflight(state, base, mesh, constants, params):
     state.assert_main()
     clean = normalize({name: params[name] for name in _PARAMS})
     deck = inspection._deck(base, clean)
-    native._check_nastran(constants, deck)
+    native._check_structured_deck(constants, deck)
     for name in ("DefineCaps", "GetVolumeBoundary", "GetMapVolumeBoundaries"):
         if not callable(getattr(mesh, name, None)):
             raise NotImplementedError("required native API unavailable: " + name)
@@ -158,6 +158,7 @@ def preflight(state, base, mesh, constants, params):
 
 def public_plan(prepared):
     captured = prepared["capture"]
+    solid_kind = native._solid_kind(prepared["clean"]["deck"])
     return {
         "status": "ready_for_controlled_apply",
         "params": prepared["clean"],
@@ -166,7 +167,8 @@ def public_plan(prepared):
         "caps_before": prepared["target"]["caps"],
         "caps_requested": prepared["caps_requested"],
         "protected_solid_count": sum(
-            row["entity"]["type"] == "SOLID" for row in captured["scope"]["entities"]
+            row["entity"]["type"] == solid_kind
+            for row in captured["scope"]["entities"]
         ),
         "scope_sha256": features._hash(captured["scope"]),
         "map_blocks_sha256": captured["blocks"]["source_snapshot_sha256"],

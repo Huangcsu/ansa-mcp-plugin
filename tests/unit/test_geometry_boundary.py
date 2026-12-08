@@ -20,14 +20,8 @@ class Entity:
 class GeometryBoundaryTests(unittest.TestCase):
     def setUp(self):
         self.state = SimpleNamespace(assert_main=Mock())
-        self.part, self.aux = Entity("ANSAPART", 1), Entity("ANSAPART", 2)
-        self.entities = {("ANSAPART", 1):self.part, ("ANSAPART", 2):self.aux,
-                         ("CONS", 10):Entity("CONS", 10), ("FACE", 1):Entity("FACE", 1, self.part),
-                         ("CURVE", 99):Entity("CURVE", 99, self.part)}
-        self.aux_fields = {**dict.fromkeys(boundary._BOUNDS_FIELDS, 0.), "Is Empty":"YES", "Name":"aux"}
-        self.grid_x = 0.
-        self.calls = 0
-        self.conversion_behavior = None
+        self.constants = SimpleNamespace(NASTRAN=1, ABAQUS=2, LSDYNA=3)
+        self.reset_model()
         self.base = SimpleNamespace(GetEntity=lambda d,k,i:self.entities.get((k,i)),
             GetEntityPart=lambda e:e.owner, GetCurrentEntity=lambda d,k:self.part,
             CollectEntities=self.collect, ConsToCurves=Mock(side_effect=self.convert),
@@ -55,6 +49,18 @@ class GeometryBoundaryTests(unittest.TestCase):
             "start":[0.,0.,0.],"end":[4.,0.,0.],"length":4.})
         self.add_patch(iges, "canonical_digest", return_value="c"*64)
 
+    def reset_model(self):
+        self.part, self.aux = Entity("ANSAPART", 1), Entity("ANSAPART", 2)
+        self.entities = {("ANSAPART", 1):self.part, ("ANSAPART", 2):self.aux,
+                         ("CONS", 10):Entity("CONS", 10), ("FACE", 1):Entity("FACE", 1, self.part),
+                         ("CURVE", 99):Entity("CURVE", 99, self.part)}
+        self.aux_fields = {**dict.fromkeys(boundary._BOUNDS_FIELDS, 0.), "Is Empty":"YES", "Name":"aux"}
+        self.grid_x = 0.
+        self.shell_g1 = 1
+        self.connection_name = "original"
+        self.calls = 0
+        self.conversion_behavior = None
+
     def add_patch(self, owner, name, **kwargs):
         p=patch.object(owner,name,**kwargs);self.addCleanup(p.stop);return p.start()
 
@@ -68,7 +74,14 @@ class GeometryBoundaryTests(unittest.TestCase):
         for (kind,ident),entity in self.entities.items():
             fields=self.aux_fields.copy() if entity is self.aux else {"Name":kind+str(ident)}
             rows.append({"entity":{"type":kind,"id":ident},"fields":fields})
-        rows.append({"entity":{"type":"GRID","id":50},"fields":{"X1":self.grid_x}})
+        node_type = "GRID" if self.params["deck"] == 1 else "NODE"
+        coordinate = "X1" if node_type == "GRID" else "X"
+        rows.append({"entity":{"type":node_type,"id":50},"fields":{coordinate:self.grid_x}})
+        shell_type = "ELEMENT_SHELL" if self.params["deck"] == 3 else "SHELL"
+        rows.append({"entity":{"type":shell_type,"id":60},
+                     "fields":{"PID":1,"G1":self.shell_g1,"G2":2,"G3":3,"G4":4}})
+        rows.append({"entity":{"type":"CONNECTOR_ENTITY","id":70},
+                     "fields":{"Name":self.connection_name}})
         return {"entities":copy.deepcopy(rows)}
 
     def convert(self, edges):
@@ -85,9 +98,10 @@ class GeometryBoundaryTests(unittest.TestCase):
         self.aux_fields["Is Empty"]="NO"
         return 1
 
-    def run_operation(self):
-        prepared=boundary.preflight(self.state,self.base,object(),self.params)
-        return boundary.apply_prepared(self.state,self.base,object(),self.params,prepared)
+    def run_operation(self, deck=1):
+        self.params["deck"] = deck
+        prepared=boundary.preflight(self.state,self.base,self.constants,self.params)
+        return boundary.apply_prepared(self.state,self.base,self.constants,self.params,prepared)
 
     def test_one_to_one_scope_and_endpoints_verified_without_claiming_cons_equivalence(self):
         result=self.run_operation()
@@ -104,6 +118,43 @@ class GeometryBoundaryTests(unittest.TestCase):
         self.assertEqual(result["geometry_status"],"incomplete")
         self.assertFalse(result["usable_for_mutation"])
         self.backup.assert_called_once()
+
+    def test_conversion_and_exact_protection_cover_three_mesh_decks(self):
+        for deck, node_type, shell_type in (
+            (1, "GRID", "SHELL"),
+            (2, "NODE", "SHELL"),
+            (3, "NODE", "ELEMENT_SHELL"),
+        ):
+            with self.subTest(deck=deck):
+                self.reset_model()
+                conversion_calls = self.base.ConsToCurves.call_count
+                assignment_calls = self.base.SetEntityPart.call_count
+                result = self.run_operation(deck)
+                self.assertTrue(result["ok"])
+                self.assertEqual(result["deck"], deck)
+                self.assertEqual(self.base.ConsToCurves.call_count, conversion_calls + 1)
+                self.assertEqual(self.base.SetEntityPart.call_count, assignment_calls + 1)
+
+                self.reset_model()
+                def corrupt_cards(curve):
+                    self.grid_x = 1.
+                    self.shell_g1 = 999
+                    self.connection_name = "changed"
+                    return [curve]
+                self.conversion_behavior = corrupt_cards
+                result = self.run_operation(deck)
+                self.assertFalse(result["scope_verified"])
+                self.assertTrue(any(node_type in error for error in result["errors"]))
+                self.assertTrue(any(shell_type in error for error in result["errors"]))
+                self.assertTrue(any("CONNECTOR_ENTITY" in error for error in result["errors"]))
+
+    def test_unsupported_deck_is_rejected_before_backup_or_conversion(self):
+        self.params["deck"] = 4
+        with self.assertRaisesRegex(ValueError, "ABAQUS"):
+            boundary.preflight(self.state, self.base, self.constants, self.params)
+        self.base.ConsToCurves.assert_not_called()
+        self.base.SetEntityPart.assert_not_called()
+        self.backup.assert_not_called()
 
     def test_unsupported_bspline_is_retained_without_analytic_seed_claim(self):
         self.analysis.return_value={"status":"unsupported","reason":"type 126"}

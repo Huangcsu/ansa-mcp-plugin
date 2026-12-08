@@ -4,12 +4,20 @@ A native conversion provenance record is not a proof of CAD equivalence.
 """
 import math
 
+from ..deck_adapter import mesh_cards
 from . import geometry_features as features, inspection, structured_native as native, volume_meshing
 
 _BOUNDS_FIELDS = ("Min x", "Min y", "Min z", "Max x", "Max y", "Max z",
                   "Size x", "Size y", "Size z", "Size min", "Size max", "Diagonal")
 _PARAMS = ("deck", "face_ids", "cons_ids", "auxiliary_part_id",
            "expected_source_snapshot_sha256", "backup_path")
+
+
+def _supported(constants, deck):
+    cards = mesh_cards(deck, constants)
+    if not cards.model_write_validated:
+        raise ValueError("CONS to auxiliary CURVE conversion is not validated for this deck")
+    return cards
 
 
 def _entities(base, deck, container, kind, *, recursive=False):
@@ -41,6 +49,7 @@ def preflight(state, base, constants, params):
     state.assert_main()
     inspection._params(params, _PARAMS)
     deck = params["deck"]
+    _supported(constants, deck)
     context = volume_meshing._execution_context(state, deck)
     face_ids = features._ids(params["face_ids"], 20, "face_ids")
     cons_ids = features._ids(params["cons_ids"], 32, "cons_ids")
@@ -176,6 +185,7 @@ def apply_prepared(state, base, constants, params, prepared):
     aggregates = {}
     source_after = None
     try:
+        _supported(constants, deck)
         volume_meshing._same_context(state, deck, prepared["context"])
         backup = native._verify_backup(base, constants, *prepared["backup_preflight"])
         if _snapshot(base, deck) != prepared["before"]:

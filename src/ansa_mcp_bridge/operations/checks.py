@@ -2,6 +2,7 @@
 
 import json
 
+from ..deck_adapter import mesh_cards
 from . import inspection
 
 
@@ -58,14 +59,14 @@ def _children(report):
     return value
 
 
-def _connection_context(base, deck, nodes, requested_ids):
+def _connection_context(base, deck, nodes, requested_ids, node_type):
     connections = inspection._require_api(base, "NodesToElements", "ansa.base.NodesToElements")(
         nodes, sources=["entities", "bcs"])
     if type(connections) is not dict:
         raise RuntimeError("NodesToElements must return a complete node mapping")
     seen_nodes, attached_node_ids, context_by_key = set(), set(), {}
     for node, attached in connections.items():
-        ref = inspection._entity_reference(base, deck, node, "GRID")
+        ref = inspection._entity_reference(base, deck, node, node_type)
         if ref["id"] not in requested_ids or ref["id"] in seen_nodes:
             raise RuntimeError("NodesToElements returned an unexpected or duplicate node")
         seen_nodes.add(ref["id"])
@@ -77,7 +78,7 @@ def _connection_context(base, deck, nodes, requested_ids):
             attached_node_ids.add(ref["id"])
         for entity in attached:
             reference = inspection._entity_reference(base, deck, entity)
-            if reference["type"] == "GRID":
+            if reference["type"] == node_type:
                 raise RuntimeError("NodesToElements returned a node as an attachment")
             key = (reference["type"], reference["id"])
             context_by_key.setdefault(key, (entity, reference))
@@ -91,18 +92,18 @@ def _connection_context(base, deck, nodes, requested_ids):
     neighbor_ids = set()
     if context_entities:
         values = inspection._require_api(base, "CollectEntities", "ansa.base.CollectEntities")(
-            deck, context_entities, "GRID")
+            deck, context_entities, node_type)
         if type(values) not in (list, tuple) or len(values) > _MAX_CONTEXT_ENTITIES:
-            raise RuntimeError("FreeNodes connection context has invalid or excessive GRID nodes")
+            raise RuntimeError(f"FreeNodes connection context has invalid or excessive {node_type} nodes")
         for entity in values:
-            reference = inspection._entity_reference(base, deck, entity, "GRID")
+            reference = inspection._entity_reference(base, deck, entity, node_type)
             if reference["id"] in neighbor_ids:
-                raise RuntimeError("FreeNodes connection context repeats a GRID node")
+                raise RuntimeError(f"FreeNodes connection context repeats a {node_type} node")
             neighbor_ids.add(reference["id"])
             if reference["id"] not in requested_ids:
                 neighbor_nodes.append(entity)
         if not attached_node_ids.issubset(neighbor_ids):
-            raise RuntimeError("FreeNodes connection context omitted attached GRID nodes; connectivity is unknown")
+            raise RuntimeError(f"FreeNodes connection context omitted attached {node_type} nodes; connectivity is unknown")
     if len(requested_ids | neighbor_ids) + len(context_entities) > _MAX_CONTEXT_ENTITIES:
         raise RuntimeError("FreeNodes connection context exceeds 10000 entities")
     return context_entities + neighbor_nodes, requested_ids | neighbor_ids, {
@@ -115,7 +116,7 @@ def _connection_context(base, deck, nodes, requested_ids):
 
 def _serialize_reports(
     base, deck, reports, requested_ids, context_keys, context_node_ids,
-    primary_type="GRID", check_name="FreeNodes",
+    primary_type="GRID", check_name="FreeNodes", *, node_type="GRID",
 ):
     if type(reports) is not list:
         raise RuntimeError("ANSA Check.execute must return a list of CheckReport objects")
@@ -167,11 +168,10 @@ def _serialize_reports(
             reference = inspection._entity_reference(base, deck, entity)
             entity_id = reference["id"]
             key = (reference["type"], entity_id)
-            if reference["type"] == "GRID":
-                if primary_type == "GRID" and entity_id not in context_node_ids:
-                    raise RuntimeError("ANSA CheckReport contains a GRID outside the verified context")
-                if primary_type != "GRID" and key not in context_keys:
-                    raise RuntimeError("ANSA CheckReport contains a GRID outside the verified context")
+            if reference["type"] == node_type:
+                in_scope = entity_id in context_node_ids if primary_type == node_type else key in context_keys
+                if not in_scope:
+                    raise RuntimeError(f"ANSA CheckReport contains a {node_type} outside the verified context")
             elif key not in context_keys:
                 raise RuntimeError("ANSA CheckReport contains an entity outside the verified context")
             if key in seen_entity_ids:
@@ -182,7 +182,7 @@ def _serialize_reports(
                 if entity_id in requested_ids:
                     entity_ids.append(entity_id)
                     entities.append(reference)
-                elif primary_type == "GRID":
+                elif primary_type == node_type:
                     scope_filtered = True
                 else:
                     raise RuntimeError("ANSA CheckReport contains a primary entity outside the verified scope")
@@ -202,14 +202,14 @@ def _serialize_reports(
 
         if child_reports and not children:
             return None
-        if (not child_reports and primary_type != "GRID" and raw_primary_count == 0
+        if (not child_reports and primary_type != node_type and raw_primary_count == 0
                 and not (status == "ok" and not raw_entities)):
             raise RuntimeError(
                 f"ANSA {check_name} leaf has no {primary_type} entities; affected entities are unknown"
             )
         if not child_reports and status in {"error", "warning"} and raw_primary_count == 0:
-            if primary_type == "GRID" and check_name == "FreeNodes":
-                raise RuntimeError("ANSA FreeNodes issue has no GRID nodes; affected nodes are unknown")
+            if primary_type == node_type and check_name == "FreeNodes":
+                raise RuntimeError(f"ANSA FreeNodes issue has no {node_type} nodes; affected nodes are unknown")
             raise RuntimeError(
                 f"ANSA {check_name} issue has no {primary_type} entities; affected entities are unknown"
             )
@@ -235,7 +235,7 @@ def _serialize_reports(
 
 
 def execute(state, tool, params):
-    """Run a silent FreeNodes check on an explicit, verified GRID selection."""
+    """Run a silent FreeNodes check on explicit native node IDs."""
     state.assert_main()
     if type(tool) is not str:
         raise TypeError("tool must be a string")
@@ -261,23 +261,17 @@ def execute(state, tool, params):
 
     inspection._require_api(base, "CurrentDeck", "ansa.base.CurrentDeck")
     deck = inspection._deck(base, params)
-    nastran = getattr(constants, "NASTRAN", _MISSING)
-    if type(nastran) is not int or nastran <= 0:
-        raise inspection.CapabilityUnavailableError(
-            "capability unavailable: ansa.constants.NASTRAN is missing or invalid"
-        )
-    if deck != nastran:
-        raise ValueError("check_run supports only the NASTRAN deck")
+    node_type = mesh_cards(deck, constants).node_type
 
     inspection._require_api(base, "GetEntity", "ansa.base.GetEntity")
     inspection._require_api(base, "GetEntityCardValues", "ansa.base.GetEntityCardValues")
     entities, references = [], []
     for entity_id in entity_ids:
-        entity, reference = inspection._get_entity(base, deck, "GRID", entity_id)
+        entity, reference = inspection._get_entity(base, deck, node_type, entity_id)
         entities.append(entity)
         references.append(reference)
 
-    context_entities, context_node_ids, context = _connection_context(base, deck, entities, set(entity_ids))
+    context_entities, context_node_ids, context = _connection_context(base, deck, entities, set(entity_ids), node_type)
 
     check_class = getattr(base, "Check", None)
     if not isinstance(check_class, type):
@@ -329,13 +323,14 @@ def execute(state, tool, params):
     )
     report_rows, issue_count, issue_counts, failed_entity_ids = _serialize_reports(
         base, deck, reports, set(entity_ids),
-        {(reference["type"], reference["id"]) for reference in context["entities"]}, context_node_ids
+        {(reference["type"], reference["id"]) for reference in context["entities"]},
+        context_node_ids, primary_type=node_type, node_type=node_type,
     )
     result = {
         "deck": deck,
         "check": "free_nodes",
         "api": _API,
-        "entity_type": "GRID",
+        "entity_type": node_type,
         "entities": references,
         "options": options,
         "scope": "explicit",

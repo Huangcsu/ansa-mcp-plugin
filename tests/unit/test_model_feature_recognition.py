@@ -276,7 +276,7 @@ class RecognitionChecks(unittest.TestCase):
     def test_shell_mesh_perimeters_must_be_new_and_confined_to_selected_parts(self):
         def perimeter(ident, shell_ids):
             return {
-                "entity": {"type": "FE PERIMETER", "id": ident},
+                "entity": {"deck": 1, "type": "FE PERIMETER", "id": ident},
                 "adjacent_shell_ids": shell_ids,
             }
 

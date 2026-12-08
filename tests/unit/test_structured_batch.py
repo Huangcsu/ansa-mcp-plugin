@@ -24,7 +24,7 @@ class BatchTests(unittest.TestCase):
     def test_shared_edge_coalesces_with_one_capture_and_fresh_hash_compatible_with_write(self):
         base,constants,blocks=fixture()
         with patch.object(native,"capture_source",wraps=native.capture_source) as capture, \
-                patch.object(native,"_psolid_preflight") as prop:
+                patch.object(batch.map_block_inspection,"property_preflight") as prop:
             result=batch.prepare(base,constants,1,blocks)
         self.assertEqual(capture.call_count,1);self.assertEqual(prop.call_count,1)
         self.assertEqual(result["status"],"ready_for_existing_sweep")
@@ -34,11 +34,53 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(result["groups"][0]["sweep_params"]["expected_source_sha256"],actual["snapshot_sha256"])
         self.assertFalse(result["target_geometry_verified"])
 
+    def test_prepare_reads_abaqus_and_lsdyna_source_cards_with_the_active_deck(self):
+        constants=SimpleNamespace(NASTRAN=1,ABAQUS=2,LSDYNA=3)
+        cases=(
+            (2,"SHELL","ID","G",{"SYSTEM":None,"TRANSFORM":None}),
+            (3,"ELEMENT_SHELL","EID","N",{}),
+        )
+        for deck,shell_kind,id_field,prefix,systems in cases:
+            with self.subTest(deck=deck),patch.dict(
+                sys.modules,{"ansa":SimpleNamespace(constants=constants)}
+            ):
+                base=FakeBase();base.deck=deck
+                for node_id,(x,y,z) in enumerate(
+                    ((0,0,0),(1,0,0),(1,1,0),(0,1,0)),1
+                ):
+                    base.add(
+                        "NODE",node_id,ID=node_id,NID=node_id,
+                        X=float(x),Y=float(y),Z=float(z),**systems,
+                    )
+                base.add(
+                    shell_kind,10,**{
+                        id_field:10,"PID":8,"type":"QUAD",
+                        **{f"{prefix}{index}":index for index in range(1,5)},
+                    }
+                )
+                blocks=[{
+                    "id":"quad","shell_ids":[10],"direction":[0.,0.,1.],
+                    "distance":1.,"steps":1,"property_id":12,
+                }]
+                with patch.object(
+                    native,"capture_source",wraps=native.capture_source
+                ) as capture,patch.object(
+                    batch.map_block_inspection,"property_preflight",
+                    return_value=(object(),{}),
+                ) as prop:
+                    result=batch.prepare(base,constants,deck,blocks)
+
+                self.assertEqual(result["status"],"ready_for_existing_sweep")
+                self.assertEqual(capture.call_count,1)
+                self.assertTrue(capture.call_args.kwargs["allow_structured_decks"])
+                prop.assert_called_once_with(base,deck,12)
+                self.assertEqual(result["groups"][0]["estimated_solids"],{"CHEXA":1,"CPENTA":0})
+
     def test_shared_GRID_with_different_execution_parameters_blocks_all_execution(self):
         for key,value in (("steps",3),("distance",3.),("property_id",13),("direction",[0.,0.,-1.])):
             with self.subTest(key=key):
                 base,constants,blocks=fixture();blocks[1][key]=value
-                with patch.object(native,"_psolid_preflight"):result=batch.prepare(base,constants,1,blocks)
+                with patch.object(batch.map_block_inspection,"property_preflight"):result=batch.prepare(base,constants,1,blocks)
                 self.assertEqual(result["status"],"blocked")
                 self.assertIn("shared_GRID_has_incompatible_sweep_parameters",[r["code"] for r in result["issues"]])
                 self.assertTrue(all("sweep_params" not in g for g in result["groups"]))
@@ -50,35 +92,35 @@ class BatchTests(unittest.TestCase):
         base.entities[("SHELL",20)].fields.update(G1=6,G2=7,G3=8)
         full=native.capture_source(base,constants,1,[10,20])
         self.assertEqual(batch.source_subset(full,[20]),native.capture_source(base,constants,1,[20]))
-        with patch.object(native,"_psolid_preflight"):result=batch.prepare(base,constants,1,blocks)
+        with patch.object(batch.map_block_inspection,"property_preflight"):result=batch.prepare(base,constants,1,blocks)
         self.assertEqual(result["status"],"ready_for_existing_sweep");self.assertEqual(len(result["groups"]),2)
 
     def test_coincident_nodes_duplicate_facets_and_duplicate_ownership_cannot_be_planned(self):
         base,constants,blocks=fixture()
         base.add("GRID",6,NID=6,CP=0,X1=1.,X2=0.,X3=0.)
         base.entities[("SHELL",20)].fields["G1"]=6
-        with patch.object(native,"_psolid_preflight"):result=batch.prepare(base,constants,1,blocks)
+        with patch.object(batch.map_block_inspection,"property_preflight"):result=batch.prepare(base,constants,1,blocks)
         self.assertIn("coincident_source_GRIDs_have_distinct_IDs",[r["code"] for r in result["issues"]])
         blocks[1]["shell_ids"]=[10]
         with self.assertRaisesRegex(ValueError,"multiple blocks"):batch.prepare(base,constants,1,blocks)
         base,constants,blocks=fixture()
         base.entities[("SHELL",20)].fields.update(type="CQUAD4",G1=1,G2=2,G3=3,G4=4)
-        with patch.object(native,"_psolid_preflight"):result=batch.prepare(base,constants,1,blocks)
+        with patch.object(batch.map_block_inspection,"property_preflight"):result=batch.prepare(base,constants,1,blocks)
         self.assertIn("duplicate_source_facets",[r["code"] for r in result["issues"]])
 
     def test_penta_limit_and_shared_component_over_budget_never_return_apply_parameters(self):
         base,constants,blocks=fixture()
-        with patch.object(native,"_psolid_preflight"):result=batch.prepare(base,constants,1,blocks,max_penta_fraction=.1)
+        with patch.object(batch.map_block_inspection,"property_preflight"):result=batch.prepare(base,constants,1,blocks,max_penta_fraction=.1)
         self.assertEqual(result["status"],"blocked")
         # Budget is a write-path constraint; merging cannot bypass it.
-        with patch.object(native,"_psolid_preflight"),patch.object(native,"_MAX_NEW_SOLIDS",3):
+        with patch.object(batch.map_block_inspection,"property_preflight"),patch.object(native,"_MAX_NEW_SOLIDS",3):
             result=batch.prepare(base,constants,1,blocks)
         self.assertEqual(result["status"],"blocked")
         self.assertTrue(all("sweep_params" not in g for g in result["groups"]))
 
     def test_failed_shared_property_is_read_once_and_blocks_all_groups(self):
         base,constants,blocks=fixture()
-        with patch.object(native,"_psolid_preflight",side_effect=ValueError("invalid PSOLID")) as prop:
+        with patch.object(batch.map_block_inspection,"property_preflight",side_effect=ValueError("invalid solid property")) as prop:
             result=batch.prepare(base,constants,1,blocks)
         self.assertEqual(prop.call_count,1);self.assertEqual(result["status"],"blocked")
         self.assertEqual(result["summary"]["property_preflight_calls"],1)
@@ -100,7 +142,7 @@ class BatchTests(unittest.TestCase):
             base.add("SHELL",eid,EID=eid,PID=8,type="CQUAD4",**{f"G{i}":n for i,n in enumerate(ids,1)})
         blocks=[{"id":name,"shell_ids":ids,"direction":[0.,0.,1.],"distance":2.,"steps":2,"property_id":12}
                 for name,ids in (("coarse",[10]),("fine",[20,21]))]
-        with patch.object(native,"_psolid_preflight"):result=batch.prepare(base,constants,1,blocks)
+        with patch.object(batch.map_block_inspection,"property_preflight"):result=batch.prepare(base,constants,1,blocks)
         self.assertEqual(result["status"],"blocked")
         issue=next(r for r in result["issues"] if r["code"]=="hanging_source_GRID_on_edge")
         self.assertIn({"edge_node_ids":[2,3],"interior_node_id":5},issue["locations"])
@@ -112,7 +154,7 @@ class BatchTests(unittest.TestCase):
         # 整体大坐标偏移不应静默越过接口检查；精度不足须保守阻止。
         for (typ,_),entity in base.entities.items():
             if typ=="GRID":entity.fields["X3"]=float(2**49)
-        with patch.object(native,"_psolid_preflight"):shifted=batch.prepare(base,constants,1,blocks)
+        with patch.object(batch.map_block_inspection,"property_preflight"):shifted=batch.prepare(base,constants,1,blocks)
         self.assertEqual(shifted["status"],"blocked")
         self.assertIn("source_interface_precision_insufficient",[r["code"] for r in shifted["issues"]])
         self.assertTrue(all("sweep_params" not in g for g in shifted["groups"]))
@@ -134,7 +176,7 @@ class BatchTests(unittest.TestCase):
         results=[]
         for name in ("B","Z"):
             blocks[1]["id"]=name
-            with patch.object(native,"_psolid_preflight"):result=batch.prepare(base,constants,1,blocks)
+            with patch.object(batch.map_block_inspection,"property_preflight"):result=batch.prepare(base,constants,1,blocks)
             self.assertEqual(result["status"],"ready_for_existing_sweep")
             results.append(sorted(g["sweep_params"]["shell_ids"] for g in result["groups"]))
         self.assertEqual(results,[[[10,30],[20,21,22,23]]]*2)

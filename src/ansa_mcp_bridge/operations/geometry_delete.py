@@ -1,5 +1,6 @@
-"""Guarded deletion of isolated, unmeshed NASTRAN FACE entities."""
+"""Guarded deletion of isolated, unmeshed FACE entities on mesh decks."""
 
+from ..deck_adapter import mesh_cards
 from . import entity_catalog as catalog
 from .geometry import _bounds, _finite_number, _unit_normal
 from .inspection import _deck, _id_list, _params, _require_api
@@ -11,12 +12,25 @@ _MAX_SCAN = 10000
 _MAX_CONS = 1000
 _FACE_FIELDS = frozenset({"ID", "PID", "Thickness", "Frozen"})
 _GEOMETRY_FIELDS = frozenset({"area", "center", "bounds", "normal"})
-_PROTECTED_TYPES = ("GRID", "SHELL", "CURVE", "__PROPERTIES__", "__MATERIALS__")
 
 
 def _supported(constants, deck):
-    if deck != getattr(constants, "NASTRAN", None):
-        raise ValueError("controlled FACE deletion is supported only in the NASTRAN deck")
+    cards = mesh_cards(deck, constants)
+    if not cards.model_write_validated:
+        raise ValueError("controlled FACE deletion is not validated for this deck")
+    return cards
+
+
+def _protected_types(cards):
+    return tuple(dict.fromkeys((
+        cards.node_type,
+        cards.shell_type,
+        cards.solid_type,
+        "CURVE",
+        "__PROPERTIES__",
+        "__MATERIALS__",
+        "__CONNECTIONS__",
+    )))
 
 
 def _collection(base, deck, entity_type, containers=None, maximum=_MAX_SCAN):
@@ -30,6 +44,45 @@ def _collection(base, deck, entity_type, containers=None, maximum=_MAX_SCAN):
     if len(set(keys)) != len(keys):
         raise RuntimeError(f"{entity_type} collection contains duplicate identities")
     return list(entities), keys
+
+
+def _card_scope(base, deck, entity, reference):
+    from . import volume_meshing
+
+    label = f"{reference['type']} {reference['id']}"
+    labels = volume_meshing._card_fields(entity, deck, label)
+    if not labels:
+        return {"entity": reference, "card_fields": [], "fields": {}}
+    return volume_meshing._read_full_card(
+        base, deck, entity, reference, label, omit_derived=True
+    )
+
+
+def _protected_category(base, deck, entity_type):
+    entities, keys = _collection(base, deck, entity_type)
+    rows = {}
+    for entity, (expected_type, entity_id) in zip(entities, keys):
+        reference = catalog._entity_reference(
+            base,
+            deck,
+            entity,
+            None if entity_type.startswith("__") else expected_type,
+            entity_id,
+        )
+        key = f"{reference['type']}:{reference['id']}"
+        if key in rows:
+            raise RuntimeError(
+                f"{entity_type} protection contains duplicate entity {key}"
+            )
+        rows[key] = _card_scope(base, deck, entity, reference)
+    return rows
+
+
+def _protected_scope(base, deck, protected_types):
+    return {
+        entity_type: _protected_category(base, deck, entity_type)
+        for entity_type in protected_types
+    }
 
 
 def _geometry(base, face):
@@ -94,18 +147,88 @@ def _validate_geometry(value):
     return value
 
 
-def _scope(base, deck, excluded_faces):
+def _face_scope(base, deck, face):
+    reference = catalog._entity_reference(base, deck, face, "FACE")
+    row = _card_scope(base, deck, face, reference)
+    row["geometry"] = _geometry(base, face)
+    return row
+
+
+def _scope(base, deck, excluded_faces, boundary_ids, protected_types):
     faces, keys = _collection(base, deck, "FACE")
     outside = {}
     for face, (_, entity_id) in zip(faces, keys):
         if entity_id not in excluded_faces:
-            reference = catalog._entity_reference(base, deck, face, "FACE", entity_id)
-            outside[entity_id] = {"fields": catalog._read_card(base, deck, face, reference, tuple(sorted(_FACE_FIELDS))),
-                                  "geometry": _geometry(base, face)}
-    _cons, cons_keys = _collection(base, deck, "CONS")
-    protected = {kind: set(_collection(base, deck, kind)[1]) for kind in _PROTECTED_TYPES}
-    return {"face_ids": {key[1] for key in keys}, "outside": outside,
-            "cons_ids": {key[1] for key in cons_keys}, "protected": protected}
+            outside[entity_id] = _face_scope(base, deck, face)
+    cons, cons_keys = _collection(base, deck, "CONS")
+    outside_cons = {}
+    for entity, (_, entity_id) in zip(cons, cons_keys):
+        if entity_id not in boundary_ids:
+            reference = catalog._entity_reference(base, deck, entity, "CONS", entity_id)
+            outside_cons[entity_id] = _card_scope(base, deck, entity, reference)
+    protected = _protected_scope(base, deck, protected_types)
+    return {
+        "face_ids": {key[1] for key in keys},
+        "outside": outside,
+        "cons_ids": {key[1] for key in cons_keys},
+        "outside_cons": outside_cons,
+        "protected_types": list(protected_types),
+        "protected": protected,
+    }
+
+
+def _scope_changes(before, after):
+    before_keys, after_keys = set(before), set(after)
+    return {
+        "removed": sorted(before_keys - after_keys),
+        "added": sorted(after_keys - before_keys),
+        "changed": sorted(
+            key for key in before_keys & after_keys
+            if not catalog._strict_equal(before[key], after[key])
+        ),
+    }
+
+
+def _protective_readback(base, deck, before, result):
+    errors = []
+    changed_types, unconfirmed_types = set(), []
+    changed_keys, added_keys, removed_keys = set(), set(), set()
+    for entity_type in before["protected_types"]:
+        try:
+            after = _protected_category(base, deck, entity_type)
+            changes = _scope_changes(before["protected"][entity_type], after)
+            for bucket, target in (
+                ("changed", changed_keys),
+                ("added", added_keys),
+                ("removed", removed_keys),
+            ):
+                for key in changes[bucket]:
+                    target.add(key)
+                    row = (after if bucket == "added" else before["protected"][entity_type]).get(key)
+                    changed_types.add(
+                        row["entity"]["type"] if row is not None
+                        else key.split(":", 1)[0]
+                    )
+            if any(changes.values()):
+                errors.append(
+                    f"{entity_type} card, connectivity or identity changed"
+                )
+        except Exception as exc:
+            unconfirmed_types.append(entity_type)
+            errors.append(
+                f"{entity_type} protected readback: {type(exc).__name__}: {exc}"
+            )
+    result.update({
+        "changed_protected_types": sorted(changed_types),
+        "changed_protected_entity_count": len(changed_keys),
+        "changed_protected_entities": sorted(changed_keys)[:100],
+        "added_protected_entity_count": len(added_keys),
+        "added_protected_entities": sorted(added_keys)[:100],
+        "removed_protected_entity_count": len(removed_keys),
+        "removed_protected_entities": sorted(removed_keys)[:100],
+        "unconfirmed_protected_types": unconfirmed_types,
+    })
+    return errors
 
 
 def _readback(base, deck, requested, boundary_ids, before, result):
@@ -127,9 +250,7 @@ def _readback(base, deck, requested, boundary_ids, before, result):
             if entity_id in requested or entity_id not in before["outside"]:
                 continue
             try:
-                reference = catalog._entity_reference(base, deck, face, "FACE", entity_id)
-                actual = {"fields": catalog._read_card(base, deck, face, reference, tuple(sorted(_FACE_FIELDS))),
-                          "geometry": _geometry(base, face)}
+                actual = _face_scope(base, deck, face)
                 if not catalog._strict_equal(actual, before["outside"][entity_id]):
                     changed.append(entity_id)
             except Exception as exc:
@@ -146,34 +267,60 @@ def _readback(base, deck, requested, boundary_ids, before, result):
     except Exception as exc:
         errors.append(f"FACE identity readback: {type(exc).__name__}: {exc}")
     try:
-        _cons, keys = _collection(base, deck, "CONS")
+        cons, keys = _collection(base, deck, "CONS")
         after_cons = {key[1] for key in keys}
         removed_cons, added_cons = before["cons_ids"] - after_cons, after_cons - before["cons_ids"]
-        result.update({"removed_boundary_cons_count": len(removed_cons & boundary_ids),
-                       "outside_removed_cons_count": len(removed_cons - boundary_ids),
-                       "unexpected_added_cons_count": len(added_cons)})
+        removed_boundary = removed_cons & boundary_ids
+        remaining_boundary = boundary_ids & after_cons
+        result.update({
+            "removed_boundary_cons_count": len(removed_boundary),
+            "remaining_boundary_cons_count": len(remaining_boundary),
+            "remaining_boundary_cons_ids": sorted(remaining_boundary)[:100],
+            "outside_removed_cons_count": len(removed_cons - boundary_ids),
+            "unexpected_added_cons_count": len(added_cons),
+        })
         if removed_cons - boundary_ids or added_cons:
             errors.append("CONS identities changed outside the requested FACE boundary scope")
+        if remaining_boundary:
+            errors.append("requested FACE boundary CONS remain after deletion")
+        changed_cons, unconfirmed_cons, details = [], [], []
+        cons_by_id = {key[1]: entity for entity, key in zip(cons, keys)}
+        for entity_id, expected in before["outside_cons"].items():
+            try:
+                actual = _card_scope(
+                    base, deck, cons_by_id[entity_id],
+                    catalog._entity_reference(base, deck, cons_by_id[entity_id], "CONS", entity_id),
+                )
+                if not catalog._strict_equal(actual, expected):
+                    changed_cons.append(entity_id)
+            except Exception as exc:
+                unconfirmed_cons.append(entity_id)
+                if len(details) < 8:
+                    details.append(f"CONS {entity_id}: {type(exc).__name__}: {exc}")
+        result.update({
+            "changed_outside_cons_count": len(changed_cons),
+            "changed_outside_cons_ids": sorted(changed_cons)[:100],
+            "unconfirmed_outside_cons_count": len(unconfirmed_cons),
+            "unconfirmed_outside_cons_ids": sorted(unconfirmed_cons)[:100],
+        })
+        if changed_cons:
+            errors.append("card fields changed on outside CONS")
+        if unconfirmed_cons:
+            errors.append("outside CONS readback incomplete: " + "; ".join(details))
     except Exception as exc:
         errors.append(f"CONS readback: {type(exc).__name__}: {exc}")
-    changed_protected, unconfirmed_types = [], []
-    for kind in _PROTECTED_TYPES:
-        try:
-            after_keys = set(_collection(base, deck, kind)[1])
-            if before["protected"][kind] != after_keys:
-                changed_protected.append(kind)
-        except Exception as exc:
-            unconfirmed_types.append(kind)
-            errors.append(f"{kind} readback: {type(exc).__name__}: {exc}")
-    result.update({"changed_protected_types": changed_protected, "unconfirmed_protected_types": unconfirmed_types})
-    if changed_protected:
-        errors.append("protected node, mesh, curve, property or material identities changed")
+    errors.extend(_protective_readback(base, deck, before, result))
+    if result["changed_protected_entity_count"] or result["added_protected_entity_count"] or result["removed_protected_entity_count"]:
+        errors.append(
+            "protected node, element, curve, property, material or connection definitions changed"
+        )
     result["scope_verified"] = not errors
     return errors
 
 
 def _delete(base, mesh, constants, deck, params):
-    _supported(constants, deck)
+    cards = _supported(constants, deck)
+    protected_types = _protected_types(cards)
     items = params["faces"]
     if type(items) is not list or not 1 <= len(items) <= _MAX_BATCH:
         raise ValueError(f"faces must contain 1 to {_MAX_BATCH} complete preconditions")
@@ -195,10 +342,11 @@ def _delete(base, mesh, constants, deck, params):
             raise RuntimeError(f"FACE {item['id']} boundary CONS changed since they were read")
         validated.append(face)
         boundary_ids.update(expected_cons)
-    before = _scope(base, deck, requested)
+    before = _scope(base, deck, requested, boundary_ids, protected_types)
     delete = _require_api(base, "DeleteEntity", "ansa.base.DeleteEntity")
     result = {"deck": deck, "requested_face_ids": sorted(requested), "scope_verified": False,
-              "force": False, "compress": False, "face_count_before": len(before["face_ids"])}
+              "force": False, "compress": False, "face_count_before": len(before["face_ids"]),
+              "protected_types": list(protected_types)}
     errors = []
     try:
         result["return_code"] = delete(validated, force=False, compress=False)

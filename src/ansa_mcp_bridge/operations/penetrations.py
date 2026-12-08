@@ -1,7 +1,8 @@
-"""Read-only, explicitly scoped NASTRAN shell penetration checks."""
+"""Read-only penetration checks for explicitly scoped shells."""
 
 import math
 
+from ..deck_adapter import mesh_cards
 from . import inspection, mesh_checks
 
 
@@ -9,7 +10,6 @@ _API = "ansa.base.CheckPenetration2Sets"
 _MAX_GROUP_IDS = 200
 _MAX_NATIVE_ENTITIES = 400
 _MAX_NATIVE_COUNT = (1 << 63) - 1
-_MISSING = object()
 
 
 def _positive_finite_float(value, label, error_type=ValueError):
@@ -48,7 +48,7 @@ def _card_field_names(entity, deck, required, label):
     return fields
 
 
-def _property_context(base, deck, shells, shell_references, cache):
+def _property_context(base, deck, shells, shell_references, cache, cards, *, read_thickness):
     context = []
     property_ids = set()
     for shell, shell_reference in zip(shells, shell_references):
@@ -60,22 +60,24 @@ def _property_context(base, deck, shells, shell_references, cache):
             raise RuntimeError(f"ANSA did not return the explicit PID field for {label}")
         property_id = values["PID"]
         if type(property_id) is not int or property_id <= 0:
-            raise RuntimeError(f"ANSA returned an invalid PSHELL PID for {label}")
+            raise RuntimeError(f"ANSA returned an invalid {cards.shell_property} PID for {label}")
 
         if property_id not in cache:
-            prop, _ = inspection._get_entity(base, deck, "PSHELL", property_id)
+            prop, _ = inspection._get_entity(base, deck, cards.shell_property, property_id)
             if not inspection._is_entity(prop, base):
-                raise RuntimeError(f"ANSA returned an ambiguous PSHELL {property_id} entity")
-            property_label = f"PSHELL {property_id}"
-            _card_field_names(prop, deck, ("T",), property_label)
-            property_values = base.GetEntityCardValues(deck, prop, ("T",))
-            if type(property_values) is not dict or "T" not in property_values:
-                raise RuntimeError(
-                    f"ANSA did not return the explicit T field for {property_label}"
+                raise RuntimeError(f"ANSA returned an ambiguous {cards.shell_property} {property_id} entity")
+            cache[property_id] = None
+            if read_thickness:
+                property_label = f"{cards.shell_property} {property_id}"
+                _card_field_names(prop, deck, ("T",), property_label)
+                property_values = base.GetEntityCardValues(deck, prop, ("T",))
+                if type(property_values) is not dict or "T" not in property_values:
+                    raise RuntimeError(
+                        f"ANSA did not return the explicit T field for {property_label}"
+                    )
+                cache[property_id] = _positive_finite_float(
+                    property_values["T"], f"{property_label}.T", RuntimeError
                 )
-            cache[property_id] = _positive_finite_float(
-                property_values["T"], f"{property_label}.T", RuntimeError
-            )
 
         property_ids.add(property_id)
         context.append({
@@ -86,12 +88,12 @@ def _property_context(base, deck, shells, shell_references, cache):
     return context, property_ids
 
 
-def _native_category(base, deck, raw_entities, label, allowed_ids, first_ids, second_ids):
+def _native_category(base, deck, raw_entities, label, allowed_ids, first_ids, second_ids, shell_type):
     references_by_id = {}
     for entity in raw_entities:
         if not inspection._is_entity(entity, base):
             raise RuntimeError(f"{_API} returned an ambiguous {label} entity object")
-        reference = inspection._entity_reference(base, deck, entity, expected_type="SHELL")
+        reference = inspection._entity_reference(base, deck, entity, expected_type=shell_type)
         entity_id = reference["id"]
         if entity_id not in allowed_ids:
             raise RuntimeError(f"{_API} returned SHELL {entity_id} outside the explicit scope")
@@ -112,7 +114,7 @@ def _native_category(base, deck, raw_entities, label, allowed_ids, first_ids, se
 
 
 def _native_result(base, deck, result, first_ids, second_ids, thickness_mode, factor,
-                   native_mode, property_context):
+                   native_mode, property_context, shell_type="SHELL"):
     if result is None:
         raise RuntimeError(f"{_API} failed and returned None")
     required = ("intersected", "penetrated", "penetrations")
@@ -141,10 +143,10 @@ def _native_result(base, deck, result, first_ids, second_ids, thickness_mode, fa
     first_id_set = set(first_ids)
     second_id_set = set(second_ids)
     intersected, intersected_references = _native_category(
-        base, deck, raw_intersected, "intersected", allowed_ids, first_id_set, second_id_set
+        base, deck, raw_intersected, "intersected", allowed_ids, first_id_set, second_id_set, shell_type
     )
     penetrated, penetrated_references = _native_category(
-        base, deck, raw_penetrated, "penetrated", allowed_ids, first_id_set, second_id_set
+        base, deck, raw_penetrated, "penetrated", allowed_ids, first_id_set, second_id_set, shell_type
     )
     affected_references = {**intersected_references, **penetrated_references}
     affected_ids = sorted(affected_references)
@@ -225,25 +227,22 @@ def execute(state, tool, params):
     inspection._require_api(base, "CollectEntities", "ansa.base.CollectEntities")
     check_penetrations = inspection._require_api(base, "CheckPenetration2Sets", _API)
 
-    nastran = getattr(constants, "NASTRAN", _MISSING)
-    if type(nastran) is not int or nastran <= 0:
-        raise inspection.CapabilityUnavailableError(
-            "capability unavailable: ansa.constants.NASTRAN is missing or invalid"
-        )
     deck = inspection._deck(base, params)
-    if deck != nastran:
-        raise ValueError("mesh_penetrations supports only the NASTRAN deck")
+    cards = mesh_cards(deck, constants)
+    read_thickness = cards.shell_property == "PSHELL"
+    if thickness_mode == "property" and not read_thickness:
+        raise NotImplementedError("property thickness for mesh_penetrations currently requires NASTRAN PSHELL")
 
     first_shells, first_references = [], []
     second_shells, second_references = [], []
     for entity_id in first_ids:
-        shell, reference = inspection._get_entity(base, deck, "SHELL", entity_id)
+        shell, reference = inspection._get_entity(base, deck, cards.shell_type, entity_id)
         if not inspection._is_entity(shell, base):
             raise RuntimeError("ANSA returned an ambiguous SHELL entity object")
         first_shells.append(shell)
         first_references.append(reference)
     for entity_id in second_ids:
-        shell, reference = inspection._get_entity(base, deck, "SHELL", entity_id)
+        shell, reference = inspection._get_entity(base, deck, cards.shell_type, entity_id)
         if not inspection._is_entity(shell, base):
             raise RuntimeError("ANSA returned an ambiguous SHELL entity object")
         second_shells.append(shell)
@@ -251,14 +250,14 @@ def execute(state, tool, params):
 
     property_cache = {}
     first_properties, first_property_ids = _property_context(
-        base, deck, first_shells, first_references, property_cache
+        base, deck, first_shells, first_references, property_cache, cards, read_thickness=read_thickness
     )
     second_properties, second_property_ids = _property_context(
-        base, deck, second_shells, second_references, property_cache
+        base, deck, second_shells, second_references, property_cache, cards, read_thickness=read_thickness
     )
     if first_property_ids & second_property_ids:
         raise ValueError(
-            "first_ids and second_ids must not share any PSHELL property IDs: "
+            f"first_ids and second_ids must not share any {cards.shell_property} property IDs: "
             "native thickness modes ignore same-property pairs"
         )
 
@@ -267,7 +266,7 @@ def execute(state, tool, params):
         deck,
         first_shells + second_shells,
         first_references + second_references,
-        check_name="CheckPenetration2Sets",
+        check_name="CheckPenetration2Sets", cards=cards,
     )
     result = check_penetrations(
         first_shells, second_shells, native_mode, factor, 0
@@ -282,6 +281,7 @@ def execute(state, tool, params):
         factor,
         native_mode,
         {"first": first_properties, "second": second_properties},
+        shell_type=cards.shell_type,
     )
 
 

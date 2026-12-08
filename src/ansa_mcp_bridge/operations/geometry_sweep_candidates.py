@@ -22,7 +22,8 @@ def capture(state, base, deck, face_ids, target_length):
         raise ValueError("explicit nonempty FACE scope is required")
     started = time.monotonic()
     stats = {"scoped_export_calls": 0, "cons_hot_point_calls": 0, "hot_point_adjacency_calls": 0}
-    witness, _ = features._witness(state, base, deck, {"face_ids": face_ids, "curve_ids": []}, stats, face_limit=100)
+    witness, _ = features._witness(state, base, deck, {"face_ids": face_ids, "curve_ids": []},
+                                  stats, face_limit=100, all_active_decks=True)
     key = features._hash({"classifier_version":3,"source": witness["source_snapshot_sha256"], "target_length": target_length})
     cache = getattr(state, "_geometry_sweep_candidates_cache", None)
     if cache is None:
@@ -117,6 +118,6 @@ def validate_report(state, base, deck, kind, result):
     if result.get("feature_context") != features._context(state, base, deck):
         raise ValueError("sweep candidate evidence is stale: target or model context changed")
     witness, _ = features._witness(state, base, deck, {"face_ids": face_ids, "curve_ids": []},
-                                   {"scoped_export_calls": 0}, face_limit=100)
+                                  {"scoped_export_calls": 0}, face_limit=100, all_active_decks=True)
     if witness["source_snapshot_sha256"] != result.get("source_snapshot_sha256"):
         raise ValueError("sweep candidate evidence is stale: scoped geometry or topology changed")

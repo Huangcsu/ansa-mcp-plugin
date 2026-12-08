@@ -232,7 +232,7 @@ class MapBlockCapsTests(unittest.TestCase):
         }
         with (
             patch.object(caps.inspection, "_deck", return_value=1),
-            patch.object(caps.native, "_check_nastran"),
+            patch.object(caps.native, "_check_structured_deck"),
             patch.object(caps, "_capture", return_value=captured),
         ):
             args = (SimpleNamespace(assert_main=Mock()), Mock(), mesh, SimpleNamespace(NASTRAN=1), params)

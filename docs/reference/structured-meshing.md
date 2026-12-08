@@ -4,9 +4,9 @@
 
 ## 通用调用约定
 
-这些工具都要求 operation_id、expected_target、expected_model 和正整数 deck；ttl_seconds 缺省为 300，范围为 0–86400。目标和模型字段必须取自当前绑定上下文。结构化原生操作只支持 NASTRAN deck；长度、坐标和容差使用模型自身单位。
+这些工具都要求 operation_id、expected_target、expected_model 和正整数 deck。ttl_seconds 缺省为 300，范围为 0–86400。目标和模型字段须取自当前绑定上下文。几何读取和 CONS 分段读取使用任何当前 ANSA deck，要求模型已保存且采用毫米单位。`assignments` 首次整数分段和四边形源面生成支持 NASTRAN、ABAQUS 和 LS-DYNA。各体网格入口按下表的输入范围选择。
 
-这里的 NASTRAN 限制是当前 MCP 卡片读写和执行门禁的实现范围，不是 ANSA 原生网格算法的限制。几何与网格核心按求解器无关方式开发，必要实体/卡片差异保留在底层适配；按用户本轮要求，不将跨deck专项验证或求解器工程验收列为本任务阶段。验收以几何保持、覆盖完整、接口共形和单元质量为准。官方证据与开发原则见[开发说明](../development.md#求解器无关的几何与网格核心)。
+几何与网格核心复用 ANSA 原生操作，节点坐标、单元连接和属性卡由底层按 deck 回读。网格验收检查几何保持、覆盖、共形连接及适用质量指标。开发原则见[开发说明](../development.md#求解器无关的几何与网格核心)。
 
 工具分两类：
 
@@ -21,46 +21,46 @@
 
 | 当前输入 | 入口和结果 |
 | --- | --- |
-| 已有未网格的 NASTRAN 轴对齐封闭 VOLUME，外皮为六个 CQUAD4 | `ansa_mesh_volume` 对该体执行 TETRA RAPID。要求既有 PSOLID/已定义 MAT1 和新备份。 |
-| 单个未网格的 NASTRAN 六面平面直扫 CAD 域 | `ansa_mesh_map_block_prepare` 准备外皮及待填充 MapBlock。 |
-| 单个 NASTRAN Part 内 2–20 个显式轴对齐矩形块，共面接口使用同一 FACE | `ansa_mesh_map_blocks_prepare` 为整组准备共享面网格和待填充 MapBlock。 |
+| 已有未网格的轴对齐封闭 VOLUME，外皮为六个一阶四边形 | `ansa_mesh_volume` 执行 TETRA RAPID。要求当前 deck 的实体属性、材料正密度和新备份。 |
+| NASTRAN、ABAQUS 或 LS-DYNA 的单个未网格六面平面直扫 CAD 域 | `ansa_mesh_map_block_prepare` 的 `initial` 模式准备外皮及待填充 MapBlock。 |
+| 单个 Part 内 2–20 个显式轴对齐矩形块，共面接口使用同一 FACE | `ansa_mesh_map_blocks_prepare` 为整组准备共享面网格和待填充 MapBlock。 |
 | 已准备的 `Ready to Mesh` 并且 `Unmeshed` 的 MapBlock | 先用 `ansa_mesh_map_block_inspect` 回读原生端盖和侧壁，核对流向、层数和接口分段。按需用 `ansa_mesh_map_block_caps` 调整未冻结目标块并重新回读，再用 `ansa_mesh_map_block_fill`。单块用 `volume_id`，符合对应契约的块组用 `volume_ids`。 |
-| 已有相容的六面 CQUAD4 边界，且有独立空输出 Part 的 NASTRAN 六面直扫域 | `ansa_mesh_cad_map` 创建新的 Map 体及六面体单元，模型须无 SOLID/VOLUME。 |
-| ABAQUS 显式 `master`、`slave`、`round` SHELL 区域 | `ansa_mesh_hex_map` 创建并划分 Map 体，按条件提供 `steps` 或 `target_length`。 |
-| 已有 NASTRAN 壳源面，且明确扫掠方向、距离和层数 | 单组用 `ansa_mesh_sweep`。多组先用 `ansa_mesh_sweep_prepare` 合批预检，再按返回组逐次扫掠。 |
+| 已有相容的六面四边形边界，且有独立空输出 Part 的六面直扫域 | `ansa_mesh_cad_map` 创建新的 Map 体及六面体单元，模型须无既有实体网格和 VOLUME。 |
+| 已有明确的 `master`、`slave`、`round` 壳单元区域 | `ansa_mesh_hex_map` 创建 Map 体，按条件提供 `steps` 或 `target_length`，区域和属性类型使用当前 deck 的原生名称。 |
+| 已有壳源面，且明确扫掠方向、距离和层数 | 单组用 `ansa_mesh_sweep`。多组先用 `ansa_mesh_sweep_prepare` 合批预检，再按返回组逐次扫掠。 |
 
 ## 工具和参数边界
 
 | 工具 | 行为 | 主要输入与边界 |
 | --- | --- | --- |
-| ansa_mesh_annular_source_prepare | 显式四块孔环源面计划 / 原生准备 | 已保存NASTRAN毫米、完整单Part未网格局部域；全部face_ids≤64、恰好4个source_face_ids，显式center/单位axis/inner_radius/outer_radius/distance/target_length/max_chord_error和已有PSOLID。一次MapBlock生成4个Ready未填充体，核验混合源面≤200项；随后用freeze sweep。 |
-| ansa_mesh_map_block_fill | 已有 MapBlock 计划 / 受控实体填充 | `deck`，且 `volume_id` 或 `volume_ids` 二选一。单块沿用原契约；多块限同一 Part 的完整矩形组合，允许已完成的其他块。边界总计≤400 CQUAD4，全部实体≤5000 SOLID；一次 VolumesRemesh，保护旧块和共享节点。 |
-| ansa_mesh_map_block_prepare | 六面域计划 / 原生 MapBlock 受控准备 | `initial` 用于完整未划六面域。`adjacent` 用于已有矩形 MapBlock 旁的一个共面邻块，继承边界间距并保护原有 FE。plan 绑定有限 CAD 导出域、卡片及配置；apply 备份并生成待填充块。 |
+| ansa_mesh_annular_source_prepare | 显式四块孔环源面计划 / 原生准备 | 已保存毫米模型，完整单 Part 未划分局部域。最多 64 个 `face_ids`、恰好 4 个 `source_face_ids`、显式环带参数及既有实体属性。一次 MapBlock 生成四个待填块，检查不超过 200 个源面单元。 |
+| ansa_mesh_map_block_fill | 已有 MapBlock 计划 / 受控实体填充 | `volume_id` 和矩形组合 `volume_ids` 支持 NASTRAN、ABAQUS 和 LS-DYNA。矩形组允许存在已填块，边界总计≤400 个四边形，全部实体≤5000。一次 VolumesRemesh，保护旧块和共享节点。 |
+| ansa_mesh_map_block_prepare | 六面域计划 / 原生 MapBlock 受控准备 | `initial` 和 `adjacent` 支持 NASTRAN、ABAQUS 和 LS-DYNA。`initial` 用于完整未划六面域，`adjacent` 用于已有矩形 MapBlock 旁的一个共面邻块，继承边界间距并保护原有 FE。plan 绑定有限 CAD 导出域、卡片及配置，apply 备份并生成待填充块。 |
+| ansa_mesh_map_blocks_prepare | 矩形多块计划 / 联合 MapBlock 准备 | 2–20 个明确的六 FACE 分组，完整覆盖单 Part CAD，每组为坐标轴对齐矩形体。使用统一正 `target_length` 和既有实体属性，一次 MapBlock 生成共享面网格和未填充体。 |
+| ansa_mesh_map_block_inspect | 只读 Map Block 状态与边界回读 | 显式 1–20 个原生 Type=Map Block 的 VOLUME；100 FACE、5000 SHELL、10000 GRID、8 MiB 证据预算。回读 State/Status、端盖、侧壁、原生 FACE 宏网格及节点；原生 ready 不是独立几何/质量验收。 |
+| ansa_mesh_map_block_caps | 计划并受控编辑一个已有 MapBlock 的 caps | 支持 NASTRAN、ABAQUS 和 LS-DYNA 已保存的毫米模型，全部 VOLUME 均为 MapBlock。用 `volume_id`、`master_face_ids`、`slave_face_ids` 指定端盖，支持复合面组。目标须为 Ready to Mesh、Unmeshed、未冻结且无实体单元。允许存在其他已填块。备份后调用原生 `DefineCaps`，独立核验 CAD/FE、其他块及配置。 |
 | ansa_mesh_map_block_rework | 按块组计划并撤回实体网格 | `volume_ids` 显式选中已填一阶 MapBlock。备份并调用原生 `VolumesErase`，核对目标重新可填、公共面与组外网格保持。 |
 | ansa_mesh_mapped_surface | 保留指定 CONS 整数种子的首张四边形源面 | 明确 1–4 张未划面及完整邻接种子条件。备份后调用原生 `Create4SidedMesh`，回读种子、四边形格点、旧节点及相邻网格。 |
-| ansa_mesh_map_blocks_prepare | 矩形多块计划 / 联合 MapBlock 准备 | 2–20 个明确的六 FACE 分组，完整覆盖单 Part CAD，每组为坐标轴对齐矩形体。统一正 target_length、已有 PSOLID；一次 MapBlock，仅生成共享面网格和未填充体。 |
-| ansa_mesh_map_block_inspect | 只读 Map Block 状态与边界回读 | 显式 1–20 个原生 Type=Map Block 的 VOLUME；100 FACE、5000 SHELL、10000 GRID、8 MiB 证据预算。回读 State/Status、端盖、侧壁、原生 FACE 宏网格及节点；原生 ready 不是独立几何/质量验收。 |
-| ansa_mesh_map_block_caps | 计划并受控编辑一个已有 MapBlock 的 caps | 已保存的 NASTRAN 毫米模型，全部 VOLUME 均为 MapBlock。用 `volume_id`、`master_face_ids`、`slave_face_ids` 指定端盖，支持复合面组。目标须为 Ready to Mesh、Unmeshed、未冻结且无 SOLID。允许存在其他已填块。备份后调用原生 `DefineCaps`，独立核验 CAD/FE、其他块及配置。 |
 | ansa_geometry_sweep_candidates | 只读有限候选分类 | 显式 1–100 个 FACE、正 target_length；全部 CONS 连通组件逐项分类，六面闭域验证有限连续导出域，返回全部可用无序端盖对及相容分段建议；不分割、不生成网格、不调用 MapBlock。 |
-| ansa_mesh_cad_map | 六面 CAD Map 计划 / 受控实体生成 | plan 验证有限导出域、整数种子、相容的六面规则 CQUAD4 及独立空输出 Part；apply 重新核验计划，先备份，再调用原生 VolumesMap，独立回读 GRID、SHELL、SOLID、VOLUME、输出 Part 和 CAD 归属。首版仅限 NASTRAN 毫米制，模型不得已有 SOLID/VOLUME。 |
+| ansa_mesh_cad_map | 六面 CAD Map 计划 / 受控实体生成 | plan 验证有限导出域、整数种子、相容的六面四边形及空输出 Part。apply 验证计划和备份，再调用 VolumesMap 并回读节点、单元、VOLUME 及 CAD 归属。要求毫米制且无既有实体单元或 VOLUME。 |
 | ansa_mesh_seed_plan | 只读种子规划 | 显式边长、目标长度及圆弧半径/弦误差；协调共享边等分组和倍数，输出整数约束；不自动读取或写入 CAD 边分段。 |
 | ansa_mesh_seed_read | 只读原生 CONS 分段快照 | 显式 1–20 个唯一 FACE、1–32 个唯一 CONS；返回卡片分段、HOT POINT 端点、FACE 邻接和来源/分段哈希。`points` 与 `point_count` 为 `null`，`expected_point_count` 仅由卡片推算；读取、分页和写前预检都不收集 CONS 的 GRID。 |
 | ansa_mesh_seed_apply | 首次分段或显式周界编辑 | 旧`assignments`保持原始CAD首次分段与已有内点拒绝契约；新`edit`支持已有内点的数量、定长和分布对齐，绑定分段及关联范围两个新鲜指纹。两种参数互斥，已有面网格须先显式处理；详见[已有边界重新离散](perimeter-edit.md)。 |
 | ansa_geometry_features | 只读显式 CAD 特征读取 | 最多 20 个 FACE、50 个 CURVE；FACE 使用原生 CONS/HOT POINT 邻接检查闭环，`SurfaceInfo` 报告局部曲率；显式 CURVE 的 IGES 100/110 及严格线性 112 子集可用于 seed 建议，先与原生长度交叉核验。 |
 | ansa_geometry_boundary_prepare | 写入受控辅助曲线 | FACE 范围最多 20、CONS 最多 32；要求当前 FACE-only 特征指纹、已存在且为空的独立辅助 Part、新绝对备份路径。逐条调用 ConsToCurves 并比较返回实体和实际新增实体；不证明原 CONS 解析等价。 |
 | ansa_mesh_sweep_prepare | 只读多块预检和合批 | 最多32个已就绪块、合计200个源SHELL；一次联合读取；共享GRID的块须同次扫掠，参数不兼容则blocked；输出已有mesh_sweep可复用的组参数。 |
-| ansa_mesh_interface_audit | 只读审计 | entity_ids 为显式实体 ID，最多 5000 个；只支持 NASTRAN 线性 CHEXA8/CPENTA6。interfaces 最多 500 组；expected_boundary 是所选范围完整外表面三/四节点面片清单；protected_cylinders 最多 100 个，面片归属须显式提供；expected_components 缺省为 1。 |
+| ansa_mesh_interface_audit | 只读审计 | 最多 5000 个显式一阶六面体或五面体，最多 500 组 `interfaces`。`expected_boundary` 是完整外表面三或四节点面片清单。最多 100 个 `protected_cylinders`，要求明确的面片归属。`expected_components` 默认 1。 |
 | ansa_mesh_block_plan | 只读计划 | plan.template 必须是 straight_sweep；块最多 128 个、接口最多 512 个、种子约束最多 512 个。块须显式给出 source、target、depends_on、sweep_direction 和正整数 layers。返回确定性执行顺序与整数边分段解，不验证当前几何。 |
-| ansa_mesh_source_audit | 只读源面预检 | 仅显式 NASTRAN CQUAD4/CTRIA3；source_ids、target_ids 各最多 200 个，direction 为非零三维向量，layers 为 1–10000，target_length 必填且须为正数。目标面缺省时仍可检查源面角度、短边及分段约束，但对应关系状态为 incomplete。 |
+| ansa_mesh_source_audit | 只读源面预检 | `source_ids` 和 `target_ids` 各最多 200 个一阶四边形或三角形。`direction` 为非零三维向量，`layers` 为 1–10000，`target_length` 为必填正数。缺省目标面时，返回源面检查结果及 incomplete 对应状态。 |
 | ansa_geometry_partition_plan | 只读静态预览 | face_ids 最多 100 个，plane 包含 origin 和非零 normal，protected_face_ids 最多 200 个；返回当前来源指纹和 plan_sha256。不执行试切，也不保证真实切后拓扑。 |
 | ansa_geometry_partition_apply | 写入一次显式切分 | 与预览使用相同的 FACE、平面和保护范围，另须提供新 backup_path 与 expected_plan_sha256。仅在重新计算的计划哈希匹配时执行；不把新 FACE 数量当成切分完成证据。 |
-| ansa_mesh_sweep | 写入一次直线扫掠 | shell_ids 最多 200 个；direction 非零；distance 为正数；steps 为 1–100；property_id 必须指向有效 PSOLID；另须提供新备份和 expected_source_sha256。可选严格布尔 freeze_source 默认 false；true 时先验证并冻结源网格。CQUAD4 生成 CHEXA8，CTRIA3 生成 CPENTA6。 |
+| ansa_mesh_sweep | 写入一次直线扫掠 | 最多 200 个源壳单元，方向非零，距离为正，`steps` 为 1–100。`property_id` 必须指向当前 deck 的有效实体属性，另须新备份及 `expected_source_sha256`。`freeze_source=true` 先验证并冻结源网格。四边形扫成六面体，三角形扫成五面体。 |
 | ansa_mesh_provenance | 只读或更新会话来源记录 | action 为 create、read、record_stage 或 validate_resume。创建时可省略 ledger_id 由服务生成；后续操作使用当前 ledger_hash 做并发前置条件。记录来源、FE 对应、原生归属声明和阶段，不改变 ANSA 模型。 |
 | ansa_mesh_evidence_page | 只读证据分页 | report_id 为 32 位小写十六进制 ID；section 支持顶层字段名或 JSON Pointer；offset 不小于 0，limit 为 1–200，缺省 100。返回 rows、total、next_offset 和 complete。 |
 
 ## 有限孔环源面准备
 
-`ansa_mesh_annular_source_prepare` 不识别孔或切分CAD。输入应已明确分为四个原生可映射块，`face_ids` 必须完整覆盖当前单Part模型，`source_face_ids` 恰好四个且属于该范围。模型不得已有SHELL、SOLID、VOLUME或CURVE；原GRID、材料/属性及切分保留的WPLANE构造平面须完整不变。中心、单位轴向、内外半径、正直扫距离和弦误差均由调用方显式声明，`property_id` 引用已有PSOLID及明确DEFINED的MAT1。
+`ansa_mesh_annular_source_prepare` 不识别孔或切分CAD。输入应已明确分为四个原生可映射块，`face_ids` 必须完整覆盖当前单Part模型，`source_face_ids` 恰好四个且属于该范围。模型不得已有SHELL、SOLID、VOLUME或CURVE；原GRID、材料/属性及切分保留的WPLANE构造平面须完整不变。中心、单位轴向、内外半径、正直扫距离和弦误差均由调用方显式声明，`property_id` 引用当前 deck 的既有实体属性及材料。
 
 生成前以声明的尺寸和 `target_length` 检查分段预算：外圆周分段向上取4的倍数，乘径向宽度分段作为源面SHELL估计，沿用200项源面上限；另按扫掠方向分段估计两端盖、内外壁和4个共享径向面，沿用5000项边界SHELL回读预算。极小尺寸、非有限比值或估计超限在备份和原生配置写入前拒绝。`source_mesh_budget` 随计划返回并参与计划摘要；该估计用于请求规模预筛，不是原生实际网格数量上界，生成后的真实来源、数量与完整范围检查仍须通过。
 
@@ -90,7 +90,7 @@ plan只读，绑定完整模型/CAD导出、配置及目标上下文，返回 `p
 
 原生 `State="Ready to Mesh"` 且端盖/侧壁为完整不相交分组时报告 `native_ready`；`State="Non Mappable"` 始终报告 `native_non_mappable`，即使 MapBlock 曾成功返回 VOLUME。其余状态为 `incomplete`。这只是原生状态诊断，`usable_for_mutation=false`；不证明 CAD 连续覆盖、端盖节点一一对应、层数、块间共形、实体质量或可安全执行后续写操作。
 
-结果分开存储 `volumes`、`face_membership`、`surface_mesh` 及 `cad_witness`。单 FACE 宏才确认逐面 SHELL 归属，多 FACE 宏保留原始成员及歧义；全部宏 SHELL、连接、PID 和基本坐标 GRID 都纳入来源指纹。分页重新读取体卡片、分组、CAD 导出与实际面网格，不靠相同计数判定新鲜性。当前限已保存的 NASTRAN 毫米、FACE 定义的 Map Block；普通 Type=Map 体不混用该契约。
+结果分开存储 `volumes`、`face_membership`、`surface_mesh` 及 `cad_witness`。单 FACE 宏才确认逐面 SHELL 归属，多 FACE 宏保留原始成员及歧义；全部宏 SHELL、连接、PID 和基本坐标 GRID 都纳入来源指纹。分页重新读取体卡片、分组、CAD 导出与实际面网格，不靠相同计数判定新鲜性。支持 NASTRAN、ABAQUS 和 LS-DYNA 的已保存毫米模型，体须为 FACE 定义的 MapBlock；普通 Type=Map 体不混用该契约。
 
 2026.1.0 原生探针表明，MapBlock 可在生成面网格的同时新增 PSOLID、MAT1 和 VOLUME，并改变源 CONS 种子、FACE 体计数、PSHELL 单元计数及源 Part 汇总量。仅凭“返回一个体”不足以确认生成正确。以下首版受控准备入口逐项核验这些副作用；通用复杂几何的自动分块尚未开放。
 
@@ -116,9 +116,9 @@ Part 的 Mass、COG 和六项惯量由 `CalcElementMass(Part)` 独立回读。�
 
 ### 已有实体旁的局部准备与端盖
 
-`ansa_mesh_map_block_prepare(mode="adjacent")` 复用六面准备的参数，指定一个尚未定义为 VOLUME 的邻块。当前支持已保存的 NASTRAN 毫米单 Part 矩形装配，待建块与现有 MapBlock 必须覆盖完整 CAD，且至少与一个已填块共用完整 FACE。公共面上的现有网格和间距作为输入，`target_length` 必须与已有边界相容。隔离验证包含未划外侧面、同一共享面以及已有一阶六面体。此模式中传入的 `source_face_id`、`target_face_id` 作为新块的显式端盖。
+`ansa_mesh_map_block_prepare(mode="adjacent")` 复用六面准备的参数，指定一个尚未定义为 VOLUME 的邻块。支持 NASTRAN、ABAQUS 和 LS-DYNA 已保存的毫米单 Part 矩形装配。待建块与现有 MapBlock 必须覆盖完整 CAD，且至少与一个已填块共用完整 FACE。公共面上的现有网格和间距作为输入，`target_length` 必须与已有边界相容。隔离验证包含未划外侧面、同一共享面以及已有一阶六面体。此模式中传入的 `source_face_id`、`target_face_id` 作为新块的显式端盖。
 
-`plan` 只读核对几何、归属、现有实体和保护范围；`apply` 在新备份及计划哈希核对后只向原生 `MapBlock` 提交这六个 FACE。独立回读要求公共面 SHELL/GRID、已有 SOLID、其他块及 CAD 精确保持，目标 FACE 的 `Num. Volumes` 和源 PSHELL 计数按实测增加。Part 派生汇总与已核对的数值舍入另列证据。新块通过矩形多块填充预检后可用 `ansa_mesh_map_block_fill(volume_ids=[...])` 填充。`initial` 仍为默认模式。
+`plan` 只读核对几何、归属、现有实体和保护范围。`apply` 在新备份及计划哈希核对后只向原生 `MapBlock` 提交这六个 FACE。独立回读要求公共面单元和节点、已有体单元、其他块及 CAD 精确保持，核对目标 FACE 的 `Num. Volumes` 和源壳属性计数。Part 派生汇总与已核对的数值舍入另列证据。新块通过矩形多块填充预检后可用 `ansa_mesh_map_block_fill(volume_ids=[...])` 填充。`initial` 仍为默认模式。
 
 在其他块已填充时，可以用 `ansa_mesh_map_block_caps` 修改未填充且未冻结目标块的端盖。原生源面、目标面、侧面应先由调用方比较；写后回读目标端盖和完整保护快照，另用填充 `plan` 检查新配置的映射条件。
 
@@ -142,7 +142,7 @@ Part 的 Mass、COG 和六项惯量由 `CalcElementMass(Part)` 独立回读。�
 
 同一 `ansa_mesh_map_block_fill` 通过 `volume_ids` 与显式 `annular_options` 选择有限孔环分支；省略选项时沿用原矩形契约，不增加工具。参数示例见[工具参考](../tools.md)。
 
-仅接受已保存的 NASTRAN 毫米局部模型：完整单 Part、恰好四个 Ready/Unmeshed 且未冻结的 MapBlock、完整共享 FACE 连接，以及已有 PSOLID/已定义 MAT1。四个 `source_face_ids` 须分别属于四块的外边界；`center`、单位 `axis`、内外半径、正 `distance` 和 `max_chord_error` 均须明确给出。最多64 FACE、2000边界SHELL，源端与对应端各最多400个线性SHELL，沿用模型和捕获字节预算。400单元预算只用于本填充分支；公开源面审计及源面准备的默认200单元限制不变。
+接受 NASTRAN、ABAQUS 和 LS-DYNA 的已保存毫米局部模型。要求完整单 Part、四个 Ready/Unmeshed 且未冻结的 MapBlock、完整共享 FACE，以及当前 deck 的既有实体属性和正密度材料。四个 `source_face_ids` 须分别属于四块的外边界；`center`、单位 `axis`、内外半径、正 `distance` 和 `max_chord_error` 均须明确给出。最多64 FACE、2000边界SHELL，源端与对应端各最多400个线性SHELL，沿用模型和捕获字节预算。400单元预算只用于本填充分支；公开源面审计及源面准备的默认200单元限制不变。
 
 源端复用多边形孔环模板审计，几何匹配容差为1e-6 mm；对应端原生近似周界点的半径匹配容差为 `min(0.001, max_chord_error)` mm，原始坐标不改写。两个端面没有逐节点、逐层对应承诺。全局网格/质量配置绑定计划，填充不临时修改目标长度，完成后核对配置不变。
 
@@ -154,7 +154,7 @@ Part 的 Mass、COG 和六项惯量由 `CalcElementMass(Part)` 独立回读。�
 
 2026-10-26 增加 T2 坐标轴对齐矩形多块候选；下文 T1 的组件和端盖描述继续仅指单个完整六面组件。T2 的输入、证明和写入边界见本文末尾“矩形多块准备与增量填充”。
 
-`ansa_geometry_sweep_candidates` 接受显式 `face_ids`（1–100 个，不重复）及正有限 `target_length`，沿用当前目标、模型、deck 和 operation_id。首版限已保存、已归属 Part 的 NASTRAN 毫米模型；既有 `ansa_geometry_features` 的 20 FACE 上限保持不变。
+`ansa_geometry_sweep_candidates` 接受显式 `face_ids`（1–100 个，不重复）及正有限 `target_length`，沿用当前目标、模型、deck 和 operation_id。使用当前 deck 的已保存、已归属 Part 的毫米模型；既有 `ansa_geometry_features` 的 20 FACE 上限保持不变。
 
 ~~~json
 {
@@ -195,7 +195,7 @@ Part 的 Mass、COG 和六项惯量由 `CalcElementMass(Part)` 独立回读。�
 
 示例省略标准目标、模型和 operation_id。六个 FACE ID 必须唯一，两个端盖不同且在范围内。`direction` 是非零有限向量，规范化后用于真实距离；已归一化的浮点向量保持不变，避免计划、分页和备份后重检发生摘要漂移。`distance` 为正有限数，`steps` 是 1–100 的严格整数。参数中的 ID 都由当前模型读取，示例数字不是模板固定 ID。
 
-首版要求 NASTRAN、毫米、已保存数据库和同 Part 的封闭六面直扫域，模型中没有既有 SOLID/VOLUME。六面均为独立、未冻结、已生成相容规则 CQUAD4 的宏，目标和侧壁网格须已就绪；纵向 CONS 段数与 steps 相等，两端对应边段数相同。原生几何分段以 LINEAR、一阶、开放 CONS 为限。输出 Part 必须已有、独立、为空且非组；源 Part 和所有原 GRID/SHELL 保持保护。`property_id` 指向有效 PSOLID/MAT1，不能照搬其他 deck 的卡片。
+接受 NASTRAN、ABAQUS 和 LS-DYNA 的已保存毫米数据库。六个 FACE 须为同 Part 的封闭直扫域，模型无既有实体单元或 VOLUME。六面均为独立、未冻结、已生成相容规则 CQUAD4 的宏，目标和侧壁网格须已就绪；纵向 CONS 段数与 steps 相等，两端对应边段数相同。原生几何分段以 LINEAR、一阶、开放 CONS 为限。输出 Part 必须已有、独立、为空且非组；保护源 Part 及原有节点和壳单元。`property_id` 指向当前 deck 的有效实体属性及材料。
 
 ### 有限连续几何验证
 
@@ -288,7 +288,7 @@ CONS 卡片长度可能为离散近似值，不将其冒充解析弧长。导入
 
 这组工具处理“原始 CAD 边界已映射到原生 CONS，准备为该 CONS 设置边分段”的单一阶段。它不自动识别原始 CAD 边，不根据近似卡片长度反推精确圆弧，也不生成源面网格或整件体网格。调用方必须显式给出 FACE/CONS 对应关系、共享边组和等分段组。
 
-初版只支持 ANSA 2026.1.0 GUI、NASTRAN deck、毫米单位及已保存数据库；参与范围的实体必须已有 Part。某个 CONS 只有在开放、一阶、两端为两个不同 HOT POINT、`Frozen=NO`、`Collapsed=NO` 且 `Biasing=LINEAR` 时才可用于写入。所有相邻 FACE 必须包含在请求的 `face_ids` 中，受影响的 FACE 宏必须未生成 SHELL。
+要求 ANSA 2026.1.0 GUI 和已保存的毫米数据库，支持 NASTRAN、ABAQUS 和 LS-DYNA；参与范围的实体必须已有 Part。某个 CONS 只有在开放、一阶、两端为两个不同 HOT POINT、`Frozen=NO`、`Collapsed=NO` 且 `Biasing=LINEAR` 时才可用于写入。所有相邻 FACE 必须包含在请求的 `face_ids` 中，受影响的 FACE 宏必须未生成 SHELL。
 
 ### 读取
 
@@ -569,7 +569,7 @@ NASTRAN 原生快照最多捕获 5000 个实体；写入前的全模型保护快
 }
 ```
 
-范围限已保存、毫米单位的 NASTRAN CAD：每个宏只能包含一个未冻结、未网格的 FACE，边界恰为四条 first-order、LINEAR、未冻结且未塌缩的开放 CONS，并以四个原生 HOT POINT 构成一个简单闭环。相对边整数分段必须已经相等；最多 4 个源 FACE、20 个上下文 FACE、32 个 CONS，生成总数不超过 200 个 CQUAD4。曲线转换结果、近似卡片长度和 `SurfaceInfo[0]` 不用于推断解析圆弧、平面或扫掠可行性。
+支持 NASTRAN、ABAQUS 和 LS-DYNA 已保存的毫米 CAD。每个宏只能包含一个未冻结、未网格的 FACE，边界为四条一阶、LINEAR、未冻结且未塌缩的开放 CONS，并以四个原生 HOT POINT 构成简单闭环。相对边整数分段必须已经相等。最多 4 个源 FACE、20 个上下文 FACE、32 个 CONS，生成总数不超过 200 个四节点四边形。曲线转换结果、近似卡片长度和 `SurfaceInfo[0]` 不用于推断解析圆弧、平面或扫掠可行性。
 
 实现使用当前版本官方原生 `Create4SidedMesh`，显式设置 `only_4sided=True`、`only_aligned=True`、`spacing="off"`、`split_method="none"`、`elem_type="quad"`，不自动调整边数或退化为三角形。先验证新备份，再实例化周界点；全模型实体/GRID 与周界物化预算沿用分段工具，另在预检预留新网格空间。保存并恢复完整 Mesh Parameters，单独恢复和回读 `mesh_change_option`。
 
@@ -583,9 +583,9 @@ NASTRAN 原生快照最多捕获 5000 个实体；写入前的全模型保护快
 
 ## 限定块组的实体返工
 
-`ansa_mesh_map_block_rework(action="plan"/"apply", deck, volume_ids)` 接受明确的已填一阶 MapBlock 块组，限已保存的 NASTRAN 毫米模型。`plan` 核对实体独占归属、冻结状态、公共面、边界节点及工程引用。`apply` 使用对应的 `expected_plan_sha256` 和新的 `.ansa` 备份，复用原生 `VolumesErase` 撤回选中块的实体网格。
+`ansa_mesh_map_block_rework(action="plan"/"apply", deck, volume_ids)` 接受 NASTRAN、ABAQUS 和 LS-DYNA 已保存毫米模型中的明确一阶 MapBlock 块组。`plan` 核对实体独占归属、冻结状态、公共面、边界节点及工程引用。`apply` 使用对应的 `expected_plan_sha256` 和新的 `.ansa` 备份，复用原生 `VolumesErase` 撤回选中块的实体网格。
 
-写后核对选中 VOLUME、端盖、边界和组外实体，返回实际移除的 SOLID 与 GRID，以及当前块是否处于可继续规划填充的状态。内部 GRID 只有归属和无外部引用均得到证明时才允许随重建撤回。返工后的端盖、分段和填充分别按现有工具重新预检。必须更动公共面时，先把受影响邻块纳入新的返工计划。
+写后核对选中 VOLUME、端盖、边界和组外实体，返回实际移除的单元和节点 ID，以及当前块是否处于可继续规划填充的状态。内部节点只有归属和无外部引用均得到证明时才允许随重建撤回。返工后的端盖、分段和填充分别按现有工具重新预检。必须更动公共面时，先把受影响邻块纳入新的返工计划。
 
 ## 受控 CONS 辅助曲线转换
 
@@ -671,7 +671,7 @@ ANSA 2026.1.0 合成圆柱探针中，4 条半圆 CONS 转换为 126 样条，�
 
 `ansa_mesh_map_blocks_prepare(action="plan"/"apply", deck, face_groups, target_length, property_id)` 接受 2–20 个明确六 FACE 分组。同一 FACE 可作为两个块的共享界面，但完整选面必须恰好覆盖当前单 Part CAD。每块必须是坐标轴对齐矩形体，完整原生 FACE/CONS/HOT POINT 身份与有限导出域同时通过。只共边或共点而没有合法实体邻域的组合、不同 ID 的重合节点、重复面、相交体和遗漏面均不进入写入。
 
-初始模型须无 SHELL/SOLID/VOLUME/CURVE，单源 PSHELL；指定已有 PSOLID/MAT1 且密度为正。统一 `target_length` 必须将每条边分成 1–20 个整数段。全部模型≤10000个实体，边界合集≤400 CQUAD4，最终 SOLID≤5000。共享面只计一次，端盖方格的预算按两个方向段数乘积计算。有限预算是当前封装的保护条件，不是 ANSA 原生算法规模上限。
+初始模型须无壳、实体单元、VOLUME 或 CURVE，所有 FACE 使用同一种壳属性。指定当前 deck 中既有的目标实体属性和正密度材料。统一 `target_length` 必须将每条边分成 1–20 个整数段。全部模型≤10000个实体，边界合集≤400 CQUAD4，最终 SOLID≤5000。共享面只计一次，端盖方格的预算按两个方向段数乘积计算。有限预算是当前封装的保护条件，不是 ANSA 原生算法规模上限。
 
 apply 要求新备份和 plan 指纹，只调用一次 `mesh.MapBlock(完整显式FACEs)`。新 VOLUME 按实际完整 FACE 集匹配分组，不依赖返回顺序。仅将本次新体绑定指定已有属性，核验后清理本次新建且未使用的默认属性/材料，保护其他实体；逐面独立核对规则格点和共用节点，恢复 Mesh Parameters、Quality Criteria 与 F11 配置。输出是规则面网格和未填充体。
 

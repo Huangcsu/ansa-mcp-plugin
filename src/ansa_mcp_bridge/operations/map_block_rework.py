@@ -1,7 +1,7 @@
 """Controlled removal of solid mesh from explicit native Map Block volumes.
 
 The write uses ``mesh.VolumesErase`` after a bounded full-model preflight.  A
-second deletion is reserved for GRIDs that survive the native volume erase and
+second deletion is reserved for nodes that survive the native volume erase and
 are independently proven to have no remaining element or engineering use.
 """
 
@@ -40,7 +40,7 @@ _PART_MUTABLE_FIELDS = frozenset({
     *part_aggregates.MASS_FIELDS,
     "Last Edit",
 })
-_PSOLID_MUTABLE_FIELDS = frozenset({"numelem"})
+_SOLID_PROPERTY_MUTABLE_FIELDS = frozenset({"numelem"})
 _FREEZE_FIELDS = ("FROZEN", "FROZEN_DELETE", "FROZEN_ID")
 
 
@@ -167,7 +167,8 @@ def _reference_groups(base, deck, entities, label):
 
 
 def _element_groups(base, deck, nodes, label):
-    """Return complete element attachments for explicit GRID entities."""
+    """Return complete element attachments for explicit node entities."""
+    node_kind = native._node_kind(deck)
     nodes = list(nodes)
     if not nodes:
         return {}
@@ -175,10 +176,10 @@ def _element_groups(base, deck, nodes, label):
     ordered = []
     for node in nodes:
         key = _entity_key(node, deck, label)
-        if key[0] != "GRID":
-            raise RuntimeError(f"{label} contains a non-GRID entity")
+        if key[0] != node_kind:
+            raise RuntimeError(f"{label} contains a non-{node_kind} entity")
         if key in requested:
-            raise RuntimeError(f"{label} contains duplicate GRID identity")
+            raise RuntimeError(f"{label} contains duplicate {node_kind} identity")
         requested[key] = node
         ordered.append(node)
     returned = base.NodesToElements(ordered, sources=["entities"])
@@ -189,7 +190,9 @@ def _element_groups(base, deck, nodes, label):
     for source, attachments in returned.items():
         key = _entity_key(source, deck, label + " source")
         if key in result or key not in requested:
-            raise RuntimeError(f"{label} element map contains an unexpected GRID")
+            raise RuntimeError(
+                f"{label} element map contains an unexpected {node_kind}"
+            )
         if type(attachments) not in (list, tuple):
             raise RuntimeError(f"{label} element attachments are not a complete list")
         total += len(attachments)
@@ -381,18 +384,20 @@ def _solid_card_freeze_state(row, solid_id):
 
 
 def _frozen_checks(base, deck, block, before_rows, mesh_membership):
+    solid_kind = native._solid_kind(deck)
+    node_kind = native._node_kind(deck)
     explicit_unfrozen_ids = []
     direct_read_ids = []
     direct_reads = []
     for ident in mesh_membership["solid_ids"]:
-        row = before_rows.get(("SOLID", ident))
+        row = before_rows.get((solid_kind, ident))
         if row is None:
             raise ValueError(f"selected SOLID {ident} is missing from the model snapshot")
         state, _values = _solid_card_freeze_state(row, ident)
         if state == "explicit_unfrozen":
             explicit_unfrozen_ids.append(ident)
         else:
-            entity = features._entity(base, deck, "SOLID", ident)
+            entity = features._entity(base, deck, solid_kind, ident)
             values = base.GetEntityCardValues(deck, entity, _FREEZE_FIELDS)
             if type(values) is not dict or set(values) != set(_FREEZE_FIELDS):
                 raise ValueError(
@@ -444,10 +449,10 @@ def _frozen_checks(base, deck, block, before_rows, mesh_membership):
         if value not in (None, "NO"):
             raise ValueError(f"Map Block boundary CONS {cons_id} is frozen")
     for ident in mesh_membership["grid_by_id"]:
-        raw = before_rows.get(("GRID", ident))
+        raw = before_rows.get((node_kind, ident))
         if raw is None:
-            raise ValueError(f"Map Block GRID {ident} is missing")
-        _freeze_state_from_row(raw, f"Map Block GRID {ident}")
+            raise ValueError(f"Map Block {node_kind} {ident} is missing")
+        _freeze_state_from_row(raw, f"Map Block {node_kind} {ident}")
     return {
         "card_explicit_unfrozen_solid_ids": explicit_unfrozen_ids,
         "direct_read_unfrozen_solid_ids": direct_read_ids,
@@ -471,14 +476,18 @@ def _classification(
     solid_references,
     node_references,
     node_elements,
+    deck,
 ):
+    solid_kind = native._solid_kind(deck)
+    node_kind = native._node_kind(deck)
+    solid_property_kind = native._solid_property_kind(deck)
     selected_volumes = {volume["volume_id"] for volume in block["volumes"]}
     selected_parts = {volume["part_id"] for volume in block["volumes"]}
     selected_solids = {
-        ("SOLID", ident) for ident in membership["solid_ids"]
+        (solid_kind, ident) for ident in membership["solid_ids"]
     }
     selected_properties = {
-        ("PSOLID", property_id)
+        (solid_property_kind, property_id)
         for row in membership["by_volume"].values()
         for property_id in row["property_ids"]
     }
@@ -500,7 +509,7 @@ def _classification(
         for ident in row["boundary_grid_ids"]
     }
     group_grid_ids = {
-        ("GRID", ident) for ident in membership["grid_by_id"]
+        (node_kind, ident) for ident in membership["grid_by_id"]
     }
     if set(node_references) != group_grid_ids or set(node_elements) != group_grid_ids:
         raise RuntimeError("selected SOLID GRID reference maps are incomplete")
@@ -580,15 +589,25 @@ def preflight(state, base, mesh, constants, params):
     state.assert_main()
     clean = normalize({key: params[key] for key in _PARAMS})
     deck = inspection._deck(base, clean)
-    native._check_nastran(constants, deck)
+    native._check_structured_deck(constants, deck)
     _require_native(base, mesh)
     if base.CurrentDeck() != deck:
         raise ValueError("requested deck must be active")
 
+    node_kind = native._node_kind(deck)
+    shell_kind = native._shell_kind(deck)
+    solid_kind = native._solid_kind(deck)
+    solid_property_kind = native._solid_property_kind(deck)
+    entity_types = {
+        "node": node_kind,
+        "shell": shell_kind,
+        "solid": solid_kind,
+        "solid_property": solid_property_kind,
+    }
     context = guards._execution_context(state, deck)
     model_context = features._context(state, base, deck)
     if model_context.get("units") != "millimeter":
-        raise ValueError("Map Block rework requires a NASTRAN millimeter model")
+        raise ValueError("Map Block rework requires a millimeter model")
     database = model_context.get("database")
     if type(database) is not str or not database:
         raise ValueError("Map Block rework requires an existing saved model")
@@ -611,6 +630,24 @@ def preflight(state, base, mesh, constants, params):
     if len(guards._encoded(before)) > _MAX_SNAPSHOT_BYTES:
         raise ValueError("model snapshot exceeds the 8 MiB protection budget")
     before_rows = native._scope_map(before)
+    boundary_shell_ids = {
+        ident
+        for volume in block["volumes"]
+        for ident in volume["surface_shell_ids"]
+    }
+    typed_boundary_shell_ids = {
+        ident
+        for (kind, ident) in before_rows
+        if kind == shell_kind
+    }
+    missing_boundary_shells = sorted(
+        boundary_shell_ids - typed_boundary_shell_ids
+    )
+    if missing_boundary_shells:
+        raise RuntimeError(
+            "Map Block surface does not contain the deck-native shell type: "
+            + str(missing_boundary_shells[:8])
+        )
 
     for volume in block["volumes"]:
         volume_id = volume["volume_id"]
@@ -636,9 +673,13 @@ def preflight(state, base, mesh, constants, params):
         if type(solid_ids) is not list or not solid_ids:
             raise ValueError(f"VOLUME {volume_id} has no supported SOLID mesh to erase")
         if native._positive_int(fields.get("PID"), f"VOLUME {volume_id} PID") <= 0:
-            raise ValueError(f"VOLUME {volume_id} has no valid PSOLID")
-        if before_rows.get(("PSOLID", fields["PID"])) is None:
-            raise ValueError(f"VOLUME {volume_id} PSOLID is absent from the snapshot")
+            raise ValueError(
+                f"VOLUME {volume_id} has no valid {solid_property_kind}"
+            )
+        if before_rows.get((solid_property_kind, fields["PID"])) is None:
+            raise ValueError(
+                f"VOLUME {volume_id} {solid_property_kind} is absent from the snapshot"
+            )
 
     selected_solids = sorted({
         ident
@@ -650,7 +691,13 @@ def preflight(state, base, mesh, constants, params):
         for volume in block["volumes"]
     ):
         raise ValueError("a selected SOLID belongs to multiple explicit VOLUMEs")
-    mesh_snapshot = native.capture_mesh(base, constants, deck, selected_solids)
+    mesh_snapshot = native.capture_mesh(
+        base,
+        constants,
+        deck,
+        selected_solids,
+        allow_structured_decks=True,
+    )
     membership = _mesh_membership(
         mesh_snapshot, block, selected_volumes, before_rows
     )
@@ -662,14 +709,14 @@ def preflight(state, base, mesh, constants, params):
         ):
             raise RuntimeError(f"VOLUME {volume_id} membership changed during preflight")
 
-    all_solids = _collection(base, deck, "SOLID")
+    all_solids = _collection(base, deck, solid_kind)
     if not set(membership["solid_ids"]).issubset(all_solids):
         raise RuntimeError("selected SOLID inventory differs from the model inventory")
     frozen_evidence = _frozen_checks(
         base, deck, block, before_rows, membership
     )
 
-    grid_entities = _collection(base, deck, "GRID")
+    grid_entities = _collection(base, deck, node_kind)
     missing_grids = sorted(set(membership["grid_by_id"]) - set(grid_entities))
     if missing_grids:
         raise RuntimeError(f"selected SOLID GRIDs are missing: {missing_grids[:8]}")
@@ -697,6 +744,7 @@ def preflight(state, base, mesh, constants, params):
         solid_references,
         node_references,
         node_elements,
+        deck,
     )
 
     settings = meshing_context.capture(state, base, mesh)
@@ -712,6 +760,7 @@ def preflight(state, base, mesh, constants, params):
         "map_block_sha256": block["source_snapshot_sha256"],
         "solid_capture_sha256": mesh_snapshot["snapshot_sha256"],
         "meshing_context_sha256": settings["snapshot_sha256"],
+        "entity_types": entity_types,
         "frozen_evidence": frozen_evidence,
         "classification": classification,
         "volume_solid_counts": {
@@ -730,6 +779,7 @@ def preflight(state, base, mesh, constants, params):
         "classification": classification,
         "frozen_evidence": frozen_evidence,
         "settings": settings,
+        "entity_types": entity_types,
         "part_id": block["volumes"][0]["part_id"],
         "plan_sha256": features._hash(body),
     }
@@ -759,6 +809,7 @@ def public_plan(prepared):
         "status": "planned",
         "params": clean,
         "deck": clean["deck"],
+        "entity_types": prepared["entity_types"],
         "volume_ids": clean["volume_ids"],
         "plan_sha256": prepared["plan_sha256"],
         "scope_sha256": features._hash(prepared["before"]),
@@ -856,13 +907,17 @@ def _scope_reduction_audit(
     *,
     allow_residual_internal_grids=False,
 ):
+    deck = prepared["clean"]["deck"]
+    node_kind = native._node_kind(deck)
+    solid_kind = native._solid_kind(deck)
+    solid_property_kind = native._solid_property_kind(deck)
     old = native._scope_map(before)
     new = native._scope_map(after)
     selected_solids = {
-        ("SOLID", ident) for ident in prepared["membership"]["solid_ids"]
+        (solid_kind, ident) for ident in prepared["membership"]["solid_ids"]
     }
     internal_grids = {
-        ("GRID", ident)
+        (node_kind, ident)
         for ident in prepared["classification"]["internal_grid_ids"]
     }
     selected_volumes = {
@@ -870,9 +925,9 @@ def _scope_reduction_audit(
     }
     selected_part = ("ANSAPART", prepared["part_id"])
     selected_properties = {
-        ("PSOLID", _solid_property(row))
+        (solid_property_kind, _solid_property(row))
         for (kind, _ident), row in old.items()
-        if kind == "SOLID" and ("SOLID", _ident) in selected_solids
+        if kind == solid_kind and (solid_kind, _ident) in selected_solids
     }
 
     removed = set(old) - set(new)
@@ -923,8 +978,12 @@ def _scope_reduction_audit(
             old_value = _without_fields(old_row, _PART_MUTABLE_FIELDS)
             new_value = _without_fields(new_row, _PART_MUTABLE_FIELDS)
         elif key in selected_properties:
-            old_value = _without_fields(old_row, _PSOLID_MUTABLE_FIELDS)
-            new_value = _without_fields(new_row, _PSOLID_MUTABLE_FIELDS)
+            old_value = _without_fields(
+                old_row, _SOLID_PROPERTY_MUTABLE_FIELDS
+            )
+            new_value = _without_fields(
+                new_row, _SOLID_PROPERTY_MUTABLE_FIELDS
+            )
         elif key in selected_volumes:
             old_value = _without_fields(
                 old_row, _VOLUME_MUTABLE_FIELDS, drop_solid_ids=True
@@ -939,7 +998,7 @@ def _scope_reduction_audit(
 
     solid_counts = Counter()
     for (kind, _ident), row in new.items():
-        if kind == "SOLID":
+        if kind == solid_kind:
             solid_counts[_solid_property(row)] += 1
     for key in selected_properties:
         property_id = key[1]
@@ -954,7 +1013,7 @@ def _scope_reduction_audit(
 
     return {
         "removed_solid_ids": sorted(
-            ident for kind, ident in removed if kind == "SOLID"
+            ident for kind, ident in removed if kind == solid_kind
         ),
         "removed_grid_ids": sorted(removed_grid_ids),
         "remaining_internal_grid_ids": sorted(
@@ -1026,25 +1085,28 @@ def _cleanup_residual_nodes(state, base, deck, prepared, residual_ids):
     guards._same_context(state, deck, prepared["context"])
     current = cad_map._snapshot(state, base, deck)
     current_rows = native._scope_map(current)
+    node_kind = native._node_kind(deck)
     planned = set(prepared["classification"]["internal_grid_ids"])
     unexpected = sorted(set(residual_ids) - planned)
     if unexpected:
         raise RuntimeError("residual GRID cleanup contains an unplanned node")
     present = sorted(
         ident for ident in residual_ids
-        if ("GRID", ident) in current_rows
+        if (node_kind, ident) in current_rows
     )
     if not present:
         return {"called": False, "native_return": None, "removed_ids": []}
     nodes = [
-        features._entity(base, deck, "GRID", ident)
+        features._entity(base, deck, node_kind, ident)
         for ident in present
     ]
     elements = _element_groups(base, deck, nodes, "residual internal GRIDs")
     references = _reference_groups(base, deck, nodes, "residual internal GRIDs")
     for (kind, ident) in sorted(elements):
-        if kind != "GRID":
-            raise RuntimeError("residual GRID cleanup received an inconsistent key")
+        if kind != node_kind:
+            raise RuntimeError(
+                "residual node cleanup received an inconsistent key"
+            )
         if elements[(kind, ident)] or references[(kind, ident)]:
             raise RuntimeError(
                 f"residual GRID {ident} gained a reference and will not be deleted"
@@ -1097,10 +1159,11 @@ def readback(state, base, mesh, constants, prepared, *, cleanup_orphans=True):
 
     before_grids = set(prepared["membership"]["grid_by_id"])
     after_rows = audit["after_rows"]
+    node_kind = native._node_kind(deck)
     missing_boundary = sorted(
         ident
         for ident in prepared["classification"]["boundary_grid_ids"]
-        if ("GRID", ident) not in after_rows
+        if (node_kind, ident) not in after_rows
     )
     if missing_boundary:
         raise RuntimeError("Map Block rework removed a protected boundary/common GRID")
@@ -1114,6 +1177,7 @@ def readback(state, base, mesh, constants, prepared, *, cleanup_orphans=True):
     guards._same_context(state, deck, prepared["context"])
     return {
         "ok": True,
+        "entity_types": prepared["entity_types"],
         "scope_verified": True,
         "cad_verified": True,
         "public_boundary_verified": True,
@@ -1126,6 +1190,8 @@ def readback(state, base, mesh, constants, prepared, *, cleanup_orphans=True):
         "seeds_modified": False,
         "solid_mesh_removed": True,
         "removed_solid_ids": audit["removed_solid_ids"],
+        "removed_node_ids": audit["removed_grid_ids"],
+        "removed_node_count": len(audit["removed_grid_ids"]),
         "removed_grid_ids": audit["removed_grid_ids"],
         "removed_grid_count": len(audit["removed_grid_ids"]),
         "removed_solid_count": len(audit["removed_solid_ids"]),

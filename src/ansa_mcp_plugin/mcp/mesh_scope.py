@@ -41,12 +41,13 @@ def register(server, submit):
         entity_ids: EntityIds,
         ttl_seconds: TTL = 300,
     ) -> Annotated[CallToolResult, ToolResult]:
-        """只读读取当前NASTRAN显式网格关系并返回scope_sha256；后续冻结须使用同一deck/type/IDs的指纹。
+        """只读读取 NASTRAN、ABAQUS 或 LS-DYNA 的显式网格关系并返回 scope_sha256。
 
         SHELL 和 SOLID 的 ID 属于有限元（FE）层；FACE、CONS 和 VOLUME 的 ID 属于 CAD 拓扑层，不能互换。
         FACE 通过原生 Macro 表达面范围，Macro 边界可引用 CONS；同一 CONS 可以由多个 FACE Macro 共享，
         因此共享边界仍是同一个拓扑实体，不应重复解释为多个 FACE。所有 ID 均是 entity_type 对应的原生实体 ID。
         展开完整根Macro及一层CONS邻域，返回freeze_targets、冻结状态、FE/节点及Volume归属；不实例化种子。
+        LS-DYNA 入参仍用 SHELL/SOLID，原生引用返回 ELEMENT_SHELL/ELEMENT_SOLID。
         大结果使用既有mesh_evidence_page分页，缺失状态不当作未冻结。
         """
         return submit(
@@ -71,14 +72,14 @@ def register(server, submit):
         backup_path: BackupPath,
         ttl_seconds: TTL = 300,
     ) -> Annotated[CallToolResult, ToolResult]:
-        """按新鲜指纹冻结/解冻当前NASTRAN显式范围；实际变化前验证新的backup_path备份及独立回读。
+        """按新鲜指纹冻结或解冻 NASTRAN、ABAQUS 或 LS-DYNA 的显式范围。
 
         SHELL 和 SOLID 的 ID 属于有限元（FE）层；FACE 的 ID 属于 CAD 拓扑层，并按其原生 Macro 范围处理。
         Macro 边界可以共享同一 CONS；共享 CONS 是拓扑连接关系，不会把 CONS ID 当成 FE 单元或 FACE ID。
         expected_scope_sha256 必须来自同一 deck、entity_type 和 entity_ids 清单的 mesh_scope_read 结果。
         FACE操作修改回读freeze_targets中的Macro代表FACE标志；freeze_effects列完整Macro及周界的影响范围。
         CONS的原始Frozen字段与由Macro形成的有效保护分别回读；不修改范围外Macro或CONS原始标志。
-        目标已达请求状态则no_op且不创建备份。失败保留possible_effects/recovery_required，不自动重放。
+        变化前验证新备份，写后独立回读。目标已达请求状态则 no_op 且不创建备份。
         """
         return submit(
             "mesh_freeze",

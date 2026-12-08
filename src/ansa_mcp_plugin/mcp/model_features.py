@@ -160,7 +160,7 @@ def register(server, submit):
         part_ids: PartIds,
         ttl_seconds: TTL = 300,
     ) -> Annotated[CallToolResult, ToolResult]:
-        """只读查询当前 NASTRAN 显式 Part 的原始 Features Status、Feature 数量与类型计数。
+        """只读查询当前 deck 显式 Part 的原始 Features Status、Feature 数量与类型计数。
 
         part_ids 为 1–100 个唯一 ANSAPART ID，不支持 all/visible；不识别、不更新模型。
         区分未识别、Recognized 但零 Feature、原生读取失败；失败数量为 null，不当作零。
@@ -190,7 +190,7 @@ def register(server, submit):
         include_contents: Annotated[bool, Field(strict=True)] = False,
         expected_snapshot_sha256: SnapshotSha256 | None = None,
     ) -> Annotated[CallToolResult, ToolResult]:
-        """只读列出当前 NASTRAN 显式 Part 已有 Feature，保留类型加 ID 和 Part 归属。
+        """只读列出当前 deck 显式 Part 已有 Feature，保留类型、ID 和 Part 归属。
 
         fields=None 读取存在的常用卡片字段；fields=[] 仅标识与可用字段名。
         feature_types 按原生类型名原值筛选；缺失字段、读取错误和不完整集合分别披露。
@@ -251,7 +251,7 @@ def register(server, submit):
         modelling: ModellingMode | None = None,
         input_kind: RecognitionInputKind = "cad",
     ) -> Annotated[CallToolResult, ToolResult]:
-        """受控规划或应用当前 NASTRAN 显式 Part 的原生特征识别。
+        """受控规划或应用 NASTRAN、ABAQUS 或 LS-DYNA 显式 Part 的原生特征识别。
 
         action=plan 默认执行只读识别计划，用于核对所选类型、阈值和计划 SHA；不得携带
         expected_plan_sha256 或 backup_path。action=apply 必须同时携带计划 SHA 和新备份路径，
@@ -262,7 +262,7 @@ def register(server, submit):
         前三个兼容类别；其他类别必须显式指定 Shell 或 Solid，类别须符合所选模式。
         所选类别要求共享映射中的完整参数组并禁止多余参数，无参数类别可使用 parameters={}。
 
-        默认识别 NASTRAN CAD Part。Shell 模式仅选 RIB 2D 时，可显式指定 input_kind=shell_mesh
+        默认识别 CAD Part。Shell 模式仅选 RIB 2D 时，可显式指定 input_kind=shell_mesh
         识别只含壳单元且无 CAD FACE 的 Part。保持已有 FE 周界锁定，ANSA 可新建所选范围内的
         FE 周界。FASTENER 依赖 Design Manager（DM）连接，公开端到端验收暂缓。应用会恢复临时识别配置；超时或断线后先查询原
         operation_id，不更换键重放。缺失或无效的跨字段组合会直接拒绝，不提交识别任务。

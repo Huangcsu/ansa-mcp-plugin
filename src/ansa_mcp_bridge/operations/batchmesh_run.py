@@ -11,6 +11,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from ..deck_adapter import mesh_cards
 from . import batchmesh_session as session_params
 from . import entity_catalog as catalog
 from . import inspection
@@ -1368,7 +1369,7 @@ def _apply_prepared(
 
         try:
             after = _model_snapshot(base, mesh, clean["deck"], clean["part_ids"])
-            node_type = "GRID" if clean["deck"] == constants.NASTRAN else "NODE"
+            node_type = mesh_cards(clean["deck"], constants).node_type
             audit = _scope_audit(
                 prepared["model"],
                 after,

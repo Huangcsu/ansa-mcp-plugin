@@ -66,11 +66,12 @@ ANSA API、GUI 和模型探测均在所属 ANSA 主线程执行，通信线程�
 
 ## 求解器无关的几何与网格核心
 
-共用几何／拓扑逻辑与 deck 适配分层维护：
+Geometry、Surface Mesh 和 Volume Mesh 的通用流程按几何范围、网格类型、算法和参数定义，共用 ANSA 原生操作。调用方从当前模型绑定取得 deck，用户无需为通用网格流程另选求解器。本阶段一般写入及 FE 卡片适配覆盖 NASTRAN、ABAQUS、LS-DYNA，各工具的可用范围以契约为准。
 
 - 几何身份、分块关系、整数边分段、源／目标／侧壁对应和格点拓扑可按一致的输入输出契约复用。
 - 实体类型、卡片字段、属性与材料引用、单元公式和阶次、导入导出格式属于 deck 适配。
 - 质量算法、阈值、时间步和分析要求按目标 deck 与项目准则核对，不随几何逻辑自动共用。
+- 用代表性夹具验收三个功能域的共用流程。涉及具体 deck 的实体、属性或结果回读差异时，对受影响的适配做定向验证。
 - 扩展 deck 时核实实际差异，不能通过删除执行门禁代替适配；分别记录 ANSA 原生能力、MCP 可调用能力和已验收范围。
 
 共同模型基础与跨求解器互操作的产品背景见 [ANSA 产品资料](https://www.beta-cae.com/ansa.htm)、[Cadence ANSA 产品页](https://www.cadence.com/en_US/home/tools/engineering-simulation/ansa-preprocessor.html)及[官方手册概览](https://www.beta-cae.com/brochure/ansa_brochure.pdf)。各工具当前支持范围仍以仓库契约为准。

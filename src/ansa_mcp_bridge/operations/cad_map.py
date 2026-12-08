@@ -47,7 +47,8 @@ def _snapshot(state,base,deck):
         reference=row['entity'];entity=features._entity(base,deck,reference['type'],reference['id'])
         raw=guards._read_full_card(base,deck,entity,reference,'CAD Map protected card',omit_derived=False)
         row.update(raw);row.pop('ignored_derived_fields',None)
-    by_id={row['entity']['id']:row for row in result['entities'] if row['entity']['type']=='GRID'}
+    node_kind = native._node_kind(deck)
+    by_id={row['entity']['id']:row for row in result['entities'] if row['entity']['type']==node_kind}
     for row in result['grids']:
         row['card']={k:copy.deepcopy(by_id[row['id']][k]) for k in ('entity','card_fields','fields')}
     if len(guards._encoded(result))>8*1024*1024:raise ValueError('CAD Map model snapshot exceeds 8 MiB')
@@ -106,7 +107,7 @@ def _read_faces(base,mesh,constants,clean,seed):
             points={r['id']:r['xyz'] for r in by_id[side['cons_id']]['hot_points']}
             side['start_xyz'],side['end_xyz']=points[side['start']],points[side['end']]
         faces.append({'face_id':ident,'snapshot':row,'shell_ids':ids,'sides':sides})
-    boundary=native.capture_source(base,constants,deck,sorted(used))
+    boundary=native.capture_source(base,constants,deck,sorted(used),allow_structured_decks=True)
     index=_SpatialIndex(TOLERANCE)
     for node in boundary['nodes']:index.add_unique(tuple(node['xyz']),node['id'],'CAD boundary nodes')
     for face in faces:
@@ -118,14 +119,17 @@ def _read_faces(base,mesh,constants,clean,seed):
 
 def preflight(state,base,mesh,constants,params):
     state.assert_main();clean=normalize({k:params[k] for k in _PARAMS})
-    deck=inspection._deck(base,clean);native._check_nastran(constants,deck)
+    deck=inspection._deck(base,clean)
+    native._check_structured_deck(constants,deck)
+    cards=native.mesh_cards(deck,constants)
     if not callable(getattr(mesh,'VolumesMap',None)) or not callable(getattr(base,'CalcElementMass',None)):
         raise NotImplementedError('native VolumesMap and CalcElementMass are required')
     context=guards._execution_context(state,deck)
     # The first contract accepts one unfilled domain; existing solids need overlap handling.
-    if seeds._collect(base,deck,None,'SOLID') or seeds._collect(base,deck,None,'VOLUME'):
+    if seeds._collect(base,deck,None,cards.solid_type) or seeds._collect(base,deck,None,'VOLUME'):
         raise ValueError('first CAD Map contract requires a model without existing SOLID/VOLUME')
-    witness,_=features._witness(state,base,deck,{'face_ids':clean['face_ids'],'curve_ids':[]},{'scoped_export_calls':0})
+    witness,_=features._witness(state,base,deck,{'face_ids':clean['face_ids'],'curve_ids':[]},
+                                {'scoped_export_calls':0},all_active_decks=True)
     topology=plan_translation(witness,clean['source_face_id'],clean['target_face_id'],clean['direction'],clean['distance'],TOLERANCE)
     geometry=capture_geometry(state,base,deck,witness,topology)
     if geometry['status']!='verified_at_export_precision':
@@ -137,7 +141,11 @@ def preflight(state,base,mesh,constants,params):
     output_fields=seeds._card(base,deck,output_part)['fields']
     if output_fields.get('Is Empty')!='YES' or output_fields.get('Freeze')!='NO' or output_fields.get('Is Group')!='NO':
         raise ValueError('output Part must be empty, unfrozen and not a group')
-    prop,property_evidence=native._psolid_preflight(base,deck,clean['property_id'])
+    if cards.solid_property == 'PSOLID':
+        prop,property_evidence=native._psolid_preflight(base,deck,clean['property_id'])
+    else:
+        from .map_block_inspection import property_preflight
+        prop,property_evidence=property_preflight(base,deck,clean['property_id'])
     cons_ids=sorted(r['id'] for r in witness['boundaries'])
     seed=seeds.capture(state,base,deck,clean['face_ids'],cons_ids)
     if seed['geometry_witness']['source_snapshot_sha256']!=witness['source_snapshot_sha256']:
@@ -204,12 +212,16 @@ def _close_number(actual,expected,label):
 
 def _part_derived(base,deck,part,output,prop_evidence):
     """Recompute the permitted output-Part summaries from its explicit new solids."""
+    from .part_aggregates import MASS_FIELDS, PRODUCTS_OF_INERTIA
+
+    cards=native.mesh_cards(deck)
     fields=seeds._card(base,deck,part)['fields']
-    solids=[features._entity(base,deck,'SOLID',r['id']) for r in output['elements']]
+    solids=[features._entity(base,deck,cards.solid_type,r['id']) for r in output['elements']]
     mass=base.CalcElementMass(solids,deck=deck)
     if type(mass) not in (list,tuple) or len(mass)!=22:raise RuntimeError('explicit SOLID mass readback unavailable')
-    computed={name:features._number(v,'mass property') for name,v in zip(
-        ('Mass','COG x','COG y','COG z','Ixx','Iyy','Izz','Ixy','Ixz','Iyz'),mass[:10])}
+    computed={name:features._number(value,'mass property') *
+              (cards.product_of_inertia_sign if name in PRODUCTS_OF_INERTIA else 1)
+              for name,value in zip(MASS_FIELDS,mass)}
     points=[n['xyz'] for n in output['nodes']]
     lower=[min(p[i] for p in points) for i in range(3)];upper=[max(p[i] for p in points) for i in range(3)]
     sizes=[upper[i]-lower[i] for i in range(3)]
@@ -217,14 +229,17 @@ def _part_derived(base,deck,part,output,prop_evidence):
                      **dict(zip(('Size x','Size y','Size z'),sizes)),'Size min':min(sizes),'Size max':max(sizes),
                      'Diagonal':math.hypot(*sizes),'Area':0.})
     for name,value in computed.items():_close_number(fields.get(name),value,'output Part '+name)
-    prop,mat=prop_evidence['psolid']['fields'],prop_evidence['mat1']['fields']
+    if cards.solid_property == 'PSOLID':
+        prop,mat=prop_evidence['psolid']['fields'],prop_evidence['mat1']['fields']
+    else:
+        prop,mat=prop_evidence['property']['fields'],prop_evidence['material']['fields']
     pid,mid=prop['PID'],prop_evidence['material_id']
     expected={'PID':str(pid),'PIDs Number':1,'Thickness':'-','Material Name':mat['Name'],
               'Is Empty':'NO','Features Status':'Not Recognized'}
     for key,value in expected.items():
         if fields.get(key)!=value:raise RuntimeError('output Part '+key+' does not match new SOLID membership')
-    props=[{'Id':str(pid),'Name':prop['Name'],'Type':'PSOLID'}]
-    materials=[{str(pid):[{'Id':str(mid),'Name':mat['Name'],'Type':'MAT1'}]}]
+    props=[{'Id':str(pid),'Name':prop['Name'],'Type':cards.solid_property}]
+    materials=[{str(pid):[{'Id':str(mid),'Name':mat['Name'],'Type':cards.material_type}]}]
     if json.loads(fields.get('Properties Info',''))!=props or json.loads(fields.get('Materials Info',''))!=materials:
         raise RuntimeError('output Part property/material summary differs from protected cards')
     stamp=fields.get('Last Edit')
@@ -234,20 +249,24 @@ def _part_derived(base,deck,part,output,prop_evidence):
 
 def readback(state,base,mesh,constants,prepared,returned):
     clean=prepared['clean'];deck=clean['deck'];guards._same_context(state,deck,prepared['context'])
+    cards=native.mesh_cards(deck,constants)
     after=_snapshot(state,base,deck);old,new=native._scope_map(prepared['before']),native._scope_map(after)
     if old.keys()-new.keys():raise RuntimeError('Map removed original entities')
     added=new.keys()-old.keys()
-    if any(k not in ('GRID','SOLID','VOLUME') for k,_ in added):raise RuntimeError('Map created unexpected entity types')
-    solid_ids=sorted(i for k,i in added if k=='SOLID');grid_ids=sorted(i for k,i in added if k=='GRID')
+    if any(k not in (cards.node_type,cards.solid_type,'VOLUME') for k,_ in added):
+        raise RuntimeError('Map created unexpected entity types')
+    solid_ids=sorted(i for k,i in added if k==cards.solid_type)
+    grid_ids=sorted(i for k,i in added if k==cards.node_type)
     volume_ids=sorted(i for k,i in added if k=='VOLUME')
     if len(volume_ids)!=1 or type(returned) not in (list,tuple) or len(returned)!=1:
         raise RuntimeError('VolumesMap did not return exactly one new VOLUME')
     if returned[0].ansa_type(deck)!='VOLUME' or returned[0]._id!=volume_ids[0]:raise RuntimeError('returned VOLUME differs from independently observed addition')
-    output=native.capture_mesh(base,constants,deck,solid_ids)
+    output=native.capture_mesh(base,constants,deck,solid_ids,allow_structured_decks=True)
     verification=verify_translation(prepared['source'],output,clean['direction'],clean['distance'],clean['steps'],TOLERANCE)
     _close_number(verification['total_volume'],prepared['topology']['expected_volume'],'total swept volume')
     if any(r['property_id']!=clean['property_id'] for r in output['elements']):raise RuntimeError('new SOLID property mismatch')
-    if any(new[('SOLID',i)].get('part_id')!=clean['output_part_id'] for i in solid_ids):raise RuntimeError('new SOLID output Part mismatch')
+    if any(new[(cards.solid_type,i)].get('part_id')!=clean['output_part_id'] for i in solid_ids):
+        raise RuntimeError('new SOLID output Part mismatch')
     if not set(grid_ids)<={r['id'] for r in output['nodes']}:raise RuntimeError('new GRID is outside generated SOLID mesh')
     from .mapped_surface import _check_new_grids
     _check_new_grids(base,deck,grid_ids)
@@ -260,11 +279,11 @@ def readback(state,base,mesh,constants,prepared,returned):
             before_count=native._volume_count(a['fields'].pop('Num. Volumes'))
             after_count=native._volume_count(b['fields'].pop('Num. Volumes'))
             if before_count!=0 or after_count!=1:raise RuntimeError('CAD FACE volume membership count mismatch')
-        if key==('PSOLID',clean['property_id']):
+        if key==(cards.solid_property,clean['property_id']):
             for name in left['card_fields']:
                 if guards._field_key(name)=='numelem':
                     if native._volume_count(a['fields'].pop(name))!=0 or native._volume_count(b['fields'].pop(name))!=len(solid_ids):
-                        raise RuntimeError('target PSOLID element count differs from complete new SOLID inventory')
+                        raise RuntimeError('target solid property element count differs from complete new SOLID inventory')
         if a!=b:raise RuntimeError('Map changed a protected original entity: '+str(key))
     old_grids={r['id']:r for r in prepared['before']['grids']};new_grids={r['id']:r for r in after['grids']}
     if any(row!=new_grids.get(i) for i,row in old_grids.items()):raise RuntimeError('Map changed existing GRID cards')
@@ -316,7 +335,9 @@ def apply_prepared(state,base,mesh,constants,params,prepared):
         result.update(error=type(exc).__name__+': '+str(exc),recovery_required=result['possible_effects'])
         try:
             after=_snapshot(state,base,clean['deck']);added=native._scope_map(after).keys()-native._scope_map(prepared['before']).keys()
-            result.update(new_solid_ids=sorted(i for k,i in added if k=='SOLID'),
-                          new_grid_ids=sorted(i for k,i in added if k=='GRID'),new_volume_ids=sorted(i for k,i in added if k=='VOLUME'))
+            cards=native.mesh_cards(clean['deck'],constants)
+            result.update(new_solid_ids=sorted(i for k,i in added if k==cards.solid_type),
+                          new_grid_ids=sorted(i for k,i in added if k==cards.node_type),
+                          new_volume_ids=sorted(i for k,i in added if k=='VOLUME'))
         except Exception as read_error:result['observation_error']=str(read_error)
     return result

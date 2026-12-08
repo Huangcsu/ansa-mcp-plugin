@@ -153,7 +153,7 @@ def register(server, original_submit):
         including on curved macros. Include all faces sharing the selected CONS
         and supply target_length, element_type and a new absolute .ansa backup_path.
 
-        The current adapters are validated for NASTRAN millimeter models.
+        Accepts saved NASTRAN, ABAQUS and LS-DYNA millimeter models.
         """
         face_conditions = [face.model_dump(mode="json") for face in faces]
         if any(not face.expected_shell_ids for face in faces):
@@ -198,7 +198,7 @@ def register(server, original_submit):
                          expected_model: ExpectedModel, entities: ShellConditions,
                          deck: int | None = None,
                          ttl_seconds: TTL = 300) -> Annotated[CallToolResult, ToolResult]:
-        """Delete only the supplied SHELL entities; do not clean up nodes or geometry."""
+        """Delete explicitly conditioned shells in NASTRAN, ABAQUS or LS-DYNA. Node and CAD cleanup are disabled."""
         return submit("mesh_delete", {
             "entities": [entity.model_dump(mode="json") for entity in entities],
             "deck": deck,

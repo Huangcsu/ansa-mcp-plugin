@@ -5,6 +5,7 @@ from itertools import combinations
 import math
 import time
 
+from ..deck_adapter import is_set_type, mesh_cards
 from . import cons_seed, entity_catalog as catalog, geometry_features, inspection, mesh_scope, meshing, meshing_context
 from . import model_features, perimeter_edit, structured_boundary
 from . import structured_native as native, volume_meshing as guards
@@ -167,26 +168,30 @@ def _verify_shared_edges(base, deck, scope, mesh_data):
         raise RuntimeError("a common shell edge is not accounted for by shared CAD CONS")
 
 
-def _fe_keys(data):
-    return {("SHELL", ident) for ident in data["shell_ids"]} | {("GRID", ident) for ident in data["node_ids"]}
+def _fe_keys(data, deck, constants=None):
+    return surface_remesh._fe_keys(data, deck, constants)
 
 
-def _check_definitions(rows, records, data):
+def _check_definitions(rows, records, data, deck, constants=None):
+    cards = mesh_cards(deck, constants)
     for record in records:
         assignments = rows[("FACE", record["face_id"])]["assignments"]
         if assignments["__part__"] is None or assignments["__prop__"] is None:
             raise ValueError("target FACE requires explicit Part and shell property ownership")
         for shell in record["shells"]:
-            row = rows[("SHELL", shell["id"])]
-            surface_remesh._shell_definition(row)
+            row = rows[(cards.shell_type, shell["id"])]
+            surface_remesh._shell_definition(row, deck, constants)
             if row["part_id"] != assignments["__part__"] or shell["property_id"] != assignments["__prop__"]:
                 raise ValueError("SHELL Part or property differs from its source FACE")
     for ident in data["node_ids"]:
-        perimeter_edit._virtual_definition({"card": rows[("GRID", ident)]})
+        surface_remesh._shell_node_definition(
+            {"card": rows[(cards.node_type, ident)]}, deck, constants
+        )
 
 
-def _feature_witness(base, deck, rows, mesh_data, cad_support):
+def _feature_witness(base, deck, rows, mesh_data, cad_support, constants=None):
     """Protect native Feature membership, including references absent from its card."""
+    cards = mesh_cards(deck, constants)
     parts = [catalog._get_entity(base, deck, kind, ident)
              for kind, ident in sorted(rows) if kind == "ANSAPART"]
     handler = base.FeatureHandler([part for part, _ in parts])
@@ -194,7 +199,7 @@ def _feature_witness(base, deck, rows, mesh_data, cad_support):
     if any(row["query_status"] != "ok" or row["errors"] for row in statuses):
         raise ValueError("Feature membership inventory is incomplete")
     result, derived = {}, []
-    replaceable_fe = _fe_keys(mesh_data)
+    replaceable_fe = _fe_keys(mesh_data, deck, constants)
     macromesh = {row["face_id"]: set(row["shell_ids"]) for row in mesh_data["faces"]}
     for part_id, ref, entity in entries:
         key = (part_id, ref["type"], ref["id"])
@@ -204,12 +209,14 @@ def _feature_witness(base, deck, rows, mesh_data, cad_support):
         member_keys = {(value["type"], value["id"]) for _, value in members}
         attached = member_keys & replaceable_fe
         if attached:
-            if ref["type"] != "FILLET" or any(kind != "SHELL" for kind, _ in attached):
+            if ref["type"] != "FILLET" or any(kind != cards.shell_type for kind, _ in attached):
                 raise ValueError("Feature references replaceable SHELL or GRID: " + str(key))
             direct = {ident for kind, ident in member_keys if kind == "FACE"}
             if (not direct or not direct <= macromesh.keys()
                     or any(rows[("FACE", ident)]["assignments"]["__part__"] != part_id for ident in direct)
-                    or set().union(*(macromesh[ident] for ident in direct)) != {ident for kind, ident in member_keys if kind == "SHELL"}):
+                    or set().union(*(macromesh[ident] for ident in direct)) != {
+                        ident for kind, ident in member_keys if kind == cards.shell_type
+                    }):
                 raise ValueError("FILLET SHELL members are not its complete native CAD macro mesh")
             member_keys -= attached
         card = guards._read_full_card(base, deck, entity, ref, "Feature")
@@ -278,7 +285,8 @@ def _node_matching_tolerance(base):
 
 def _preflight(state, base, mesh, constants, clean):
     deck = clean["deck"]
-    native._check_nastran(constants, deck)
+    native._check_structured_deck(constants, deck)
+    cards = mesh_cards(deck, constants)
     context = guards._execution_context(state, deck)
     if base.GetLengthUnits() != "millimeter":
         raise ValueError("length remesh currently requires a model in millimeters")
@@ -296,31 +304,35 @@ def _preflight(state, base, mesh, constants, clean):
                 or not catalog._strict_equal(snap["fields"], condition["expected_fields"])):
             raise ValueError("complete FACE fields, Macro or SHELL conditions changed")
         handles.append(face)
-    records, _ = structured_boundary.capture_membership(base, mesh, constants, deck, clean["face_ids"])
+    records, _ = surface_remesh._capture_membership(
+        base, mesh, constants, deck, clean["face_ids"]
+    )
     mesh_data = _mesh_summaries(records)
     _check_interfaces(scope, mesh_data)
     length = clean["target_length"]
     estimate = 4 * sum(record["cad_area"] for record in records) / length / length
     if not math.isfinite(estimate) or estimate > _MAX_SHELLS:
         raise ValueError("requested size exceeds the 2000-SHELL reservation budget")
-    shell_keys = {("SHELL", i) for i in mesh_data["shell_ids"]}
+    shell_keys = {(cards.shell_type, i) for i in mesh_data["shell_ids"]}
     for node in scope["nodes"]:
         if any((ref["type"], ref["id"]) not in shell_keys for ref in node["attached_entities"]):
             raise ValueError("a target GRID is attached to an outside entity or boundary condition")
     snapshot = native._capture_scope(base, deck)
     rows = native._scope_map(snapshot)
-    _check_definitions(rows, records, mesh_data)
+    _check_definitions(rows, records, mesh_data, deck, constants)
     support = _cad_support(base, deck, scope["cons"])
-    replaceable_fe = _fe_keys(mesh_data)
-    features, derived = _feature_witness(base, deck, rows, mesh_data, support)
-    refs = surface_remesh._reference_index(base, deck, snapshot, replaceable_fe)
+    replaceable_fe = _fe_keys(mesh_data, deck, constants)
+    features, derived = _feature_witness(base, deck, rows, mesh_data, support, constants)
+    refs = surface_remesh._reference_index(
+        base, deck, snapshot, replaceable_fe, constants
+    )
     source_keys = {("FACE", ident) for ident in clean["face_ids"]}
     feature_keys = {(kind, ident) for _, kind, ident in features}
     for key, linked in refs.items():
         if key not in support | source_keys | feature_keys and key[0] != "ANSAPART" and support.intersection(linked):
             raise ValueError("protected entity references replaceable CAD perimeters or hot points: " + str(key))
     for key in refs:
-        if key[0] == "SET":
+        if is_set_type(key[0]):
             entity, _ = catalog._get_entity(base, deck, *key)
             for kind in ("CONS", "HOT POINT"):
                 if any((kind, ident) in support for ident in mesh_scope._collect(base, deck, entity, kind)):
@@ -373,9 +385,12 @@ def _stable_face(row):
 
 def _verify(state, base, mesh, calc, constants, clean, prepared, result):
     deck = clean["deck"]
+    cards = mesh_cards(deck, constants)
     guards._same_context(state, deck, prepared["context"])
     scope = _scope(state, base, mesh, constants, clean)
-    records, faces = structured_boundary.capture_membership(base, mesh, constants, deck, clean["face_ids"])
+    records, faces = surface_remesh._capture_membership(
+        base, mesh, constants, deck, clean["face_ids"]
+    )
     mesh_data = _mesh_summaries(records)
     result.update(result_shell_ids=mesh_data["shell_ids"], element_counts=mesh_data["element_counts"],
                   faces_after=mesh_data["faces"], shared_edges=[{"face_ids": list(pair), "count": len(edges)}
@@ -390,17 +405,19 @@ def _verify(state, base, mesh, calc, constants, clean, prepared, result):
     _verify_shared_edges(base, deck, scope, mesh_data)
     snapshot = native._capture_scope(base, deck)
     before, after = prepared["rows"], native._scope_map(snapshot)
-    _check_definitions(after, records, mesh_data)
+    _check_definitions(after, records, mesh_data, deck, constants)
     for ident in clean["face_ids"]:
         key = ("FACE", ident)
         if not catalog._strict_equal(_stable_face(before[key]), _stable_face(after[key])):
             raise RuntimeError(f"selected FACE {ident} identity, definition, bounds or orientation changed")
     support = _cad_support(base, deck, scope["cons"])
-    features, derived = _feature_witness(base, deck, after, mesh_data, support)
+    features, derived = _feature_witness(
+        base, deck, after, mesh_data, support, constants
+    )
     _verify_features(base, deck, prepared, features, scope, result)
     result["feature_derived_fields"] = {"before": prepared["feature_derived"], "after": derived}
-    old_changes = _fe_keys(prepared["mesh"]) | prepared["support"]
-    new_changes = _fe_keys(mesh_data) | support
+    old_changes = _fe_keys(prepared["mesh"], deck, constants) | prepared["support"]
+    new_changes = _fe_keys(mesh_data, deck, constants) | support
     stable = before.keys() - old_changes
     ignored_faces = {("FACE", ident) for ident in clean["face_ids"]}
     feature_keys = {(kind, ident) for _, kind, ident in features}
@@ -469,7 +486,9 @@ def apply(state, base, mesh, calc, constants, params):
         if (native._capture_scope(base, clean["deck"]) != prepared["snapshot"]
                 or _scope(state, base, mesh, constants, clean)["scope_sha256"] != prepared["scope"]["scope_sha256"]):
             raise RuntimeError("model or relationships changed during backup")
-        if _feature_witness(base, clean["deck"], prepared["rows"], prepared["mesh"], prepared["support"])[0] != prepared["features"]:
+        if _feature_witness(
+                base, clean["deck"], prepared["rows"], prepared["mesh"],
+                prepared["support"], constants)[0] != prepared["features"]:
             raise RuntimeError("Feature membership changed during backup")
         result["timings_ms"]["backup"] = (time.monotonic() - phase) * 1000
         phase = time.monotonic()

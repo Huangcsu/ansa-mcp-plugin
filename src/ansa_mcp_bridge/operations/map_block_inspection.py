@@ -5,6 +5,7 @@ observations. None of them alone authorizes a subsequent meshing operation.
 """
 from collections import Counter
 
+from ..deck_adapter import mesh_cards
 from . import entity_catalog as catalog, geometry_features as features, inspection
 from . import structured_boundary, structured_native as native, volume_meshing as guards
 
@@ -18,9 +19,138 @@ def _references(base, deck, values, label, maximum):
     return sorted(r["id"] for r in result)
 
 
+def property_preflight(base, deck, property_id):
+    """Read one solid property and its material without assuming a deck card."""
+    prop_id = native._positive_int(property_id, "property_id")
+    cards = mesh_cards(deck)
+    property_kind, material_kind, density_field = cards.solid_property, cards.material_type, cards.density_field
+    if property_kind == "PSOLID":
+        prop, evidence = native._psolid_preflight(base, deck, prop_id)
+        density = features._number(
+            evidence["mat1"]["fields"].get(density_field), f"target {material_kind} {density_field}"
+        )
+        return prop, {
+            **evidence,
+            "property": evidence["psolid"],
+            "material": evidence["mat1"],
+            "property_kind": property_kind,
+            "material_kind": material_kind,
+            "density": density,
+            "density_field": density_field,
+        }
+
+    prop, property_row = native._property_entity(
+        base, deck, property_kind, prop_id, ("PID", "MID")
+    )
+    fields = property_row["fields"]
+    if fields.get("PID") != prop_id:
+        raise RuntimeError(
+            f"{property_kind} {prop_id} card PID does not match its identity"
+        )
+    if "DEFINED" in fields and str(fields["DEFINED"]).casefold() != "yes":
+        raise ValueError(f"{property_kind} {prop_id} must be defined")
+    material_id = native._positive_int(fields["MID"], f"{property_kind} {prop_id} MID")
+    _material, material_row = native._property_entity(
+        base, deck, material_kind, material_id, ("MID", density_field)
+    )
+    material_fields = material_row["fields"]
+    if material_fields.get("MID") != material_id:
+        raise RuntimeError(
+            f"{material_kind} {material_id} card MID does not match its identity"
+        )
+    if (
+        density_field == "DENS"
+        and "*DENSITY" in material_fields
+        and str(material_fields["*DENSITY"]).casefold() != "yes"
+    ):
+        raise ValueError(f"{material_kind} {material_id} has no explicit density")
+    density = features._number(
+        material_fields.get(density_field), f"target {material_kind} {density_field}"
+    )
+    return prop, {
+        "property": property_row,
+        "material": material_row,
+        "material_id": material_id,
+        "property_kind": property_kind,
+        "material_kind": material_kind,
+        "density": density,
+        "density_field": density_field,
+    }
+
+
+def _native_membership(base, mesh, deck, face_ids, maximum):
+    records = []
+    face_entities = {}
+    shell_total = 0
+    for face_id in face_ids:
+        face, _reference = catalog._get_entity(base, deck, "FACE", face_id)
+        face_entities[face_id] = face
+        macro = base.GetFaceMacro(face)
+        if macro is None:
+            raise RuntimeError(f"FACE {face_id} has no readable macro")
+        macro_reference = catalog._entity_reference(base, deck, macro, "FACE")
+        raw_faces = base.GetFacesOfMacros([macro])
+        if type(raw_faces) not in (list, tuple):
+            raise RuntimeError("GetFacesOfMacros did not return an entity list")
+        macro_face_ids = sorted(
+            catalog._entity_reference(base, deck, entity, "FACE")["id"]
+            for entity in raw_faces
+        )
+        if face_id not in macro_face_ids or macro_reference["id"] not in macro_face_ids:
+            raise RuntimeError("CAD FACE and macro membership identity could not be verified")
+        shells = mesh.GetMacroShells([macro])
+        if type(shells) is int and shells == 0:
+            shells = []
+        if type(shells) not in (list, tuple):
+            raise RuntimeError("GetMacroShells did not return an entity list")
+        shell_kind = native._shell_kind(deck)
+        shell_ids = sorted(
+            catalog._entity_reference(base, deck, entity, shell_kind)["id"]
+            for entity in shells
+        )
+        shell_total += len(shell_ids)
+        if shell_total > maximum:
+            raise ValueError(f"CAD membership exceeds {maximum} SHELL occurrences")
+        unique_face = macro_face_ids == [face_id]
+        shell_rows = (
+            native._read_elements(
+                base, deck, "SHELL", shell_ids, {"CQUAD4", "CTRIA3"}
+            )
+            if unique_face else []
+        )
+        area = native._finite(base.GetFaceArea(face), f"FACE {face_id} CAD area")
+        if area <= 0:
+            raise RuntimeError(f"FACE {face_id} CAD area is unavailable or nonpositive")
+        records.append({
+            "face_id": face_id,
+            "macro_face_ids": macro_face_ids,
+            "macro_id": macro_reference["id"],
+            "macro_shell_ids": shell_ids,
+            "shells": shell_rows,
+            "declared_shell_count": len(shell_ids),
+            "shell_count_origin": "complete_GetMacroShells_return",
+            "cad_area": area,
+            "area_is_continuous_CAD_certificate": False,
+            "membership_complete": unique_face and bool(shell_ids),
+            "membership_origin": (
+                "native_GetMacroShells_single_FACE"
+                if unique_face else "ambiguous_multi_FACE_macro"
+            ),
+        })
+    return records, face_entities
+
+
+def membership(base, mesh, constants, deck, face_ids):
+    if native._node_kind(deck) == "GRID":
+        return structured_boundary.capture_membership(
+            base, mesh, constants, deck, face_ids
+        )
+    return _native_membership(base, mesh, deck, face_ids, 5000)
+
+
 def capture(state, base, mesh, constants, deck, volume_ids):
     state.assert_main()
-    native._check_nastran(constants, deck)
+    native._check_structured_deck(constants, deck)
     ids = sorted(native._id_list(volume_ids, "volume_ids", 20))
     if base.CurrentDeck() != deck:
         raise ValueError("requested deck must be active")
@@ -56,24 +186,25 @@ def capture(state, base, mesh, constants, deck, volume_ids):
                         "face_ids": faces, "caps": caps, "caps_match_complete_boundary": bool(complete),
                         "native_mapping_status": status, "usable_for_mutation": False})
     face_ids = sorted(all_faces)
-    membership, _ = structured_boundary.capture_membership(base, mesh, constants, deck, face_ids)
+    membership_rows, _ = membership(base, mesh, constants, deck, face_ids)
     # Include every macro member in the fingerprint even when per-FACE attribution
     # is ambiguous. Never assign a multi-FACE macro's SHELLs to each FACE.
-    shell_ids = sorted({i for row in membership for i in row["macro_shell_ids"]})
+    shell_ids = sorted({i for row in membership_rows for i in row["macro_shell_ids"]})
     if len(shell_ids) > 5000:
         raise ValueError("Map Block inspection exceeds 5000 boundary SHELLs")
     elements = native._read_elements(base, deck, "SHELL", shell_ids, {"CQUAD4", "CTRIA3"})
     node_ids = sorted({i for row in elements for i in row["nodes"]})
     if len(node_ids) > 10000:
-        raise ValueError("Map Block inspection exceeds 10000 boundary GRID")
+        raise ValueError("Map Block inspection exceeds 10000 boundary nodes")
     nodes = native._read_grids(base, deck, node_ids)
-    by_face = {row["face_id"]: row for row in membership}
+    by_face = {row["face_id"]: row for row in membership_rows}
     for row in volumes:
         row["face_mesh_membership_complete"] = all(by_face[i]["membership_complete"] for i in row["face_ids"])
         row["surface_shell_ids"] = sorted({i for f in row["face_ids"] for i in by_face[f]["macro_shell_ids"]})
-    witness, _ = features._witness(state, base, deck, {"face_ids": face_ids, "curve_ids": []}, {"scoped_export_calls": 0}, face_limit=100)
+    witness, _ = features._witness(state, base, deck, {"face_ids": face_ids, "curve_ids": []},
+                                  {"scoped_export_calls": 0}, face_limit=100, all_active_decks=True)
     body = {"deck": deck, "volume_ids": ids, "feature_context": features._context(state, base, deck),
-            "volumes": volumes, "face_membership": membership,
+            "volumes": volumes, "face_membership": membership_rows,
             "surface_mesh": {"nodes": nodes, "elements": elements}, "cad_witness": witness}
     if len(guards._encoded(body)) > 8*1024*1024:
         raise ValueError("Map Block inspection exceeds 8 MiB evidence budget")
@@ -87,7 +218,7 @@ def capture(state, base, mesh, constants, deck, volume_ids):
             "limitations": ["native Ready to Mesh is an ANSA state, not independent CAD/FE coverage or mesh-quality acceptance",
                             "no SOLID generation, CAD splitting, node projection or quality repair is performed",
                             "full mesh connectivity, coordinates and CAD source are rebound on every evidence page",
-                            "only saved NASTRAN millimeter FACE-defined Map Block volumes are supported"]}
+                            "only saved NASTRAN/ABAQUS/LS-DYNA FACE-defined Map Block volumes are supported by the linear single-block contract"]}
 
 
 def validate_report(state, base, mesh, constants, deck, kind, result):

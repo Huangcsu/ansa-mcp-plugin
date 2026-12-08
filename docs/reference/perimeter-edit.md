@@ -15,7 +15,7 @@
 | `length` | `expected_scope_sha256`、`cons_ids`、正`target_length` | 调用原生定长并回读`Elem.Length`、实际分段数及节点；长度是目标值，端点和曲率约束下实际段长由原生离散决定 |
 | `align` | `expected_scope_sha256`、`source_cons_id`、`source_start_hot_point_id`、`targets=[{cons_id,start_hot_point_id}]` | 将参考边的节点数量和归一化位置对齐到目标边；端点方向必须显式声明，参考边保持不变 |
 
-`count`为严格整数1—10000，`nodes`至少为2。首版支持当前激活的毫米制NASTRAN、已保存模型、1—20个FACE、合计最多32条目标/参考CONS（对齐最多31条目标）。仅支持有两个原生HOT POINT端点的一阶开放CONS；闭环、FE Perimeter和Hexa Box Edge尚未开放。`number/length`要求目标为`LINEAR`分布；对齐首版要求平行、同向的端点对和直线节点分布，不宣称曲线链、任意偏置生成或自动方向匹配。
+`count` 为 1–10000 的严格整数，`nodes` 至少为 2。支持已保存的 NASTRAN、ABAQUS 和 LS-DYNA 毫米模型。范围为 1–20 个 FACE，最多 32 条目标与参考 CONS。对齐最多 31 条目标，只接受有两个原生 HOT POINT 端点的一阶开放 CONS。`number/length` 要求目标为 `LINEAR` 分布。对齐需要平行、同向的端点对和直线节点分布。
 
 ## 已有网格和保护范围
 

@@ -1,4 +1,4 @@
-"""Controlled NASTRAN visibility operations for FACE and SHELL entities."""
+"""Controlled visibility operations for FACE and native shell entities."""
 
 import json
 import math
@@ -11,6 +11,7 @@ from .inspection import (
     _params,
     _require_api,
 )
+from ..deck_adapter import mesh_cards
 
 
 _MONITORED_TYPES = ("FACE", "SHELL")
@@ -19,19 +20,16 @@ _MAX_SELECTED_ENTITIES = 200
 _VISIBILITY_ACTIONS = {"show_only", "show_also", "hide"}
 
 
-def _check_nastran_deck(deck, requested_deck):
+def _check_visibility_deck(deck, requested_deck):
     if type(deck) is not int or type(requested_deck) is not int:
         raise ValueError("deck must be an integer")
     if deck != requested_deck:
         raise ValueError("deck does not match the requested deck")
 
-    from ansa import constants
-
-    nastran = getattr(constants, "NASTRAN", None)
-    if nastran is None or deck != nastran:
-        raise CapabilityUnavailableError(
-            "capability unavailable: visibility is supported only for the NASTRAN deck"
-        )
+    try:
+        return mesh_cards(deck)
+    except ValueError as exc:
+        raise CapabilityUnavailableError(f"capability unavailable: {exc}") from exc
 
 
 def _entity_ids(base, deck, entity_type, entities, label):
@@ -77,13 +75,15 @@ def _snapshot_type(base, deck, entity_type, remaining):
 
 
 def _read_snapshot(base, deck):
+    shell_type = mesh_cards(deck).shell_type
     data = {"ids": {}, "visible_ids": {}}
     errors = {}
     total = 0
     for entity_type in _MONITORED_TYPES:
         try:
             item = _snapshot_type(
-                base, deck, entity_type, _MAX_SNAPSHOT_ENTITIES - total
+                base, deck, shell_type if entity_type == "SHELL" else entity_type,
+                _MAX_SNAPSHOT_ENTITIES - total
             )
         except Exception as exc:
             errors[entity_type] = f"{type(exc).__name__}: {exc}"
@@ -126,7 +126,7 @@ def _snapshot_payload(deck, data, *, partial=False, errors=None):
 def snapshot_base(base, deck, params):
     """Return a complete read-only visibility snapshot for FACE and SHELL."""
     params = _params(params, ("deck",))
-    _check_nastran_deck(deck, params["deck"])
+    _check_visibility_deck(deck, params["deck"])
     data = _complete_snapshot(base, deck)
     result = _snapshot_payload(deck, data)
     result["read_only"] = True
@@ -257,7 +257,7 @@ def _effect_errors(action, entity_type, ids, before, after):
 def execute_base(base, deck, params):
     """Execute and independently read back a controlled visibility operation."""
     params, action, entity_type, ids, expected, option = _validate_action_params(params)
-    _check_nastran_deck(deck, params["deck"])
+    cards = _check_visibility_deck(deck, params["deck"])
 
     if action == "show_only":
         api_name, expected_code = "Or", 1
@@ -274,7 +274,8 @@ def execute_base(base, deck, params):
     entities = []
     if action in _VISIBILITY_ACTIONS:
         for entity_id in ids:
-            entity, _ = _get_entity(base, deck, entity_type, entity_id)
+            native_type = cards.shell_type if entity_type == "SHELL" else entity_type
+            entity, _ = _get_entity(base, deck, native_type, entity_id)
             entities.append(entity)
 
     before_data = _complete_snapshot(base, deck)

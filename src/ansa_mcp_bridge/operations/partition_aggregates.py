@@ -8,7 +8,8 @@ FIELDS = ('Mass', 'COG x', 'COG y', 'COG z', 'Area')
 
 def capture(base, deck, snapshot, part_id):
     rows = native._scope_map(snapshot); part_row = rows[('ANSAPART', part_id)]
-    if any(kind in ('SHELL','SOLID','VOLUME') and row.get('part_id') == part_id for (kind,_),row in rows.items()):
+    fe_types = {native._shell_kind(deck), native._solid_kind(deck), 'VOLUME'}
+    if any(kind in fe_types and row.get('part_id') == part_id for (kind,_),row in rows.items()):
         raise ValueError('internal-plane aggregate contract requires a CAD-only source Part')
     faces = [row for (kind,_),row in rows.items() if kind == 'FACE' and row['assignments']['__part__'] == part_id]
     if not faces or len(faces)>500:

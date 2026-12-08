@@ -12,6 +12,9 @@ from tests.unit.test_cons_seed import Entity, _audit_case, _row
 from tests.unit.test_perimeter_edit import prepared as seed_prepared
 
 
+DECK = SimpleNamespace(NASTRAN=1, ABAQUS=4, LSDYNA=2)
+
+
 def request():
     return {"deck": 1, "faces": [{"id": 5, "expected_fields": {"Frozen": "NO", "PID": 3},
             "expected_macro_id": 5, "expected_shell_ids": [10]}], "remesh": {
@@ -44,6 +47,52 @@ def shell():
               **{f"T{i}": 0. for i in range(1, 5)}, "FROZEN": "NO", "FROZEN_ID": "NO",
               "FROZEN_DELETE": "NO", "FREEZE ON DEPENETRATION": "NO", "Comment": ""}
     return {"card_fields": list(fields), "fields": fields}
+
+
+def deck_shell(deck):
+    if deck == DECK.NASTRAN:
+        return shell()
+    cards = remesh.mesh_cards(deck, DECK)
+    fields = {
+        "type": "QUAD", cards.shell_id_field: 10, "PID": 3,
+        "mat.orient": "mcid" if deck == DECK.ABAQUS else "MCID",
+        "FROZEN": "NO", "FROZEN_DELETE": "NO", "FROZEN_ID": "NO",
+        "FREEZE ON DEPENETRATION": "NO",
+        **{
+            f"{cards.connectivity_prefix}{index}": index
+            for index in range(1, 5)
+        },
+    }
+    if deck == DECK.ABAQUS:
+        fields.update({"mcid": None, "Shell Stiffness": "NO"})
+    return {"entity": {"type": cards.shell_type, "id": 10},
+            "card_fields": list(fields), "fields": fields}
+
+
+def deck_node(deck, ident=1):
+    if deck == DECK.NASTRAN:
+        fields = {
+            "TYPE": "GRID", "NID": ident, "CP": 0, "CD": 0, "PS": 0, "SEID": 0,
+            "X1": float(ident), "X2": 0.0, "X3": 0.0,
+            "FROZEN_ID": "NO", "FROZEN_DELETE": "NO", "DEFINED": "YES",
+            "AUXILIARY": "NO",
+        }
+        kind = "GRID"
+    else:
+        cards = remesh.mesh_cards(deck, DECK)
+        fields = {
+            cards.node_id_field: ident,
+            "DEFINED": "YES", "AUXILIARY": "NO", "FROZEN_ID": "NO", "FROZEN_DELETE": "NO",
+            **dict(zip(cards.basic_coordinate_fields, ("" for _ in cards.basic_coordinate_fields))),
+            **dict(zip(cards.xyz_fields, (float(ident), 0.0, 0.0))),
+        }
+        if cards.shell_type == "SHELL":
+            fields["NSET"] = ""
+        else:
+            fields.update(TC="0: none", RC="0: none")
+        kind = cards.node_type
+    return {"entity": {"type": kind, "id": ident},
+            "card_fields": list(fields), "fields": fields}
 
 
 def audit_case(reuse=False):
@@ -106,7 +155,9 @@ class SurfaceRemeshTests(unittest.TestCase):
                            return_value=[(object(), shell_member)]),
               patch.object(surface_remesh_by_length.guards, "_read_full_card") as read_card):
             with self.assertRaisesRegex(ValueError, "Feature references replaceable SHELL or GRID"):
-                surface_remesh_by_length._feature_witness(Mock(), 1, {}, mesh, set())
+                surface_remesh_by_length._feature_witness(
+                    Mock(), 1, {}, mesh, set(), DECK
+                )
         read_card.assert_not_called()
 
     def setUp(self):
@@ -136,20 +187,108 @@ class SurfaceRemeshTests(unittest.TestCase):
             remesh.normalize(args)
 
     def test_shell_engineering_and_metadata_are_not_discarded(self):
-        remesh._shell_definition(shell())
+        remesh._shell_definition(shell(), DECK.NASTRAN, DECK)
         for field, value in (("MCID", 7), ("ZOFFS", .1), ("T1", .5), ("FROZEN", "YES"),
                              ("FROZEN_DELETE", "YES"), ("Comment", "keep"), ("FUTURE", [1])):
             row = shell(); row["fields"][field] = value
             with self.subTest(field=field), self.assertRaises(ValueError):
-                remesh._shell_definition(row)
+                remesh._shell_definition(row, DECK.NASTRAN, DECK)
         row = shell(); row["card_fields"].remove("ZOFFS")
         with self.assertRaisesRegex(ValueError, "incomplete"):
-            remesh._shell_definition(row)
+            remesh._shell_definition(row, DECK.NASTRAN, DECK)
+
+    def test_shell_and_node_cards_use_each_deck_layout(self):
+        for deck in (DECK.NASTRAN, DECK.ABAQUS, DECK.LSDYNA):
+            with self.subTest(deck=deck):
+                remesh._shell_definition(deck_shell(deck), deck, DECK)
+                remesh._shell_node_definition(deck_node(deck), deck, DECK)
+
+        abaqus_shell = deck_shell(DECK.ABAQUS)
+        abaqus_shell["fields"]["NSET"] = "BOUNDARY"
+        with self.assertRaisesRegex(ValueError, "NSET"):
+            remesh._shell_definition(abaqus_shell, DECK.ABAQUS, DECK)
+        lsdyna_shell = deck_shell(DECK.LSDYNA)
+        lsdyna_shell["fields"]["SECTION"] = "THICK"
+        with self.assertRaisesRegex(ValueError, "SECTION"):
+            remesh._shell_definition(lsdyna_shell, DECK.LSDYNA, DECK)
+
+        abaqus_node = deck_node(DECK.ABAQUS)
+        abaqus_node["fields"]["NSET"] = "BOUNDARY"
+        with self.assertRaisesRegex(ValueError, "NSET"):
+            remesh._shell_node_definition(abaqus_node, DECK.ABAQUS, DECK)
+        nastran_node = deck_node(DECK.NASTRAN)
+        nastran_node["fields"]["CD"] = 3
+        with self.assertRaisesRegex(ValueError, "CD"):
+            remesh._shell_node_definition(nastran_node, DECK.NASTRAN, DECK)
+        lsdyna_node = deck_node(DECK.LSDYNA)
+        lsdyna_node["fields"]["TC"] = "1: constraint"
+        with self.assertRaisesRegex(ValueError, "TC"):
+            remesh._shell_node_definition(lsdyna_node, DECK.LSDYNA, DECK)
+
+    def test_membership_and_replaceable_keys_follow_native_deck_types(self):
+        expected = {
+            DECK.NASTRAN: {"SHELL", "GRID"},
+            DECK.ABAQUS: {"SHELL", "NODE"},
+            DECK.LSDYNA: {"ELEMENT_SHELL", "NODE"},
+        }
+        data = {"shell_ids": [10], "node_ids": [1, 2, 3, 4]}
+        for deck, kinds in expected.items():
+            with self.subTest(deck=deck):
+                keys = remesh._fe_keys(data, deck, DECK)
+                self.assertEqual({kind for kind, _ in keys}, kinds)
+
+        face = Entity("FACE", 5)
+        base = SimpleNamespace(GetFaceArea=lambda entity: 4.0)
+        snapshot = {
+            "macro_face_ids": [5], "macro": {"id": 5},
+            "fields": {"PID": 3, "Frozen": "NO"},
+        }
+        with patch.object(remesh.meshing, "_face_snapshot",
+                          return_value=(face, snapshot, [10])), \
+                patch.object(remesh.guards, "_card_fields",
+                             return_value=("PID", "Frozen")), \
+                patch.object(remesh.native, "_read_elements", return_value=[
+                    {"id": 10, "type": "CQUAD4", "nodes": [1, 2, 3, 4],
+                     "property_id": 3}
+                ]) as read_elements:
+            records, faces = remesh._capture_membership(
+                base, object(), DECK, DECK.ABAQUS, [5]
+            )
+        self.assertTrue(records[0]["membership_complete"])
+        self.assertEqual(faces, {5: face})
+        read_elements.assert_called_once_with(
+            base, DECK.ABAQUS, "SHELL", [10], {"CQUAD4", "CTRIA3"}
+        )
+
+    def test_length_mode_reuses_deck_aware_definition_and_fe_protection(self):
+        for deck in (DECK.NASTRAN, DECK.ABAQUS, DECK.LSDYNA):
+            cards = remesh.mesh_cards(deck, DECK)
+            rows = {
+                ("FACE", 5): {"assignments": {"__part__": 3, "__prop__": 7}},
+                (cards.shell_type, 10): {
+                    **deck_shell(deck), "part_id": 3,
+                },
+            }
+            for ident in (1, 2, 3, 4):
+                rows[(cards.node_type, ident)] = deck_node(deck, ident)
+            records = [{
+                "face_id": 5,
+                "shells": [{"id": 10, "property_id": 7}],
+            }]
+            data = {"shell_ids": [10], "node_ids": [1, 2, 3, 4]}
+            with self.subTest(deck=deck):
+                surface_remesh_by_length._check_definitions(
+                    rows, records, data, deck, DECK
+                )
+                self.assertEqual(
+                    surface_remesh_by_length._fe_keys(data, deck, DECK),
+                    remesh._fe_keys(data, deck, DECK),
+                )
 
     def test_replacement_audit_accepts_reused_and_new_ids(self):
         for reuse in (False, True):
             prepared, after, data = audit_case(reuse)
-            changes, interior = remesh._audit(prepared, after, data, {})
+            changes, interior = remesh._audit(prepared, after, data, {}, 1, DECK)
             self.assertEqual(interior, {9 if reuse else 11})
             self.assertEqual(changes, [])
 
@@ -162,7 +301,7 @@ class SurfaceRemeshTests(unittest.TestCase):
             elif change == "extra": after["entities"].append(_row("SHELL", 100))
             else: after["entities"].append(_row("GRID", 9))
             with self.subTest(change=change), self.assertRaises(RuntimeError):
-                remesh._audit(prepared, after, data, {})
+                remesh._audit(prepared, after, data, {}, 1, DECK)
 
     def test_reference_index_uses_actual_entity_refs_not_matching_numbers(self):
         entity = Entity("LOAD", 2)
@@ -171,11 +310,11 @@ class SurfaceRemeshTests(unittest.TestCase):
         snapshot = {"entities": [_row("LOAD", 2)]}
         self.base.CollectEntities = lambda *a, **kw: [entity]
         with patch.object(self.base, "GetEntity", side_effect=AssertionError("unsafe handle reacquisition")):
-            self.assertEqual(remesh._reference_index(self.base, 1, snapshot, {("SHELL", 10)}),
+            self.assertEqual(remesh._reference_index(self.base, 1, snapshot, {("SHELL", 10)}, DECK),
                              {("LOAD", 2): [("PSHELL", 10)]})
             entity.get_entity_values = lambda deck, fields: {"numeric": 0, "reference": [Entity("SHELL", 10)]}
             with self.assertRaisesRegex(ValueError, "external entity"):
-                remesh._reference_index(self.base, 1, snapshot, {("SHELL", 10)})
+                remesh._reference_index(self.base, 1, snapshot, {("SHELL", 10)}, DECK)
 
     def test_set_members_and_missing_reference_fields_block_replacement(self):
         entity = Entity("SET", 2)
@@ -184,10 +323,14 @@ class SurfaceRemeshTests(unittest.TestCase):
         self.base.CollectEntities = lambda d, e, k, *a, **kw: [entity] if k == "__ALL_ENTITIES__" else [Entity(k, 10)] if k == "SHELL" else []
         with patch.object(self.base, "GetEntity", side_effect=AssertionError("unsafe handle reacquisition")):
             with self.assertRaisesRegex(ValueError, "external entity"):
-                remesh._reference_index(self.base, 1, {"entities": [_row("SET", 2)]}, {("SHELL", 10)})
+                remesh._reference_index(
+                    self.base, 1, {"entities": [_row("SET", 2)]}, {("SHELL", 10)}, DECK
+                )
             entity.get_entity_values = lambda deck, fields: {}
             with self.assertRaisesRegex(ValueError, "incomplete"):
-                remesh._reference_index(self.base, 1, {"entities": [_row("SET", 2)]}, set())
+                remesh._reference_index(
+                    self.base, 1, {"entities": [_row("SET", 2)]}, set(), DECK
+                )
 
     def test_connections_and_include_rejected_before_any_card_scan_or_backup(self):
         for kind in ("SpotweldPoint_Type", "Bolt_Type", "CONNECTOR_ENTITY", "FutureConnection", "INCLUDE"):
@@ -195,7 +338,7 @@ class SurfaceRemeshTests(unittest.TestCase):
             entity.card_fields = Mock(side_effect=AssertionError("unsafe card scan"))
             self.base.TypesInCategory = lambda *a: ["FutureConnection"]
             self.base.CollectEntities = lambda *a, **kw: [entity]
-            with patch.object(remesh.native, "_check_nastran"), patch.object(remesh.guards, "_execution_context"), \
+            with patch.object(remesh.native, "_check_structured_deck"), patch.object(remesh.guards, "_execution_context"), \
                     patch.object(remesh.mesh_scope, "capture") as scope, \
                     patch.object(remesh.native, "_verify_backup") as backup:
                 result = remesh.apply(self.state, self.base, self.mesh, None, None, request())
@@ -210,7 +353,9 @@ class SurfaceRemeshTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             remesh._membership_gate(self.base, 1)
         with self.assertRaisesRegex(RuntimeError, "inventory changed"):
-            remesh._reference_index(self.base, 1, {"entities": [_row("LOAD", 2)]}, set())
+            remesh._reference_index(
+                self.base, 1, {"entities": [_row("LOAD", 2)]}, set(), DECK
+            )
 
     def test_free_and_mapped_call_native_once_without_predeletion(self):
         prepared = {"context": {}, "old_shell_ids": [10], "source_faces": [{"entity": Entity("FACE", 5)}]}
@@ -218,7 +363,9 @@ class SurfaceRemeshTests(unittest.TestCase):
             for mode in ("FREE", "mapped"):
                 clean = remesh.normalize(request()); clean["remesh"]["algorithm"] = mode
                 result = {}
-                remesh._invoke(self.state, self.base, self.mesh, clean, prepared, result)
+                remesh._invoke(
+                    self.state, self.base, self.mesh, DECK, clean, prepared, result
+                )
                 self.assertTrue(result["api_called"])
         self.mesh.RemeshShells.assert_called_once()
         self.mesh.Create4SidedMesh.assert_called_once()
@@ -228,7 +375,7 @@ class SurfaceRemeshTests(unittest.TestCase):
         self.assertEqual(kw["spacing"], "off")
 
     def test_stale_scope_rejected_before_snapshot_backup_or_native(self):
-        with patch.object(remesh.native, "_check_nastran"), patch.object(remesh.guards, "_execution_context"), \
+        with patch.object(remesh.native, "_check_structured_deck"), patch.object(remesh.guards, "_execution_context"), \
                 patch.object(remesh.mesh_scope, "capture", return_value={"scope_sha256": "c"*64}), \
                 patch.object(remesh.seeds, "_guard_snapshot") as snapshot, \
                 patch.object(remesh.native, "_verify_backup") as backup:

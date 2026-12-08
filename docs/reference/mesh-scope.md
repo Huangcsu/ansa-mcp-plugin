@@ -4,7 +4,7 @@
 
 ## 参数与适用范围
 
-首版适配当前激活的NASTRAN deck，长度单位不参与冻结策略。两项工具均要求`operation_id/expected_target/expected_model/deck/entity_type/entity_ids`，可传`ttl_seconds`。
+支持当前活动的 NASTRAN、ABAQUS 和 LS-DYNA。LS-DYNA 的范围入参仍为 `SHELL/SOLID`，回读引用使用 `ELEMENT_SHELL/ELEMENT_SOLID`。长度单位不参与冻结策略。两项工具均要求 `operation_id/expected_target/expected_model/deck/entity_type/entity_ids`，可传 `ttl_seconds`。
 
 | 参数 | 回读 | 冻结／解冻 |
 | --- | --- | --- |

@@ -25,7 +25,8 @@ def _bounded_operation_result(state, deck, result):
     descriptor = structured_evidence.store_report(state, deck, 'mesh_native_operation_result', result)
     descriptor.update(result_paged=True, result_bytes=len(raw), result_sha256=descriptor['sha256'])
     for key in ('ok', 'mode', 'scope_verified', 'api_called', 'possible_effects', 'recovery_required',
-                'error', 'observation_error', 'new_solid_ids', 'new_grid_ids', 'created_shell_ids',
+                'error', 'observation_error', 'new_solid_ids', 'new_grid_ids', 'new_node_ids',
+                'node_type', 'created_shell_ids', 'removed_solid_ids', 'removed_node_ids',
                 'new_volume_ids', 'filled_volume_id', 'filled_volume_ids', 'all_blocks_filled',
                 'solid_mesh_generated', 'solid_count', 'solid_type_counts', 'continuous_export_domain_verified',
                 'exact_native_CAD_equivalence_proven', 'continuous_CAD_coverage_proven', 'project_quality_acceptance',
@@ -180,7 +181,9 @@ def _with_operation_ledger(state, deck, tool, params):
     else:
         key = "expected_source_sha256"
         from ansa import base, constants
-        source_snapshot = structured_native.capture_source(base, constants, deck, params["shell_ids"])
+        source_snapshot = structured_native.capture_source(
+            base, constants, deck, params["shell_ids"], allow_structured_decks=True,
+        )
         actual = source_snapshot["snapshot_sha256"]
     expected = params["seed_scope"][key] if tool == "mesh_surface" else params.get(key)
     if actual != expected:
@@ -195,7 +198,7 @@ def _with_operation_ledger(state, deck, tool, params):
     ledger_id = uuid.uuid4().hex
     initial = dict(binding)
     if tool in {"mesh_sweep", "mesh_cad_map_apply", "mesh_map_block_fill_apply"}:
-        old = _snapshot_references("SHELL", source_snapshot, state.model_epoch)
+        old = _snapshot_references(structured_native._shell_kind(deck), source_snapshot, state.model_epoch)
         initial["fe_mapping"] = {"original_fe": list(old.values()), "new_fe": [],
             "pairs": [{"original": ref, "created": []} for ref in old.values()]}
     current = mesh_provenance.create_ledger(state.session_dir, ledger_id, initial)
@@ -247,10 +250,13 @@ def _with_operation_ledger(state, deck, tool, params):
         try:
             if state.model_epoch != binding["model"]["epoch"]:
                 raise ValueError("model epoch changed before mapped SHELL attribution")
-            output = structured_native.capture_source(base, constants, deck, shell_ids)
+            output = structured_native.capture_source(
+                base, constants, deck, shell_ids,
+                allow_structured_decks=True,
+            )
             if tool == "mesh_annular_source_apply" and output["snapshot_sha256"] != result.get("source_sha256"):
                 raise ValueError("annular source changed before provenance attribution")
-            new = _snapshot_references("SHELL", output, state.model_epoch)
+            new = _snapshot_references(structured_native._shell_kind(deck), output, state.model_epoch)
             completion["fe_mapping"] = {"original_fe": [], "new_fe": list(new.values()), "pairs": []}
             result["provenance_mapping_complete"] = stage == "verified"
         except Exception as exc:
@@ -262,8 +268,11 @@ def _with_operation_ledger(state, deck, tool, params):
         try:
             if state.model_epoch != binding["model"]["epoch"]:
                 raise ValueError("model epoch changed; cannot attribute current FE to the original operation")
-            output = structured_native.capture_mesh(base, constants, deck, result["new_solid_ids"])
-            new = _snapshot_references("SOLID", output, state.model_epoch)
+            output = structured_native.capture_mesh(
+                base, constants, deck, result["new_solid_ids"],
+                allow_structured_decks=True,
+            )
+            new = _snapshot_references(structured_native._solid_kind(deck), output, state.model_epoch)
             mappings = (result.get("new_mesh") or {}).get("verification", {}).get("source_layer_map", [])
             if tool in {"mesh_cad_map_apply", "mesh_map_block_fill_apply"}:
                 mappings = [{"source_shell_id": row["source_element_id"], "solid_id": row["output_element_id"]}
@@ -386,7 +395,8 @@ def execute(state, tool, params):
         return structured_evidence.store_report(state, deck, "mesh_seed_read", result)
     if tool == "geometry_features":
         from .geometry_features import capture
-        inspection._params(params, ("deck", "face_ids", "curve_ids", "seed_options"), ("sweep_options",))
+        inspection._params(params, ("deck", "face_ids", "curve_ids", "seed_options"),
+                           ("sweep_options",))
         result = capture(state, base, deck, params["face_ids"], params["curve_ids"], params["seed_options"],
                          params.get("sweep_options"))
         return structured_evidence.store_report(state, deck, tool, result)
@@ -430,7 +440,7 @@ def execute(state, tool, params):
         from .mesh_planning import audit_source
         inspection._params(params, ("deck", "source_ids", "target_ids", "direction", "layers", "target_length"), ("annular_options",))
         snapshot = structured_native.capture_source(base, constants, deck,
-                        params["source_ids"] + (params["target_ids"] or []))
+                        params["source_ids"] + (params["target_ids"] or []), allow_structured_decks=True)
         normalized = {**snapshot,
                       "nodes": {row["id"]: {"position": row["xyz"]} for row in snapshot["nodes"]},
                       "elements": [{"entity": {"type": "SHELL", "id": row["id"]},
@@ -457,7 +467,7 @@ def execute(state, tool, params):
         from .mesh_audit import audit_snapshot, _combine
         inspection._params(params, ("deck", "entity_ids", "interfaces", "protected_cylinders",
                                     "expected_boundary", "expected_components"), ("cad_boundary",))
-        snapshot = structured_native.capture_mesh(base, constants, deck, params["entity_ids"])
+        snapshot = structured_native.capture_mesh(base, constants, deck, params["entity_ids"], allow_structured_decks=True)
         boundary, cylinders, cad = params["expected_boundary"], params["protected_cylinders"], None
         audit_input = snapshot
         if params.get("cad_boundary") is not None:

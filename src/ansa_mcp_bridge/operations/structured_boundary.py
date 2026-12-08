@@ -7,6 +7,7 @@ Nodal projection is explicitly distinct from continuous CAD boundary coverage.
 
 import math
 
+from ..deck_adapter import mesh_cards
 from . import entity_catalog as catalog, inspection, structured_native as native
 
 
@@ -57,7 +58,7 @@ def _references(base, deck, entities, kind, label):
 
 def capture_membership(base, mesh, constants, deck, face_ids):
     """Capture full native macro members before testing any coordinates."""
-    native._check_nastran(constants, deck)
+    shell_type = mesh_cards(deck, constants).shell_type
     face_ids = native._id_list(face_ids, "CAD face_ids", 100)
     records, entities, shell_total = [], {}, 0
     macro_cache, expanded_faces = {}, 0
@@ -81,7 +82,7 @@ def capture_membership(base, mesh, constants, deck, face_ids):
                 shells = []
             if type(shells) in (list, tuple) and len(shells) > MAX_SHELLS:
                 raise ValueError(f"CAD membership exceeds {MAX_SHELLS} SHELL occurrences")
-            shell_ids = _references(base, deck, shells, "SHELL", "GetMacroShells")
+            shell_ids = _references(base, deck, shells, shell_type, "GetMacroShells")
             macro_cache[macro_ref["id"]] = (macro_faces, shell_ids)
         macro_faces, shell_ids = macro_cache[macro_ref["id"]]
         if face_id not in macro_faces or macro_ref["id"] not in macro_faces:

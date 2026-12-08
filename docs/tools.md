@@ -17,6 +17,23 @@
 
 功能注册表提供 `ansa_model_features_status` 或 `ansa_model_features_list` 时，各专用组会公开已注册的查询。Surface Mesh 公开 `ansa_mesh_surface_remesh`。两个网格组均公开 `ansa_mesh_mapped_surface`。
 
+### Deck 支持
+
+下表记录工作源码的调用范围。真机覆盖以[独立夹具验收](acceptance.md#2026-12-08-逐工具-deck-适配)为准。传入的 `deck` 必须是当前活动模型的 deck。
+
+| 工具或操作 | 当前范围 |
+| --- | --- |
+| `ansa_cad_partition`、STEP 导入和导出 | STEP 按几何及文件操作的契约执行。求解器文件输入输出按明确指定的格式执行。 |
+| `ansa_geometry_select`、`ansa_geometry_preview` 的普通预览、`ansa_geometry_features`、`ansa_geometry_sweep_candidates`、`ansa_mesh_seed_read` | 使用当前 ANSA deck。模型、单位、实体类型与预算限制见各工具。 |
+| `ansa_model_inspect` 的 FACE 属性和 Basic 几何检查 | 使用当前 ANSA deck。Basic 按原生 Check 可用性执行。FACE 和壳单元显隐支持 NASTRAN、ABAQUS、LS-DYNA。 |
+| `ansa_geometry_preview(include_delete_conditions=true)`、`ansa_geometry_delete`、`ansa_geometry_boundary_prepare`、`ansa_geometry_partition_plan/apply`、`ansa_hole_fill`、`ansa_model_features_recognize` | NASTRAN、ABAQUS、LS-DYNA。 |
+| `ansa_batchmesh_shell`、`ansa_batchmesh_session_create`、`ansa_batchmesh_session`、`ansa_batchmesh_run`、`ansa_feature_treatment`、`ansa_mesh_settings` | 共用原生 Session、Feature 和参数接口。涉及 FE 卡片与范围保护时按当前 deck 回读。 |
+| `ansa_mesh_faces`、`ansa_mesh_scope_read`、`ansa_mesh_freeze`、`ansa_mesh_seed_apply`、`ansa_mesh_mapped_surface`、`ansa_mesh_surface_remesh`、`ansa_mesh_delete` | NASTRAN、ABAQUS、LS-DYNA。 |
+| `ansa_mesh_check`、`ansa_check_run`、`ansa_mesh_intersections`、`ansa_mesh_failed_elements` | NASTRAN、ABAQUS、LS-DYNA。原生 Check 仍按活动 deck 的可用性执行。 |
+| `ansa_mesh_penetrations` | 用户指定厚度支持三个 deck。按属性厚度模式限 NASTRAN PSHELL。 |
+| `ansa_mesh_volume`、`ansa_mesh_hex_map`、`ansa_mesh_cad_map`、MapBlock 准备、检查、端盖、填充和返工、孔环准备和填充、扫掠和接口审计 | 按 NASTRAN、ABAQUS、LS-DYNA 的原生卡片解析，适用各自的几何与质量契约。 |
+| `ansa_mesh_block_plan`、`ansa_mesh_seed_plan`、`ansa_mesh_evidence_page` | 规划使用调用方数据。证据分页沿用原报告的模型和 deck 绑定。 |
+
 ### 面网格入口迁移
 
 旧 `ansa_mesh_surface` 已退役，包括显式传 `method="length"` 和省略 `method` 的局部初划调用。符合条件的无 FE 整 Part 初划使用 `ansa_batchmesh_shell`。原来按 FACE 指定范围的局部初划没有等价的专用 MCP 入口，迁移时应核对实际划分范围。
@@ -31,7 +48,7 @@
 | 执行已有命名 Session，或需要单独配置特征规则 | [`ansa_batchmesh_run` 和分段 Batch Mesh 工具](reference/batch-mesh.md#单-session-执行) |
 | 查找 FACE 或准备删除 | 查找用 `ansa_geometry_select`。准备删除直接用 `ansa_geometry_preview(include_delete_conditions=true)`。 [几何排序、预览与删除](reference/operations.md#几何排序预览与删除) |
 | 检查网格质量、锐边或自由节点 | 通用质量用 `ansa_mesh_quality_report`，锐边用 `ansa_mesh_check(check="sharp_edges")`，自由节点用 `ansa_check_run(check="free_nodes")`。 [检查工具](reference/operations.md#检查工具) |
-| 已有未网格的 NASTRAN 封闭盒体，需要 TETRA RAPID | `ansa_mesh_volume`，要求轴对齐且边界为六个 CQUAD4。 |
+| 已有未网格的封闭盒体，需要 TETRA RAPID | `ansa_mesh_volume`，要求轴对齐且边界为六个一阶四边形。 |
 | 六面 CAD 需要准备 MapBlock，或已有待填充 MapBlock | 按单块或块组用 `ansa_mesh_map_block_prepare` 或 `ansa_mesh_map_blocks_prepare`。已有待填充块先用 `ansa_mesh_map_block_inspect` 回读端盖和侧壁，再用 `ansa_mesh_map_block_fill`。 |
 | 已有规则边界或壳源面，需要映射或扫掠 | 按 deck 和输入范围选择 CAD Map、Hex Map 或直线扫掠。 [体网格入口选择](reference/structured-meshing.md#体网格入口选择) |
 
@@ -89,7 +106,7 @@
 - 参数中的长度、面积、体积和质量遵循模型单位；接口不会替用户转换单位体系。
 - 工具已注册不表示所有实体类型、deck、复杂几何或求解行为均已验收。
 
-`ansa_mesh_map_block_prepare(mode="adjacent")` 支持在已填矩形块旁准备一个新块。`ansa_mesh_map_block_caps` 可在有已填邻块时编辑未填目标的端盖，并核对组外实体、CAD、公共面网格和节点。参数与预算见[结构化网格说明](reference/structured-meshing.md)。
+`ansa_mesh_map_block_caps(action="plan"/"apply")` 编辑一个显式 `volume_id` 的 master/slave FACE 集合，每个 cap 可包含多个 FACE。支持 NASTRAN、ABAQUS 和 LS-DYNA 已保存的毫米模型。目标须为 Ready to Mesh、Unmeshed、未冻结且无实体单元。其他块可以已填充，独立回读保护全部既有实体、共享面和网格配置。详见[局部准备与端盖](reference/structured-meshing.md#已有实体旁的局部准备与端盖)。
 
 `ansa_mesh_map_block_rework` 分计划与应用撤回明确选定的块组实体，保留边界壳网格和节点以及组外实体，再按原生端盖与填充路径续作。见[限定块组的实体返工](reference/structured-meshing.md#限定块组的实体返工)。
 

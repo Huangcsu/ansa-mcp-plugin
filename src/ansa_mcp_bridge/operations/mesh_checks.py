@@ -3,12 +3,12 @@
 import json
 import math
 
+from ..deck_adapter import mesh_cards
 from . import checks, inspection
 
 
 _API = "ansa.base.checks.mesh.SharpEdges"
 _MAX_CONTEXT_ENTITIES = 10000
-_MISSING = object()
 
 
 def _angle(value):
@@ -52,7 +52,7 @@ def _configure_option(check, name, value):
         )
 
 
-def _shell_connectivity(base, deck, shell):
+def _shell_connectivity(base, deck, shell, cards):
     card_fields = getattr(shell, "card_fields", None)
     if not callable(card_fields):
         raise inspection.CapabilityUnavailableError(
@@ -70,20 +70,18 @@ def _shell_connectivity(base, deck, shell):
         raise RuntimeError("SHELL.card_fields returned an invalid field-name list")
     if "type" not in labels:
         raise inspection.CapabilityUnavailableError(
-            "capability unavailable: NASTRAN SHELL type card field is missing"
+            "capability unavailable: shell type card field is missing"
         )
 
     type_values = base.GetEntityCardValues(deck, shell, ("type",))
-    if type(type_values) is not dict or type_values.get("type") not in ("CQUAD4", "CTRIA3"):
-        shell_type = type_values.get("type") if type(type_values) is dict else None
+    shell_type = type_values.get("type") if type(type_values) is dict else None
+    supported = {"QUAD": 4, "TRIA": 3} if cards.named_element_shapes else {"CQUAD4": 4, "CTRIA3": 3}
+    if type(shell_type) is not str or shell_type not in supported:
+        supported_names = " and ".join(supported)
         raise inspection.CapabilityUnavailableError(
-            f"unsupported NASTRAN SHELL subtype {shell_type!r}; only CQUAD4 and CTRIA3 are supported"
+            f"unsupported {cards.shell_type} subtype {shell_type!r}; only {supported_names} are supported"
         )
-    shell_type = type_values["type"]
-    node_fields = (
-        ("G1", "G2", "G3", "G4") if shell_type == "CQUAD4"
-        else ("G1", "G2", "G3")
-    )
+    node_fields = tuple(f"{cards.connectivity_prefix}{i}" for i in range(1, supported[shell_type] + 1))
     if any(field not in labels for field in node_fields):
         raise inspection.CapabilityUnavailableError(
             f"capability unavailable: {shell_type} is missing its required connectivity fields"
@@ -95,23 +93,25 @@ def _shell_connectivity(base, deck, shell):
         raise RuntimeError(f"ANSA did not return complete {shell_type} connectivity")
     node_ids = [node_values[field] for field in node_fields]
     if any(type(node_id) is not int or node_id <= 0 for node_id in node_ids):
-        raise RuntimeError(f"ANSA returned an invalid {shell_type} GRID ID")
+        raise RuntimeError(f"ANSA returned an invalid {shell_type} {cards.node_type} ID")
     if len(set(node_ids)) != len(node_ids):
-        raise RuntimeError(f"ANSA returned duplicate GRID IDs on a {shell_type}")
+        raise RuntimeError(f"ANSA returned duplicate {cards.node_type} IDs on a {shell_type}")
     return node_ids
 
 
-def _connection_context(base, deck, shells, shell_references, check_name="SharpEdges"):
+def _connection_context(base, deck, shells, shell_references, check_name="SharpEdges", *, cards=None):
+    cards = cards or mesh_cards(deck)
+    node_type = cards.node_type
     connected_node_ids = set()
     for shell in shells:
-        connected_node_ids.update(_shell_connectivity(base, deck, shell))
+        connected_node_ids.update(_shell_connectivity(base, deck, shell, cards))
 
     collect_entities = inspection._require_api(
         base, "CollectEntities", "ansa.base.CollectEntities"
     )
-    grids = collect_entities(deck, shells, "GRID")
+    grids = collect_entities(deck, shells, node_type)
     if type(grids) not in (list, tuple):
-        raise RuntimeError("CollectEntities must return a complete GRID list or tuple")
+        raise RuntimeError(f"CollectEntities must return a complete {node_type} list or tuple")
     if len(shells) + len(grids) > _MAX_CONTEXT_ENTITIES:
         raise RuntimeError(f"{check_name} connection context exceeds 10000 entities")
 
@@ -121,7 +121,7 @@ def _connection_context(base, deck, shells, shell_references, check_name="SharpE
         (reference["type"], reference["id"]) for reference in shell_references
     }
     for grid in grids:
-        reference = inspection._entity_reference(base, deck, grid, "GRID")
+        reference = inspection._entity_reference(base, deck, grid, node_type)
         key = (reference["type"], reference["id"])
         if key in context_keys or reference["id"] in grid_ids:
             raise RuntimeError(f"{check_name} connection context repeats an entity")
@@ -130,11 +130,11 @@ def _connection_context(base, deck, shells, shell_references, check_name="SharpE
         grid_references.append(reference)
 
     if grid_ids != connected_node_ids:
-        message = "CollectEntities GRID scope does not exactly match verified SHELL connectivity"
+        message = f"CollectEntities {node_type} scope does not exactly match verified {cards.shell_type} connectivity"
         if check_name != "SharpEdges":
             message = (
-                "CollectEntities GRID scope does not exactly match verified "
-                f"{check_name} SHELL connectivity"
+                f"CollectEntities {node_type} scope does not exactly match verified "
+                f"{check_name} {cards.shell_type} connectivity"
             )
         raise RuntimeError(message)
 
@@ -148,7 +148,7 @@ def _connection_context(base, deck, shells, shell_references, check_name="SharpE
 
 
 def execute(state, tool, params):
-    """Run a silent SharpEdges check on explicit, verified NASTRAN SHELL IDs."""
+    """Run a silent SharpEdges check on explicit, verified shell IDs."""
     state.assert_main()
     if type(tool) is not str:
         raise TypeError("tool must be a string")
@@ -168,13 +168,7 @@ def execute(state, tool, params):
 
     inspection._require_api(base, "CurrentDeck", "ansa.base.CurrentDeck")
     deck = inspection._deck(base, params)
-    nastran = getattr(constants, "NASTRAN", _MISSING)
-    if type(nastran) is not int or nastran <= 0:
-        raise inspection.CapabilityUnavailableError(
-            "capability unavailable: ansa.constants.NASTRAN is missing or invalid"
-        )
-    if deck != nastran:
-        raise ValueError("mesh_check supports only the NASTRAN deck")
+    cards = mesh_cards(deck, constants)
 
     inspection._require_api(base, "GetEntity", "ansa.base.GetEntity")
     inspection._require_api(
@@ -182,12 +176,12 @@ def execute(state, tool, params):
     )
     shells, shell_references = [], []
     for entity_id in entity_ids:
-        shell, reference = inspection._get_entity(base, deck, "SHELL", entity_id)
+        shell, reference = inspection._get_entity(base, deck, cards.shell_type, entity_id)
         shells.append(shell)
         shell_references.append(reference)
 
     context_keys, context_node_ids, context = _connection_context(
-        base, deck, shells, shell_references
+        base, deck, shells, shell_references, cards=cards
     )
 
     check_class = getattr(base, "Check", None)
@@ -242,14 +236,14 @@ def execute(state, tool, params):
         set(entity_ids),
         context_keys,
         context_node_ids,
-        primary_type="SHELL",
+        primary_type=cards.shell_type, node_type=cards.node_type,
         check_name="SharpEdges",
     )
     result = {
         "deck": deck,
         "check": "sharp_edges",
         "api": _API,
-        "entity_type": "SHELL",
+        "entity_type": cards.shell_type,
         "entities": shell_references,
         "options": options,
         "scope": "explicit",
