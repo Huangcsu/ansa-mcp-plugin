@@ -63,6 +63,29 @@ def remote_oracle(pid, arguments, params, image_path=None, saved_path=None):
     return {"report": result, "snapshot": snapshot, "visible_ids": visible}
 
 
+async def verify_lsdyna_save_after_reload(h, params, before, reopen, copy_path):
+    """Check that a reload invalidates old context and a fresh snapshot admits save."""
+    old_model = h.model
+    reopen()
+    stale = await h.call(
+        "ansa_mesh_quality_locate",
+        dict(params, expected_scope_sha256=before["scope_sha256"],
+             operation_id=uuid.uuid4().hex, expected_target=h.target, expected_model=old_model),
+        allow_error=True,
+    )
+    if stale.get("task_id") or stale.get("ok") is not False or "stale" not in str(stale).lower():
+        raise RuntimeError("same-path reload accepted stale context")
+    snapshot = await h.snapshot_context()
+    if h.model["epoch"] <= old_model["epoch"]:
+        raise RuntimeError("same-path reload did not advance the model epoch")
+    if snapshot["model"].get("write_enabled") is not True:
+        raise RuntimeError("LS-DYNA fresh model snapshot did not admit general writes")
+    saved = await h.direct_result("ansa_model_save", {"path": str(copy_path)})
+    if not saved["saved"] or not copy_path.is_file():
+        raise RuntimeError("LS-DYNA general write did not save a model copy")
+    return {"stale_context_rejected": True, "general_write_copy": str(copy_path)}
+
+
 async def verify(run_dir, fixtures, output, info, identity):
     import stage_three_ansa as stage
     one, two = stage._import_runtime_helpers()
@@ -122,23 +145,13 @@ async def verify(run_dir, fixtures, output, info, identity):
                             raise RuntimeError("MCP report independent readback mismatch")
                         evidence = {"template": template, "before": before, "model_gate": snapshot["model"]}
                         if deck == 2:
-                            # A model reopened at exactly the same path must invalidate old tasks.
-                            old_epoch = h.model["epoch"]
-                            two.rpc(info["port"], remote_fixture, identity["pid"], identity["program_args"], model_path, deck)
-                            stale = await h.call("ansa_mesh_quality_locate", dict(params,
-                                expected_scope_sha256=before["scope_sha256"], operation_id=uuid.uuid4().hex,
-                                expected_target=h.target, expected_model=h.model), allow_error=True)
-                            if stale.get("task_id") or stale.get("ok") is not False or "stale" not in str(stale).lower():
-                                raise RuntimeError("same-path reload accepted stale context")
-                            await h.snapshot_context()
-                            if h.model["epoch"] <= old_epoch:
-                                raise RuntimeError("same-path reload did not advance the model epoch")
-                            blocked_path = output / (template + "-must-not-save.ansa")
-                            blocked = await h.call("ansa_model_save", dict(path=str(blocked_path), operation_id=uuid.uuid4().hex,
-                                expected_target=h.target, expected_model=h.model), allow_error=True)
-                            if blocked.get("task_id") or blocked.get("ok") is not False or blocked_path.exists():
-                                raise RuntimeError("limited quality gate admitted a general write")
-                            evidence.update(stale_context_rejected=True, general_write_rejected=True)
+                            def reopen():
+                                two.rpc(info["port"], remote_fixture, identity["pid"],
+                                        identity["program_args"], model_path, deck)
+
+                            evidence.update(await verify_lsdyna_save_after_reload(
+                                h, params, before, reopen, output / (template + "-general-write.ansa"),
+                            ))
                             before = await quality_report(params)
                         criterion = before["violation_summary"][-1]["criterion"]
                         expected = sorted(row["id"] for row in before["rows"] if criterion in row["violations"])

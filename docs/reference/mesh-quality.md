@@ -25,9 +25,7 @@ ANSA 官方 [Checks Manager 资料](https://www.beta-cae.com/pdf/ansa_model_chec
 
 四项工具：`ansa_mesh_quality_report`、`ansa_mesh_quality_page`、`ansa_mesh_quality_locate`、`ansa_mesh_quality_repair`。这些是 Quality Inspector 对应的检查、明细和受控修复工作流，不代表控制整个原生 Inspector 窗口。
 
-**公开 MCP 已限定开放 LS-DYNA 质量定位与受控修复。** 要求 ANSA 2026.1.0 GUI、单窗口／单模型和可用的模型生命周期对象；同路径重开、New 或 deck 切换会使旧模型代次失效，出现多模型后继续关闭写入。LS-DYNA 写操作只接受 `explicit_crash_shell`／`explicit_crash_solid` 原生模板；修复仅覆盖 QUAD4／HEXA8，三角形、四面体及高阶单元明确拒绝。
-
-模型快照的 `write_enabled` 仍表示通用写入门控，LS-DYNA 中保持 `false`；`write_tools` 列出当前单独允许的 `quality_locate`、`quality_repair`。后端受理与 ANSA 主线程领取采用相同规则。不得将“通用写入未开启”解释为质量操作必定不可用，也不得由质量许可推断脚本、实体创建或其他写操作已开放。NASTRAN／ABAQUS 沿用既有通用写入规则。
+**LS-DYNA 的写入许可取决于模型生命周期见证。** 具备可用见证的 ANSA 2026.1.0 单窗口单模型可执行保存等一般写入。`ansa_mesh_quality_locate` 和 `ansa_mesh_quality_repair` 使用 `explicit_crash_shell`／`explicit_crash_solid` 原生模板。修复限 QUAD4／HEXA8。同路径重开会使旧模型代次失效。 [目标与模型身份](../architecture.md#目标与模型身份)
 
 线性壳使用当前已配置准则的最小 profile：
 

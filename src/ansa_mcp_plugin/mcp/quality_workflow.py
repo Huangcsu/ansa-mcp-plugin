@@ -343,8 +343,7 @@ def register(server, submit):
         显示/选择状态，并在完成后回读定位范围；失败时先查询原任务再决定是否重试。
         criterion 可选，须精确匹配报告中的激活准则名（原生如 aspect ratio，旧配置如
         ASPECT）；省略则定位所有失败单元。该准则无失败时保持当前显示。
-        LS-DYNA 单窗口单模型仅开放 explicit_crash 原生模板的质量定位／受控修复；
-        其他 LS-DYNA 写操作继续关闭。
+        LS-DYNA 的质量定位使用 explicit_crash_shell 或 explicit_crash_solid 原生模板。
         """
         return submit(
             "quality_locate",
@@ -395,8 +394,7 @@ def register(server, submit):
         fix_quality 使用自定义准则与 try_fix(fix_method=2)。核对拓扑、节点移动与
         质量复查；不自动切换修复方式或扩大范围。任务失败或结果未知时必须先
         查询原 operation_id/task_id 并独立回读，不能换键重放。
-        LS-DYNA 仅支持 explicit_crash 原生模板的 QUAD4/HEXA8 受控修复，
-        其他 LS-DYNA 写操作继续关闭；通用写入门控仍只支持 NASTRAN/ABAQUS。
+        LS-DYNA 的受控质量修复限 explicit_crash 原生模板下的 QUAD4/HEXA8。
         max_iterations>1 允许有界续修；每轮备份并复查，累计位移以本次开始坐标为准。
         maximum_total_displacement 缺省等于单次位移上限；无改善、异常或预算耗尽时停止。
         """
