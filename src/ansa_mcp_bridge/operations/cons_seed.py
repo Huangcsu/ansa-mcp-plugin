@@ -16,7 +16,7 @@ _SEED_FIELDS = ("Num. of Nodes", "Order of Nodes", "Frozen", "Collapsed", "Biasi
 _CONS_DERIVED = ("Num. of Nodes", "Start Vector", "End Vector")
 _PART_TESSELLATION = ("Mass", "Area", "COG x", "COG y", "COG z")
 _PART_BOUNDS = ("Min x", "Min y", "Min z", "Max x", "Max y", "Max z",
-                "Size x", "Size y", "Size z", "Diagonal")
+                "Size x", "Size y", "Size z", "Size min", "Size max", "Diagonal")
 
 
 def _collect(base, deck, container, kind):

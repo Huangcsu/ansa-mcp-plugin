@@ -347,11 +347,12 @@ class ConsSeedTests(unittest.TestCase):
 
     def test_affected_bbox_drift_is_bounded_and_requires_identical_cad(self):
         prepared, before, readback = _audit_case()
+        before["entities"][3]["fields"].update({"Max y": 1., "Size min": 1., "Size max": 1.})
         for delta, allowed in ((2e-8, True), (2e-6, False)):
             after = copy.deepcopy(before)
             after["entities"][2]["geometry"]["bounds"][3] += delta
-            before["entities"][3]["fields"]["Max y"] = 1.
-            after["entities"][3]["fields"]["Max y"] = 1. + delta
+            after["entities"][3]["fields"].update({"Max y": 1. + delta,
+                                                  "Size min": 1. + delta, "Size max": 1. + delta})
             with self.subTest(delta=delta):
                 self.assertEqual(not cons_seed._audit(prepared, after, readback)[0], allowed)
 
