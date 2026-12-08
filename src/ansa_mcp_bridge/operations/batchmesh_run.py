@@ -479,12 +479,12 @@ def _part_scope(base: Any, deck: int) -> dict:
 
 def _face_shells(
     base: Any, mesh: Any, deck: int, face_ids: set[int]
-) -> dict[int, int]:
+) -> tuple[dict[int, int], dict[int, list[int]]]:
     getter = getattr(base, "GetFaceMacro", None)
     shells = getattr(mesh, "GetMacroShells", None)
     if not callable(getter) or not callable(shells):
         raise NotImplementedError("GetFaceMacro/GetMacroShells is unavailable")
-    result = {}
+    owners = {}
     for face_id in sorted(face_ids):
         face, _reference = catalog._get_entity(base, deck, "FACE", face_id)
         macro = getter(face)
@@ -501,8 +501,17 @@ def _face_shells(
                 raise RuntimeError(
                     f"GetMacroShells(FACE {face_id}) returned {reference['type']}"
                 )
-            result[reference["id"]] = face_id
-    return result
+            owners.setdefault(reference["id"], []).append(face_id)
+    # Preserve the historical last-FACE-wins ownership while retaining the
+    # complete owner set for the composite coverage audit.
+    result = {
+        shell_id: sorted(face_owner_ids)[-1]
+        for shell_id, face_owner_ids in owners.items()
+    }
+    return result, {
+        shell_id: sorted(face_owner_ids)
+        for shell_id, face_owner_ids in owners.items()
+    }
 
 
 def _model_snapshot(base: Any, mesh: Any, deck: int, part_ids: list[int]) -> dict:
@@ -527,6 +536,9 @@ def _model_snapshot(base: Any, mesh: Any, deck: int, part_ids: list[int]) -> dic
             continue
         shared_members.extend(sorted(target_keys.intersection(contents)))
     faces = {key[1] for key in target_keys if key[0] == "FACE"}
+    face_shells, face_shell_owners = _face_shells(
+        base, mesh, deck, faces
+    )
     elements = {
         _key(reference)
         for _entity, reference in volume._collect(base, deck, "__ELEMENTS__")
@@ -539,7 +551,8 @@ def _model_snapshot(base: Any, mesh: Any, deck: int, part_ids: list[int]) -> dic
         "target_keys": target_keys,
         "outside_keys": outside_keys,
         "shared_members": sorted(set(shared_members)),
-        "face_shells": _face_shells(base, mesh, deck, faces),
+        "face_shells": face_shells,
+        "face_shell_owners": face_shell_owners,
         "element_keys": elements,
     }
 
