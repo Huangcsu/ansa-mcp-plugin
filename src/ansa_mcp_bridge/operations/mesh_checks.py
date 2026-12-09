@@ -75,13 +75,16 @@ def _shell_connectivity(base, deck, shell, cards):
 
     type_values = base.GetEntityCardValues(deck, shell, ("type",))
     shell_type = type_values.get("type") if type(type_values) is dict else None
-    supported = {"QUAD": 4, "TRIA": 3} if cards.named_element_shapes else {"CQUAD4": 4, "CTRIA3": 3}
-    if type(shell_type) is not str or shell_type not in supported:
-        supported_names = " and ".join(supported)
+    supported = {"CQUAD4": 4, "CTRIA3": 3}
+    canonical = cards.canonical_shell_kind(shell_type) if type(shell_type) is str else None
+    if canonical not in supported:
+        supported_names = " and ".join(
+            name for name, _ in cards.shell_shape_aliases
+        ) if cards.named_element_shapes else " and ".join(supported)
         raise inspection.CapabilityUnavailableError(
             f"unsupported {cards.shell_type} subtype {shell_type!r}; only {supported_names} are supported"
         )
-    node_fields = tuple(f"{cards.connectivity_prefix}{i}" for i in range(1, supported[shell_type] + 1))
+    node_fields = tuple(f"{cards.connectivity_prefix}{i}" for i in range(1, supported[canonical] + 1))
     if any(field not in labels for field in node_fields):
         raise inspection.CapabilityUnavailableError(
             f"capability unavailable: {shell_type} is missing its required connectivity fields"

@@ -24,7 +24,7 @@ def property_preflight(base, deck, property_id):
     prop_id = native._positive_int(property_id, "property_id")
     cards = mesh_cards(deck)
     property_kind, material_kind, density_field = cards.solid_property, cards.material_type, cards.density_field
-    if property_kind == "PSOLID":
+    if property_kind == "PSOLID" and material_kind == "MAT1":
         prop, evidence = native._psolid_preflight(base, deck, prop_id)
         density = features._number(
             evidence["mat1"]["fields"].get(density_field), f"target {material_kind} {density_field}"
@@ -51,12 +51,12 @@ def property_preflight(base, deck, property_id):
         raise ValueError(f"{property_kind} {prop_id} must be defined")
     material_id = native._positive_int(fields["MID"], f"{property_kind} {prop_id} MID")
     _material, material_row = native._property_entity(
-        base, deck, material_kind, material_id, ("MID", density_field)
+        base, deck, material_kind, material_id, (cards.material_id_field, density_field)
     )
     material_fields = material_row["fields"]
-    if material_fields.get("MID") != material_id:
+    if material_fields.get(cards.material_id_field) != material_id:
         raise RuntimeError(
-            f"{material_kind} {material_id} card MID does not match its identity"
+            f"{material_kind} {material_id} card {cards.material_id_field} does not match its identity"
         )
     if (
         density_field == "DENS"
@@ -218,7 +218,7 @@ def capture(state, base, mesh, constants, deck, volume_ids):
             "limitations": ["native Ready to Mesh is an ANSA state, not independent CAD/FE coverage or mesh-quality acceptance",
                             "no SOLID generation, CAD splitting, node projection or quality repair is performed",
                             "full mesh connectivity, coordinates and CAD source are rebound on every evidence page",
-                            "only saved NASTRAN/ABAQUS/LS-DYNA FACE-defined Map Block volumes are supported by the linear single-block contract"]}
+                            "the linear single-block contract requires saved FACE-defined Map Block volumes in NASTRAN, LS-DYNA, ABAQUS, ANSYS or OPTISTRUCT"]}
 
 
 def validate_report(state, base, mesh, constants, deck, kind, result):

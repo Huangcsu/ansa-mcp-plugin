@@ -172,19 +172,31 @@ class BridgeState:
         cards = find_mesh_cards(deck, constants)
         guarded = bool(scope_supported and cards is not None and cards.model_write_validated
                        and (model_guarded or grid_guarded))
-        self.model_detection = "retained_model_lifetime" if guarded and model_guarded else "retained_grid_lifetime" if guarded else "unwitnessed_write_closed"
+        length_remesh_guarded = bool(scope_supported and model_guarded and cards is not None
+                                    and cards.length_remesh_validated)
+        if model_guarded and (guarded or length_remesh_guarded):
+            self.model_detection = "retained_model_lifetime"
+        elif guarded:
+            self.model_detection = "retained_grid_lifetime"
+        else:
+            self.model_detection = "unwitnessed_write_closed"
         snapshot = {
             "pid": self.pid, "process_start": self.process_start,
             "instance_id": self.instance_id, "session_id": self.session_id,
             "thread_id": threading.get_ident(), "main_thread": threading.current_thread() is threading.main_thread(),
             "deck": deck,
-            "deck_name": next((name for name in ("NASTRAN", "ABAQUS", "LSDYNA", "ANSYS", "PAMCRASH", "RADIOSS")
+            "deck_name": next((name for name in ("NASTRAN", "ABAQUS", "LSDYNA", "OPTISTRUCT", "NXNASTRAN", "ANSYS", "PAMCRASH", "RADIOSS")
                                if getattr(constants, name, None) == deck), "未知求解器"),
             "model": {"epoch": self.model_epoch, "identity_hint": hint,
                                      "detection": self.model_detection, "database": database,
                                      "write_enabled": guarded,
-                                     "write_tools": [],
-                                     "write_scope": "ANSA 2026.1.0, one window/model; general writes: NASTRAN/ABAQUS/LS-DYNA with a retained usable model witness (NASTRAN also accepts a GRID witness)"},
+                                     "write_tools": ["mesh_surface"] if length_remesh_guarded else [],
+                                     "write_scope": (
+                                         "ANSA 2026.1.0, one window/model; general writes: "
+                                         "NASTRAN/ABAQUS/LS-DYNA/ANSYS/OPTISTRUCT with a retained usable model witness "
+                                         "(NASTRAN also accepts a GRID witness); length remesh: "
+                                         "NXNASTRAN with a retained usable model witness"
+                                     )},
             "version": version, "model_counts": list(counts), "multiple_models_seen": self._multiple_models_seen,
             "authorization": self.authorization,
             "connected": self.connected.is_set(), "stopped": self.stopped.is_set(),

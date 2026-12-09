@@ -211,7 +211,7 @@ def readback(state, base, mesh, constants, prepared):
         prepared["before"], after, blocks=blocks, part_aggregate=aggregate, allow_penta=True,
         node_kind=cards.node_type, solid_kind=cards.solid_type, solid_property_kind=cards.solid_property,
         native_default_fields=_native_node_defaults(deck), node_identity_field=cards.node_id_field,
-        node_coordinate_fields=cards.xyz_fields,
+        node_coordinate_fields=cards.xyz_fields, connectivity_prefix=cards.connectivity_prefix,
     )
     current = map_block_inspection.capture(state, base, mesh, constants, deck, prepared["clean"]["volume_ids"])
     if (current["face_membership"] != prepared["block"]["face_membership"]

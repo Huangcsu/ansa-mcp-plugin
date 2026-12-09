@@ -1,6 +1,7 @@
 """Controlled native filling of an existing, unmeshed six-face Map Block."""
 import math
 
+from ..deck_adapter import mesh_cards
 from . import cad_map, cons_seed as seeds, geometry_features as features, inspection
 from . import map_block_inspection, meshing_context, part_aggregates
 from . import structured_native as native, volume_meshing as guards
@@ -288,7 +289,8 @@ def readback(state, base, mesh, constants, prepared):
                 solid_property_kind=solid_property_kind,
                 native_default_fields=_native_node_defaults(deck),
                 node_identity_field=node_identity_field,
-                node_coordinate_fields=node_coordinate_fields)
+                node_coordinate_fields=node_coordinate_fields,
+                connectivity_prefix=mesh_cards(deck, constants).connectivity_prefix)
     block = map_block_inspection.capture(state, base, mesh, constants, deck, [volume_id])
     if (block['volumes'][0]['caps'] != prepared['block']['volumes'][0]['caps']
             or block['face_membership'] != prepared['block']['face_membership']

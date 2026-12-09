@@ -16,7 +16,6 @@ _TOLERANCE = 1e-7
 _OPTIONS = ("algorithm", "element_type", "element_order", "boundary_policy", "target_length",
             "expected_scope_sha256", "expected_seed_snapshot_sha256", "backup_path")
 _FACE_MESH_FIELDS = ("Meshed With", "Type", "Num.Trias", "Num.Quads")
-_CANONICAL_SHELL_TYPES = {"QUAD": "CQUAD4", "TRIA": "CTRIA3"}
 
 
 def normalize(params):
@@ -74,9 +73,7 @@ def _shell_definition(row, deck, constants=None):
         raise ValueError("SHELL card definition is incomplete")
     if reference is not None and reference.get("type") != cards.shell_type:
         raise ValueError("SHELL card type does not match the active deck")
-    kind = fields.get("type")
-    if cards.named_element_shapes:
-        kind = _CANONICAL_SHELL_TYPES.get(kind)
+    kind = cards.canonical_shell_kind(fields.get("type"))
     if kind not in ("CQUAD4", "CTRIA3"):
         raise ValueError("remesh supports only first-order CQUAD4/CTRIA3")
     size = 4 if kind == "CQUAD4" else 3

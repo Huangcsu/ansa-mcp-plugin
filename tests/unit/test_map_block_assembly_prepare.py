@@ -3,6 +3,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from ansa_mcp_bridge.deck_adapter import mesh_cards
 from ansa_mcp_bridge.operations import map_block_assembly_prepare as assembly
 
 
@@ -46,34 +47,38 @@ class MapBlockAssemblyPrepareTests(unittest.TestCase):
         self.assertEqual(set(scoped), {("NODE", 7)})
 
     def test_source_properties_and_materials_follow_each_deck_card(self):
+        constants = SimpleNamespace(NASTRAN=1, ABAQUS=2, LSDYNA=3, ANSYS=4)
         cases = (
             (
-                "PSHELL",
-                "MAT1",
+                constants.NASTRAN,
                 {"PID": 1, "Name": "skin", "T": 1.0, "Num.Elem": 0,
                  "MID1": 8, "MID2": 8, "MID3": 8, "MID4": None},
             ),
             (
-                "SHELL_SECTION",
-                "MATERIAL",
+                constants.ABAQUS,
                 {"PID": 1, "Name": "skin", "T": 1.0, "Num.Elem": 0, "MID": 8},
             ),
             (
-                "SECTION_SHELL",
-                "MAT1 MAT_ELASTIC",
+                constants.LSDYNA,
                 {"PID": 1, "Name": "skin", "T1": 1.0, "Num.Elem": 0, "MID": 8},
             ),
+            (
+                constants.ANSYS,
+                {"PID": 1, "Name": "skin", "THCK": 1.0, "Num.Elem": 0, "MID": 8},
+            ),
         )
-        for property_kind, material_kind, fields in cases:
-            with self.subTest(property_kind=property_kind):
+        for deck, fields in cases:
+            with self.subTest(deck=deck):
+                cards = mesh_cards(deck, constants)
+                property_kind, material_kind = cards.shell_property, cards.material_type
                 old = {
                     (property_kind, 1): _entity(property_kind, 1, fields),
                     (material_kind, 8): _entity(
-                        material_kind, 8, {"MID": 8, "Name": "alloy"}
+                        material_kind, 8, {cards.material_id_field: 8, "Name": "alloy"}
                     ),
                 }
                 source_key, material_ids = assembly._source_property_materials(
-                    old, property_kind, material_kind, 1
+                    old, cards, 1
                 )
                 self.assertEqual(source_key, (property_kind, 1))
                 self.assertEqual(material_ids, {8})

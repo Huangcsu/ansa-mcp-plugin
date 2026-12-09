@@ -287,7 +287,7 @@ def _preflight(state, base, mesh, constants, clean):
     deck = clean["deck"]
     native._check_structured_deck(constants, deck)
     cards = mesh_cards(deck, constants)
-    context = guards._execution_context(state, deck)
+    context = guards._execution_context(state, deck, tool="mesh_surface")
     if base.GetLengthUnits() != "millimeter":
         raise ValueError("length remesh currently requires a model in millimeters")
     node_tolerance = _node_matching_tolerance(base)
@@ -340,7 +340,7 @@ def _preflight(state, base, mesh, constants, clean):
     exports = _cad_exports(state, base, deck, clean["face_ids"])
     for name in ("ApplyNewLengthToMacros", "Mesh"):
         inspection._require_api(mesh, name, "length remesh")
-    guards._same_context(state, deck, context)
+    guards._same_context(state, deck, context, tool="mesh_surface")
     return {"context": context, "snapshot": snapshot, "rows": rows, "backup": backup,
             "scope": scope, "faces": handles, "mesh": mesh_data, "support": support, "exports": exports,
             "features": features, "feature_derived": derived, "node_tolerance": node_tolerance}
@@ -355,7 +355,7 @@ def _set_mode(base, value):
 
 def _invoke(state, base, mesh, constants, clean, prepared, result):
     deck, length = clean["deck"], clean["target_length"]
-    guards._same_context(state, deck, prepared["context"])
+    guards._same_context(state, deck, prepared["context"], tool="mesh_surface")
     if base.GetLengthUnits() != "millimeter":
         raise RuntimeError("model length units changed before remesh")
     entities = [catalog._get_entity(base, deck, "CONS", row["entity"]["id"])[0]
@@ -371,7 +371,7 @@ def _invoke(state, base, mesh, constants, clean, prepared, result):
                                                    length, rel_tol=1e-12, abs_tol=0)
                                  for row in spaced["cons"]):
         raise RuntimeError("ANSA did not confirm the target length on all resized CONS")
-    guards._same_context(state, deck, prepared["context"])
+    guards._same_context(state, deck, prepared["context"], tool="mesh_surface")
     _set_mode(base, "mesh")
     result["mesh_status"] = mesh.Mesh(prepared["faces"])
     if type(result["mesh_status"]) is not int or result["mesh_status"] != 1:
@@ -386,7 +386,7 @@ def _stable_face(row):
 def _verify(state, base, mesh, calc, constants, clean, prepared, result):
     deck = clean["deck"]
     cards = mesh_cards(deck, constants)
-    guards._same_context(state, deck, prepared["context"])
+    guards._same_context(state, deck, prepared["context"], tool="mesh_surface")
     scope = _scope(state, base, mesh, constants, clean)
     records, faces = surface_remesh._capture_membership(
         base, mesh, constants, deck, clean["face_ids"]
@@ -482,7 +482,7 @@ def apply(state, base, mesh, calc, constants, params):
         phase = time.monotonic()
         result["backup_attempted"] = True
         result["backup"] = native._verify_backup(base, constants, *prepared["backup"])
-        guards._same_context(state, clean["deck"], prepared["context"])
+        guards._same_context(state, clean["deck"], prepared["context"], tool="mesh_surface")
         if (native._capture_scope(base, clean["deck"]) != prepared["snapshot"]
                 or _scope(state, base, mesh, constants, clean)["scope_sha256"] != prepared["scope"]["scope_sha256"]):
             raise RuntimeError("model or relationships changed during backup")
@@ -506,7 +506,7 @@ def apply(state, base, mesh, calc, constants, params):
         result["error"] = native._error_text(exc)
         if prepared is not None and result["api_called"]:
             try:
-                guards._same_context(state, clean["deck"], prepared["context"])
+                guards._same_context(state, clean["deck"], prepared["context"], tool="mesh_surface")
                 result["observed_faces"] = [meshing._face_snapshot(base, mesh, clean["deck"], i)[1] for i in clean["face_ids"]]
             except Exception as observation:
                 result["observation_error"] = native._error_text(observation)

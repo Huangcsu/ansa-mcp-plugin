@@ -170,7 +170,7 @@ def _expected_part_summary(scope, source_pids, target_pid, cards):
         fields = scope[(kind, ident)]["fields"]
         props.append({"Id": str(ident), "Name": fields["Name"], "Type": kind})
         mids = {native._positive_int(fields[key], key)
-                for key in (("MID1", "MID2", "MID3", "MID4") if kind == "PSHELL" else ("MID",))
+                for key in (cards.shell_material_fields if kind == cards.shell_property else ("MID",))
                 if fields.get(key) is not None}
         mats = []
         for mid in sorted(mids):
@@ -178,9 +178,7 @@ def _expected_part_summary(scope, source_pids, target_pid, cards):
             mats.append({"Id": str(mid), "Name": name, "Type": cards.material_type})
             names[mid] = name
         materials.append({str(ident): mats})
-        thickness_field = {
-            "PSHELL": "T", "SHELL_SECTION": "T", "SECTION_SHELL": "T1",
-        }.get(kind)
+        thickness_field = cards.shell_thickness_field if kind == cards.shell_property else None
         thicknesses.append(
             format(features._number(fields[thickness_field], kind + " thickness", True), "g")
             if thickness_field else "-"
@@ -237,7 +235,7 @@ def preflight(state, base, mesh, constants, params):
                 or assignment["part_id"] != part_id):
             raise ValueError("all FACEs must be independent, unfrozen, unmeshed and owned by the sole Part")
         source_pids.add(assignment["property_id"])
-    if cards.solid_property == "PSOLID":
+    if cards.solid_property == "PSOLID" and cards.material_type == "MAT1":
         _, property_evidence = native._psolid_preflight(base, deck, clean["property_id"])
         if str(property_evidence["mat1"]["fields"].get("DEFINED")).casefold() != "yes":
             raise ValueError("target PSOLID must reference an explicitly defined MAT1")
@@ -456,9 +454,8 @@ def _asset_references(scope, kind, ident, cards):
             )
         elif kind == cards.material_type:
             keys = (
-                ("MID1", "MID2", "MID3", "MID4")
+                cards.shell_material_fields
                 if entity_kind == cards.shell_property
-                and cards.shell_property == "PSHELL"
                 else ("MID",)
                 if entity_kind in (cards.shell_property, cards.solid_property)
                 else ()

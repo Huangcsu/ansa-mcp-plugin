@@ -3,6 +3,7 @@ import copy
 import math
 import re
 
+from ..deck_adapter import mesh_cards
 from . import cad_map, cons_seed as seeds, geometry_features as features, inspection
 from . import map_block_batch as batch, map_block_inspection, map_block_prepare as single
 from . import meshing, meshing_context, part_aggregates
@@ -118,18 +119,12 @@ def _required_field(row, name, label):
     return fields[name]
 
 
-def _source_property_materials(old, property_kind, material_kind, property_id):
+def _source_property_materials(old, cards, property_id):
+    property_kind, material_kind = cards.shell_property, cards.material_type
     source_key = (property_kind, property_id)
     if source_key not in old:
         raise ValueError(f"source {property_kind} {property_id} is absent from the complete raw snapshot")
-    thickness_field = {
-        "PSHELL": "T",
-        "SHELL_SECTION": "T",
-        "SECTION_SHELL": "T1",
-    }.get(property_kind)
-    required = ["PID", "Name", "Num.Elem"]
-    if thickness_field is not None:
-        required.append(thickness_field)
+    required = ("PID", "Name", "Num.Elem", cards.shell_thickness_field)
     for name in required:
         _required_field(old[source_key], name, f"source {property_kind}")
     fields = old[source_key]["fields"]
@@ -137,10 +132,9 @@ def _source_property_materials(old, property_kind, material_kind, property_id):
         raise RuntimeError(f"source {property_kind} raw PID does not match its assigned identity")
     if native._volume_count(fields["Num.Elem"]) != 0:
         raise ValueError(f"source {property_kind} Num.Elem must be explicitly zero")
-    mid_fields = ("MID1", "MID2", "MID3", "MID4") if property_kind == "PSHELL" else ("MID",)
     material_ids = {
         native._positive_int(fields[name], f"source {property_kind} {name}")
-        for name in mid_fields
+        for name in cards.shell_material_fields
         if fields.get(name) is not None
     }
     for material_id in material_ids:
@@ -282,10 +276,10 @@ def preflight(state, base, mesh, constants, params):
     clean = normalize({key: params[key] for key in _PARAMS})
     deck = inspection._deck(base, clean)
     native._check_structured_deck(constants, deck)
+    cards = mesh_cards(deck, constants)
     node_kind = native._node_kind(deck)
     shell_kind = native._shell_kind(deck)
     solid_kind = native._solid_kind(deck)
-    shell_property_kind = native._shell_property_kind(deck)
     solid_property_kind = native._solid_property_kind(deck)
     material_kind = native._material_kind(deck)
     context = guards._execution_context(state, deck)
@@ -359,7 +353,7 @@ def preflight(state, base, mesh, constants, params):
         raise ValueError("assembly preparation requires one source shell property for every FACE")
     source_pid = next(iter(source_property_ids))
     source_key, _source_material_ids = _source_property_materials(
-        old, shell_property_kind, material_kind, source_pid
+        old, cards, source_pid
     )
 
     target_key = (solid_property_kind, clean["property_id"])
@@ -396,10 +390,11 @@ def preflight(state, base, mesh, constants, params):
         raise ValueError(
             f"target {solid_property_kind} {material_kind} is absent from the complete raw snapshot"
         )
-    for name in ("MID", "Name", density_field):
+    material_id_field = cards.material_id_field
+    for name in (material_id_field, "Name", density_field):
         _required_field(old[material_key], name, f"target {material_kind}")
-    if old[material_key]["fields"].get("MID") != material_id:
-        raise RuntimeError(f"target {material_kind} raw MID does not match its identity")
+    if old[material_key]["fields"].get(material_id_field) != material_id:
+        raise RuntimeError(f"target {material_kind} raw {material_id_field} does not match its identity")
     for name in ("Name", density_field):
         if old[material_key]["fields"].get(name) != material_card.get(name):
             raise RuntimeError(
@@ -594,12 +589,13 @@ def _bind_assets(state, base, mesh, constants, prepared, returned, result):
             f"{solid_property_kind} {ident} MID",
         )
         property_materials.add(mid)
+    material_id_field = mesh_cards(deck).material_id_field
     for ident in material_ids:
         row = new[(material_kind, ident)]
         if native._positive_int(
-                _required_field(row, "MID", f"{material_kind} {ident}"),
-                f"new {material_kind} MID") != ident:
-            raise RuntimeError(f"new {material_kind} raw MID does not match its identity")
+                _required_field(row, material_id_field, f"{material_kind} {ident}"),
+                f"new {material_kind} {material_id_field}") != ident:
+            raise RuntimeError(f"new {material_kind} raw card ID does not match its identity")
     if volume_properties != set(property_ids):
         raise RuntimeError(f"new VOLUME/{solid_property_kind} references are not closed")
     if native._is_abaqus(deck):

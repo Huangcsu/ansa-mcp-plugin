@@ -5,6 +5,7 @@ import math
 from pathlib import Path
 import uuid
 
+from ..deck_adapter import mesh_cards
 from . import cons_seed as seeds, entity_catalog as catalog, geometry_features as features
 from . import inspection, meshing, structured_native as native, volume_meshing as guards
 from .mapped_surface_topology import four_sides, verify_lattice
@@ -295,12 +296,16 @@ def _audit(prepared, after, created_shells, created_nodes, *, observed=None):
 
 
 def _check_new_grids(base, deck, node_ids):
-    if native._is_abaqus(deck):
-        # The connectivity readback validates SYSTEM and TRANSFORM with coordinates.
+    cards = mesh_cards(deck)
+    names = tuple(
+        field for field in cards.perimeter_constraint_fields
+        if field not in cards.basic_coordinate_fields
+    )
+    if not names:
+        # The ordinary coordinate readback checks the remaining fields.
         return
-    kind = native._node_kind(deck)
+    kind = cards.node_type
     ls_dyna = native._is_lsdyna(deck)
-    names = ("TC", "RC") if ls_dyna else ("CD", "PS", "SEID")
     for ident in node_ids:
         row = seeds._card(base, deck, features._entity(base, deck, kind, ident))
         for name in names:

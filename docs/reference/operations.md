@@ -73,7 +73,7 @@ SET 直接成员最多 200 项。分页读取不能替代写入所需的完整�
 | `ansa_grid_create`、`ansa_grid_read`、`ansa_grid_update`、`ansa_grid_delete` | 仅 NASTRAN GRID；创建/读取/更新/删除使用显式坐标，更新和删除要求当前 `expected_position`；回读实体身份和坐标 |
 | `ansa_mesh_settings` | `action="read"` 或 `"update"`；更新必须同时给完整 `expected_settings` 和显式变更项；只影响当前 ANSA 会话，不写默认配置 |
 | `ansa_mesh_delete` | 1–200 个显式 SHELL 条件；仅删除这些 SHELL，不清理节点或几何 |
-| `ansa_mesh_mapped_surface` | 已保存的毫米 CAD，支持 NASTRAN、ABAQUS 和 LS-DYNA。每个源面为单 FACE 未网格宏、四条简单闭环 CONS，相对边整数分段已配对。保留种子，最多 200 个四节点四边形，新备份/完整格点/归属/全范围保护；[完整契约](structured-meshing.md#保留整数-cons-种子的四边映射源面) |
+| `ansa_mesh_mapped_surface` | 已保存的毫米 CAD，支持 NASTRAN、LS-DYNA、ABAQUS、ANSYS 和 OPTISTRUCT。每个源面为单 FACE 未网格宏、四条简单闭环 CONS，相对边整数分段已配对。保留种子，最多 200 个四节点四边形，新备份/完整格点/归属/全范围保护；[完整契约](structured-meshing.md#保留整数-cons-种子的四边映射源面) |
 | `ansa_mesh_surface_remesh` | 对已有一阶壳网格的完整 FACE Macro 保留周界重划或按长度重铺，按模式核对范围并验证新备份。[重划契约](surface-remesh.md) |
 | `ansa_mesh_volume` | 已有未网格 VOLUME，边界为六个一阶四边形的轴对齐封闭盒体。验证既有实体属性、材料的正密度及新备份，执行一次 TETRA RAPID 并回读完整 FE、拓扑和体积。 |
 
@@ -87,7 +87,7 @@ SET 直接成员最多 200 项。分页读取不能替代写入所需的完整�
 
 按面积、位置或法向查找候选 FACE 时用 `ansa_geometry_select`。准备删除时，直接用 `ansa_geometry_preview(include_delete_conditions=true)` 取得同一次排序的候选 FACE、面积、中心、分数、可选单位法向、拟删除 ID、总面积、包围盒和删除条件。此时 `limit` 最多 100。两种读取都保持模型、选择和显示状态。确认范围后，另行调用 `ansa_geometry_delete` 提交最新条件。
 
-`ansa_geometry_delete` 接受 1–100 个由预览取得的完整条件。每个 FACE 必须是独立、未冻结、未网格且边界 CONS 不邻接其他 FACE 的单面宏。支持 NASTRAN、ABAQUS 和 LS-DYNA。删除使用 `force=false/compress=false`，回读目标、范围外 FACE/CONS 及受保护原生实体和卡片。
+`ansa_geometry_delete` 接受 1–100 个由预览取得的完整条件。每个 FACE 必须是独立、未冻结、未网格且边界 CONS 不邻接其他 FACE 的单面宏。支持 NASTRAN、LS-DYNA、ABAQUS、ANSYS 和 OPTISTRUCT。删除使用 `force=false/compress=false`，回读目标、范围外 FACE/CONS 及受保护原生实体和卡片。
 
 回包包括 `requested_face_ids`、删除前后 FACE 数、残留/新增/范围外变化、CONS 变化、`scope_verified` 和 `possible_effects`。失败后可能存在部分删除；先查询原任务并回读，不能改键重放。
 
@@ -95,7 +95,7 @@ SET 直接成员最多 200 项。分页读取不能替代写入所需的完整�
 
 通用质量检查用 `ansa_mesh_quality_report`，通过 `profile` 指定准则，并传 `entity_ids` 或 `scope="all"`／`scope="visible"` 选择范围。无法读取的质量指标记为 `unknown`。 [质量报告契约](mesh-quality.md)
 
-锐边检查使用 `ansa_mesh_check(check="sharp_edges")`，自由节点检查使用 `ansa_check_run(check="free_nodes")`。当前会话准则下的壳单元失败统计使用 `ansa_mesh_failed_elements`。这些网格检查使用 NASTRAN、ABAQUS 或 LS-DYNA 的原生节点和单元。
+锐边检查使用 `ansa_mesh_check(check="sharp_edges")`，自由节点检查使用 `ansa_check_run(check="free_nodes")`。当前会话准则下的壳单元失败统计使用 `ansa_mesh_failed_elements`。这些网格检查使用 NASTRAN、LS-DYNA、ABAQUS、ANSYS 或 OPTISTRUCT 的原生节点和单元。
 
 | 工具 | 显式范围 | 回包与语义 |
 | --- | --- | --- |

@@ -71,7 +71,7 @@ def writes_model(tool):
 
 
 # A verified model lifetime may permit only a small subset of write operations.
-LIMITED_WRITE_TOOLS = frozenset({"quality_locate", "quality_repair"})
+LIMITED_WRITE_TOOLS = frozenset({"quality_locate", "quality_repair", "mesh_surface"})
 
 
 def validate_surface_mesh_request(tool, params):

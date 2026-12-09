@@ -196,6 +196,7 @@ def _output_mesh(
     native_default_fields=None,
     node_identity_field=None,
     node_coordinate_fields=None,
+    connectivity_prefix="G",
     allow_penta=False,
 ):
     if native_default_fields is None and node_kind == "GRID":
@@ -302,9 +303,8 @@ def _output_mesh(
         raw = after_scope.get((solid_kind, ident))
         if raw is None:
             raise RuntimeError(f"captured {solid_kind} {ident} is absent from the after snapshot")
-        node_prefix = "N" if solid_kind == "ELEMENT_SOLID" else "G"
-        fields = _required_card(raw, ("type", "EID", "PID",
-                                     *(f"{node_prefix}{i}" for i in range(1, arity+1))),
+        connectivity_fields = tuple(f"{connectivity_prefix}{i}" for i in range(1, arity + 1))
+        fields = _required_card(raw, ("type", "EID", "PID", *connectivity_fields),
                                 f"{solid_kind} {ident}")
         expected_raw_type = (
             {"CHEXA": "HEXA", "CPENTA": "PENTA"}.get(kind, kind)
@@ -316,8 +316,8 @@ def _output_mesh(
                 or raw.get("part_id") != part_id):
             raise RuntimeError(f"{solid_kind} {ident} raw card binding is invalid")
         raw_nodes = [
-            _positive_id(fields[f"{node_prefix}{i}"], f"{solid_kind} {ident} {node_prefix}{i}")
-            for i in range(1, arity+1)
+            _positive_id(fields[name], f"{solid_kind} {ident} {name}")
+            for name in connectivity_fields
         ]
         if raw_nodes != node_ids:
             raise RuntimeError(f"SOLID {ident} capture differs from its raw connectivity")
@@ -364,6 +364,7 @@ def audit_changes(
     native_default_fields=None,
     node_identity_field=None,
     node_coordinate_fields=None,
+    connectivity_prefix="G",
 ):
     """Prove one existing Map Block was filled within the declared write scope.
 
@@ -510,6 +511,7 @@ def audit_changes(
         native_default_fields=native_default_fields,
         node_identity_field=node_identity_field,
         node_coordinate_fields=node_coordinate_fields,
+        connectivity_prefix=connectivity_prefix,
     )
     if output_solid_ids != expected_solid_set:
         raise RuntimeError("captured native SOLID IDs differ from the actual additions")
@@ -608,6 +610,7 @@ def audit_many_changes(
     native_default_fields=None,
     node_identity_field=None,
     node_coordinate_fields=None,
+    connectivity_prefix="G",
 ):
     """Prove several existing, empty Map Blocks were filled within their scopes.
 
@@ -848,6 +851,7 @@ def audit_many_changes(
             native_default_fields=native_default_fields,
             node_identity_field=node_identity_field,
             node_coordinate_fields=node_coordinate_fields,
+            connectivity_prefix=connectivity_prefix,
             allow_penta=allow_penta,
         )
         if output_solid_ids != block["solid_ids"]:

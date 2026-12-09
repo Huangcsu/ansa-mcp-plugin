@@ -8,6 +8,25 @@ V0.1.3 在 V0.1.2 的 Quality Inspector 自动修复与分批报告能力基础�
 
 下文各历史阶段的工具数、源码哈希和“与当前一致”均指该阶段验收时的快照，不表示后续源码自动继承相同验收。
 
+## 2026-12-09 五种常用 deck 的几何与网格
+
+在 NASTRAN、LS-DYNA 和 ABAQUS 的既有验收基础上，使用独立 ANSA 2026.1.0 实例，通过公开 MCP 对 ANSYS 和 OPTISTRUCT 各运行下列流程。
+
+| 代表性流程 | ANSYS 和 OPTISTRUCT 的实测结果 |
+| --- | --- |
+| 原生平面切分 | 6 个 FACE 切成 11 个，保留 2 个指定端面。 |
+| 整数分段及四边映射 | 保留四边各 4 段，生成 16 个四边形并核对网格格点。 |
+| FACE 网格条件及按长度重铺 | 读取 3 个 FACE 的条件并按 5 mm 重铺。壳单元由 570 个变为 432 个，核对两条共享 CONS、节点投影及范围保护。 |
+| MapBlock 准备和填充 | 每例生成 88 个四边形外皮单元及 48 个一阶六面体，核对实体属性、原始边界节点和单元连接。 |
+
+各例通过原生保存重开，核对 FACE 清单、单元连接和节点坐标。输入夹具原件未改变。ANSYS 的体网格夹具使用预先定义且具有正密度的原生材料。验收覆盖表中的代表性路径，其他工具使用各自的前置条件与回读保护。前三种 deck 的实际覆盖见[逐工具 Deck 适配](#2026-12-08-逐工具-deck-适配)和[结构化网格跨 deck](#2026-12-08-结构化网格跨-deck)。
+
+本机回执分别位于 `runtime/verification/stage-three-8e9e0f3421e8460590e0d8e6047caea1/five-deck-checks.json`、`runtime/verification/stage-three-58c787367dfc46b89550a7ce6779ef3d/five-deck-checks.json` 和 `runtime/verification/stage-three-164162e9300f4fcca32df61493fe029c/five-deck-checks.json`。后两份记录四边映射与 MapBlock 回读修正后的复验。
+
+## 2026-12-09 OPTISTRUCT 与 NX Nastran 按长度重铺
+
+两种 deck 在独立 ANSA 2026.1.0 实例中通过公开 MCP 对三张 CAD FACE 按 5 mm 重铺。每个夹具的壳单元由 570 个变为 432 个，共享边节点、CAD 和范围保护均通过回读。模型通过 ANSA 原生保存并重开后，节点坐标和壳单元连接一致。该验收适用于 `remesh_by_length`。本机报告为 `runtime/verification/stage-three-3f25a577e32b4988a85abb148714a355/remesh-decks.json`。
+
 ## 2026-12-08 逐工具 Deck 适配
 
 以下均由隔离的 ANSA 2026.1.0 夹具通过公开 MCP 执行。工具允许的调用范围见 [Deck 支持](tools.md#deck-支持)。

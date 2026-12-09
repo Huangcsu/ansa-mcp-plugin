@@ -19,19 +19,21 @@
 
 ### Deck 支持
 
-下表记录工作源码的调用范围。真机覆盖以[独立夹具验收](acceptance.md#2026-12-08-逐工具-deck-适配)为准。传入的 `deck` 必须是当前活动模型的 deck。
+下表记录工作源码的调用范围。通用几何与网格写入支持 NASTRAN、LS-DYNA、ABAQUS、ANSYS 和 OPTISTRUCT，具体操作遵循各自的范围与保护条件。真机覆盖以[五种常用 deck 验收](acceptance.md#2026-12-09-五种常用-deck-的几何与网格)为准。传入的 `deck` 必须是当前活动模型的 deck。
 
 | 工具或操作 | 当前范围 |
 | --- | --- |
 | `ansa_cad_partition`、STEP 导入和导出 | STEP 按几何及文件操作的契约执行。求解器文件输入输出按明确指定的格式执行。 |
 | `ansa_geometry_select`、`ansa_geometry_preview` 的普通预览、`ansa_geometry_features`、`ansa_geometry_sweep_candidates`、`ansa_mesh_seed_read` | 使用当前 ANSA deck。模型、单位、实体类型与预算限制见各工具。 |
-| `ansa_model_inspect` 的 FACE 属性和 Basic 几何检查 | 使用当前 ANSA deck。Basic 按原生 Check 可用性执行。FACE 和壳单元显隐支持 NASTRAN、ABAQUS、LS-DYNA。 |
-| `ansa_geometry_preview(include_delete_conditions=true)`、`ansa_geometry_delete`、`ansa_geometry_boundary_prepare`、`ansa_geometry_partition_plan/apply`、`ansa_hole_fill`、`ansa_model_features_recognize` | NASTRAN、ABAQUS、LS-DYNA。 |
-| `ansa_batchmesh_shell`、`ansa_batchmesh_session_create`、`ansa_batchmesh_session`、`ansa_batchmesh_run`、`ansa_feature_treatment`、`ansa_mesh_settings` | 共用原生 Session、Feature 和参数接口。涉及 FE 卡片与范围保护时按当前 deck 回读。 |
-| `ansa_mesh_faces`、`ansa_mesh_scope_read`、`ansa_mesh_freeze`、`ansa_mesh_seed_apply`、`ansa_mesh_mapped_surface`、`ansa_mesh_surface_remesh`、`ansa_mesh_delete` | NASTRAN、ABAQUS、LS-DYNA。 |
-| `ansa_mesh_check`、`ansa_check_run`、`ansa_mesh_intersections`、`ansa_mesh_failed_elements` | NASTRAN、ABAQUS、LS-DYNA。原生 Check 仍按活动 deck 的可用性执行。 |
-| `ansa_mesh_penetrations` | 用户指定厚度支持三个 deck。按属性厚度模式限 NASTRAN PSHELL。 |
-| `ansa_mesh_volume`、`ansa_mesh_hex_map`、`ansa_mesh_cad_map`、MapBlock 准备、检查、端盖、填充和返工、孔环准备和填充、扫掠和接口审计 | 按 NASTRAN、ABAQUS、LS-DYNA 的原生卡片解析，适用各自的几何与质量契约。 |
+| `ansa_model_inspect` 的 FACE 属性和 Basic 几何检查 | 使用当前 ANSA deck。Basic 按原生 Check 可用性执行。FACE 和壳单元显隐按当前 deck 的实体类型回读。 |
+| `ansa_geometry_preview(include_delete_conditions=true)`、`ansa_geometry_delete`、`ansa_geometry_boundary_prepare`、`ansa_geometry_partition_plan/apply`、`ansa_hole_fill`、`ansa_model_features_recognize` | 五种常用 deck。 |
+| `ansa_batchmesh_shell`、`ansa_batchmesh_session_create`、`ansa_batchmesh_session`、`ansa_batchmesh_run`、`ansa_mesh_settings` | 五种常用 deck 共用原生 Session 和参数接口。涉及 FE 卡片与范围保护时按当前 deck 回读。 |
+| `ansa_feature_treatment` 的单特征规则 | NASTRAN，按各规则契约执行。 |
+| `ansa_mesh_scope_read`、`ansa_mesh_freeze`、`ansa_mesh_seed_apply`、`ansa_mesh_mapped_surface`、`ansa_mesh_delete` | 五种常用 deck。 |
+| `ansa_mesh_faces`、`ansa_mesh_surface_remesh(method="remesh_by_length")` | 五种常用 deck，也保留 NX Nastran 的 FACE 条件读取与按长度重铺。 |
+| `ansa_mesh_check`、`ansa_check_run`、`ansa_mesh_intersections`、`ansa_mesh_failed_elements` | 按当前 deck 的原生卡片与 Check 可用性执行。 |
+| `ansa_mesh_penetrations` | 用户指定厚度使用当前 deck 对应的壳单元。按属性厚度模式限 NASTRAN PSHELL。 |
+| `ansa_mesh_volume`、`ansa_mesh_hex_map`、`ansa_mesh_cad_map`、MapBlock 准备、检查、端盖、填充和返工、孔环准备和填充、扫掠和接口审计 | 使用五种常用 deck 的原生卡片，适用各自的几何与质量契约。 |
 | `ansa_mesh_block_plan`、`ansa_mesh_seed_plan`、`ansa_mesh_evidence_page` | 规划使用调用方数据。证据分页沿用原报告的模型和 deck 绑定。 |
 
 ### 面网格入口迁移
@@ -108,7 +110,7 @@
 - 参数中的长度、面积、体积和质量遵循模型单位；接口不会替用户转换单位体系。
 - 工具已注册不表示所有实体类型、deck、复杂几何或求解行为均已验收。
 
-`ansa_mesh_map_block_caps(action="plan"/"apply")` 编辑一个显式 `volume_id` 的 master/slave FACE 集合，每个 cap 可包含多个 FACE。支持 NASTRAN、ABAQUS 和 LS-DYNA 已保存的毫米模型。目标须为 Ready to Mesh、Unmeshed、未冻结且无实体单元。其他块可以已填充，独立回读保护全部既有实体、共享面和网格配置。详见[局部准备与端盖](reference/structured-meshing.md#已有实体旁的局部准备与端盖)。
+`ansa_mesh_map_block_caps(action="plan"/"apply")` 编辑一个显式 `volume_id` 的 master/slave FACE 集合，每个 cap 可包含多个 FACE。支持五种常用 deck 已保存的毫米模型。目标须为 Ready to Mesh、Unmeshed、未冻结且无实体单元。其他块可以已填充，独立回读保护全部既有实体、共享面和网格配置。详见[局部准备与端盖](reference/structured-meshing.md#已有实体旁的局部准备与端盖)。
 
 `ansa_mesh_map_block_rework` 分计划与应用撤回明确选定的块组实体，保留边界壳网格和节点以及组外实体，再按原生端盖与填充路径续作。见[限定块组的实体返工](reference/structured-meshing.md#限定块组的实体返工)。
 

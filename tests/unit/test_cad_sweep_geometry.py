@@ -2,7 +2,7 @@ import copy
 import unittest
 
 from ansa_mcp_bridge.operations.cad_sweep_geometry import verify_planar_quad
-from test_geometry_features_iges import _build_iges, _entity
+from tests.unit.test_geometry_features_iges import _build_iges, _entity
 
 
 CORNERS=[[0.,0.,0.],[4.,0.,0.],[4.,6.,0.],[0.,6.,0.]]
@@ -49,6 +49,8 @@ class CadSweepGeometryTests(unittest.TestCase):
         self.assertEqual(result['maximum_control_plane_error_mm'],0.)
         self.assertEqual(result['parameter_curve_terminal_metadata'],['consistent']*4)
         self.assertEqual(result['tolerance_mm'],1e-7)
+        self.assertEqual(result['plane'],{'point':[0.,0.,0.],'normal':[0.,0.,1.]})
+        self.assertEqual(result['trimmed_domain']['model_vertices'],CORNERS)
         self.assertTrue(verify_planar_quad(_build_iges(quad_entities()),list(reversed(CORNERS)))['continuous_export_domain_verified'])
 
     def test_full_square_keeps_nonaffine_bilinear_surface_support(self):

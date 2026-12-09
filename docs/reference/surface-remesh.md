@@ -18,7 +18,7 @@
 ```
 
 - `target_length` 是应用到选区周界的目标尺寸，单位 mm。`element_type` 显式选 `tria`、`quad` 或 `mixed`。`backup_path` 是尚不存在的绝对 `.ansa` 路径。直接传入所需参数，无需额外读取范围或种子哈希。
-- 支持已保存的 NASTRAN、ABAQUS 和 LS-DYNA 毫米模型。选择完整且已有一阶四边形或三角形网格的单 FACE Macro，包含所有共享待调整 CONS 的邻面。选区允许圆孔和曲面。共享 CONS 需要两个原生端点。冻结、连接、INCLUDE、FE PERIMETER、VOLUME 关系及原壳或节点的外部工程引用会被拒绝。
+- 支持已保存的 NASTRAN、LS-DYNA、ABAQUS、ANSYS 和 OPTISTRUCT 毫米模型。NX Nastran 也可读取 FACE 条件，并在具有有效模型生命周期见证时按长度重铺。选择完整且已有一阶四边形或三角形网格的单 FACE Macro，包含所有共享待调整 CONS 的邻面。选区允许圆孔和曲面。共享 CONS 需要两个原生端点。冻结、连接、INCLUDE、FE PERIMETER、VOLUME 关系及原壳或节点的外部工程引用会被拒绝。
 - 在所属 ANSA 主线程内验证备份后，调用 `ApplyNewLengthToMacros` 调整周界并清除旧网格，再调用 `Mesh` 一次生成。重铺范围包含原有 Washer 网格，受影响的圆孔周界分段及 Washer 状态写入 `round_hole_mesh_changes`。旧单元或节点携带非默认工程定义时拒绝替换。现有目标 SHELL 和生成请求各受 2000 单元预算约束。
 - 回读逐 FACE 网格归属、边界环、完整共享 CONS 的共节点边、属性及组外实体，同时核对选区和组外 CAD 导出摘要。所有结果节点对所属 CAD 面的投影按当前 ANSA 节点匹配容差 `ntolerance` 核对，回包列出实际距离和容差来源。临时网格设置恢复后返回 `result_shell_ids`、`element_counts`、`faces_after`、`shared_edges` 和阶段耗时。`continuous_surface_coverage_proven` 为 `false`。工程质量可使用结果壳单元 ID 调用 `ansa_mesh_quality_report`。
 - 写入后异常会记录备份、已观察到的目标面和 `recovery_required`。先查询原任务再独立回读，避免重复执行对模型的写入。

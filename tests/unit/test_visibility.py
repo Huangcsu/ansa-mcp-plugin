@@ -1,4 +1,4 @@
-"""Focused checks for the NASTRAN FACE/SHELL visibility operations."""
+"""Focused checks for FACE and shell visibility operations."""
 
 import sys
 import types

@@ -275,10 +275,10 @@ def _read_elements(base, deck, element_type, entity_ids, allowed_types):
             raise NotImplementedError(f"{element_type} {entity_id} has no readable card type field")
         card_type = catalog._read_card(base, deck, entity, reference, labels)
         kind = card_type.get("type")
-        if cards.named_element_shapes:
-            kinds = {"QUAD": "CQUAD4", "TRIA": "CTRIA3"} if source else {
-                "HEXA": "CHEXA", "PENTA": "CPENTA"}
-            kind = kinds.get(kind)
+        if source:
+            kind = cards.canonical_shell_kind(kind)
+        elif cards.named_element_shapes:
+            kind = {"HEXA": "CHEXA", "PENTA": "CPENTA"}.get(kind)
         if kind not in allowed_types:
             raise ValueError(
                 f"{element_type} {entity_id} type {card_type.get('type')!r} is outside the supported linear element set"

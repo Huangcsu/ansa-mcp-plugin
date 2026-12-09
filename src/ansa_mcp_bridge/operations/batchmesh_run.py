@@ -858,9 +858,9 @@ def _restore_global(
     }
 
 
-def _element_nodes(row: dict, node_type: str) -> set[int]:
+def _element_nodes(row: dict, node_type: str, connectivity_prefix: str) -> set[int]:
     result = set()
-    node_field = r"N[0-9]+" if row["entity"]["type"] == "ELEMENT_SHELL" else r"G[0-9]+"
+    node_field = re.escape(connectivity_prefix) + r"[0-9]+"
     for name, value in row.get("fields", {}).items():
         if not re.fullmatch(node_field, str(name)):
             continue
@@ -913,6 +913,7 @@ def _scope_audit(
     after: dict,
     *,
     node_type: str,
+    connectivity_prefix: str = "G",
     allow_target_topology_changes: bool = False,
 ) -> dict:
     errors = []
@@ -1062,7 +1063,9 @@ def _scope_audit(
     for key in owned_elements:
         row = after["rows"].get(key)
         if row is not None:
-            needed_nodes.update((node_type, ident) for ident in _element_nodes(row, node_type))
+            needed_nodes.update((node_type, ident) for ident in _element_nodes(
+                row, node_type, connectivity_prefix,
+            ))
     owned_support = (set(owned_elements) | needed_nodes) & new_keys
     unowned_new = sorted(new_keys - target_after - owned_support)
     if unowned_new:
@@ -1369,11 +1372,13 @@ def _apply_prepared(
 
         try:
             after = _model_snapshot(base, mesh, clean["deck"], clean["part_ids"])
-            node_type = mesh_cards(clean["deck"], constants).node_type
+            cards = mesh_cards(clean["deck"], constants)
+            node_type = cards.node_type
             audit = _scope_audit(
                 prepared["model"],
                 after,
                 node_type=node_type,
+                connectivity_prefix=cards.connectivity_prefix,
                 allow_target_topology_changes=clean[
                     "allow_target_topology_changes"
                 ],

@@ -12,7 +12,7 @@ from tests.unit.test_cons_seed import Entity, _audit_case, _row
 from tests.unit.test_perimeter_edit import prepared as seed_prepared
 
 
-DECK = SimpleNamespace(NASTRAN=1, ABAQUS=4, LSDYNA=2)
+DECK = SimpleNamespace(NASTRAN=1, ABAQUS=4, LSDYNA=2, ANSYS=6, OPTISTRUCT=23, NXNASTRAN=25)
 
 
 def request():
@@ -50,11 +50,11 @@ def shell():
 
 
 def deck_shell(deck):
-    if deck == DECK.NASTRAN:
-        return shell()
     cards = remesh.mesh_cards(deck, DECK)
+    if not cards.named_element_shapes:
+        return shell()
     fields = {
-        "type": "QUAD", cards.shell_id_field: 10, "PID": 3,
+        "type": "QUAD4" if deck == DECK.ANSYS else "QUAD", cards.shell_id_field: 10, "PID": 3,
         "mat.orient": "mcid" if deck == DECK.ABAQUS else "MCID",
         "FROZEN": "NO", "FROZEN_DELETE": "NO", "FROZEN_ID": "NO",
         "FREEZE ON DEPENETRATION": "NO",
@@ -70,7 +70,8 @@ def deck_shell(deck):
 
 
 def deck_node(deck, ident=1):
-    if deck == DECK.NASTRAN:
+    cards = remesh.mesh_cards(deck, DECK)
+    if not cards.named_element_shapes:
         fields = {
             "TYPE": "GRID", "NID": ident, "CP": 0, "CD": 0, "PS": 0, "SEID": 0,
             "X1": float(ident), "X2": 0.0, "X3": 0.0,
@@ -79,7 +80,6 @@ def deck_node(deck, ident=1):
         }
         kind = "GRID"
     else:
-        cards = remesh.mesh_cards(deck, DECK)
         fields = {
             cards.node_id_field: ident,
             "DEFINED": "YES", "AUXILIARY": "NO", "FROZEN_ID": "NO", "FROZEN_DELETE": "NO",
@@ -198,7 +198,7 @@ class SurfaceRemeshTests(unittest.TestCase):
             remesh._shell_definition(row, DECK.NASTRAN, DECK)
 
     def test_shell_and_node_cards_use_each_deck_layout(self):
-        for deck in (DECK.NASTRAN, DECK.ABAQUS, DECK.LSDYNA):
+        for deck in (DECK.NASTRAN, DECK.ABAQUS, DECK.LSDYNA, DECK.ANSYS):
             with self.subTest(deck=deck):
                 remesh._shell_definition(deck_shell(deck), deck, DECK)
                 remesh._shell_node_definition(deck_node(deck), deck, DECK)
@@ -224,6 +224,10 @@ class SurfaceRemeshTests(unittest.TestCase):
         lsdyna_node["fields"]["TC"] = "1: constraint"
         with self.assertRaisesRegex(ValueError, "TC"):
             remesh._shell_node_definition(lsdyna_node, DECK.LSDYNA, DECK)
+        ansys_node = deck_node(DECK.ANSYS)
+        ansys_node["fields"]["NODAL COORD"] = 7
+        with self.assertRaisesRegex(ValueError, "NODAL COORD"):
+            remesh._shell_node_definition(ansys_node, DECK.ANSYS, DECK)
 
     def test_membership_and_replaceable_keys_follow_native_deck_types(self):
         expected = {
@@ -261,7 +265,7 @@ class SurfaceRemeshTests(unittest.TestCase):
         )
 
     def test_length_mode_reuses_deck_aware_definition_and_fe_protection(self):
-        for deck in (DECK.NASTRAN, DECK.ABAQUS, DECK.LSDYNA):
+        for deck in (DECK.NASTRAN, DECK.ABAQUS, DECK.LSDYNA, DECK.ANSYS, DECK.OPTISTRUCT, DECK.NXNASTRAN):
             cards = remesh.mesh_cards(deck, DECK)
             rows = {
                 ("FACE", 5): {"assignments": {"__part__": 3, "__prop__": 7}},

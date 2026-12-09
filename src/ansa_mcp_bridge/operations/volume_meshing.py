@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 
 from ansa_mcp_shared.framing import MAX_FRAME_BYTES
+from ansa_mcp_shared.operations import model_write_allowed
 
 from ..deck_adapter import mesh_cards
 from . import _model_save, _save_path, entity_catalog as catalog, model_files
@@ -92,10 +93,7 @@ def _solid_node_fields(cards):
 def _canonical_shell_kind(value, cards):
     if type(value) is not str:
         return ""
-    kind = value.strip().upper()
-    if cards.named_element_shapes and kind == "QUAD":
-        return "CQUAD4"
-    return kind
+    return cards.canonical_shell_kind(value.strip().upper()) or ""
 
 
 def _canonical_solid_kind(value):
@@ -110,7 +108,7 @@ def _canonical_solid_kind(value):
 
 
 def _solid_id_field(_cards):
-    # ANSA exposes EID for solid cards in the three supported decks.
+    # ANSA exposes EID for solid cards in the supported decks.
     return "EID"
 
 
@@ -195,7 +193,7 @@ def _bounded_result(params, result):
     return minimal
 
 
-def _execution_context(state, deck):
+def _execution_context(state, deck, *, tool=None):
     state.check_conflict()
     probe = state.probe()
     model, grant = probe.get("model"), probe.get("authorization")
@@ -203,7 +201,9 @@ def _execution_context(state, deck):
         type(model) is not dict
         or type(model.get("epoch")) is not int
         or model["epoch"] <= 0
-        or model.get("write_enabled") is not True
+        or not (
+            model.get("write_enabled") is True if tool is None else model_write_allowed(model, tool)
+        )
         or probe.get("deck") != deck
         or probe.get("connected") is not True
         or probe.get("stopped") is not False
@@ -228,8 +228,8 @@ def _execution_context(state, deck):
     }
 
 
-def _same_context(state, deck, expected):
-    if _execution_context(state, deck) != expected:
+def _same_context(state, deck, expected, *, tool=None):
+    if _execution_context(state, deck, tool=tool) != expected:
         raise RuntimeError("model context or write authorization changed during volume meshing")
 
 
@@ -792,9 +792,9 @@ def _validate_preconditions(snapshot, params, cards):
             f"resolve to an existing {cards.material_type}"
         )
     mat1_fields = mat1["fields"]
-    if mat1_fields.get("MID") != material_id:
+    if mat1_fields.get(cards.material_id_field) != material_id:
         raise RuntimeError(
-            f"{cards.material_type} {material_id} MID does not match its entity ID"
+            f"{cards.material_type} {material_id} {cards.material_id_field} does not match its entity ID"
         )
     defined = mat1_fields.get("DEFINED")
     if "DEFINED" in mat1_fields:

@@ -22,6 +22,16 @@ class MeshCards:
     perimeter_constraint_fields: tuple
     named_element_shapes: bool = False
     product_of_inertia_sign: int = 1
+    length_remesh_validated: bool = False
+    material_id_field: str = "MID"
+    shell_thickness_field: str = "T"
+    shell_material_fields: tuple = ("MID1", "MID2", "MID3", "MID4")
+    shell_shape_aliases: tuple = (("QUAD", "CQUAD4"), ("TRIA", "CTRIA3"))
+
+    def canonical_shell_kind(self, value):
+        if not self.named_element_shapes:
+            return value
+        return next((kind for name, kind in self.shell_shape_aliases if name == value), None)
 
 
 _NASTRAN = MeshCards(
@@ -39,7 +49,7 @@ _ABAQUS = replace(
     shell_id_field="ID", shell_property="SHELL_SECTION", solid_property="SOLID_SECTION",
     material_type="MATERIAL", density_field="DENS", model_write_validated=True, named_element_shapes=True,
     node_card_type="NODE", perimeter_constraint_fields=("SYSTEM", "TRANSFORM"),
-    product_of_inertia_sign=-1,
+    product_of_inertia_sign=-1, shell_material_fields=("MID",),
 )
 
 _LSDYNA = replace(
@@ -48,10 +58,31 @@ _LSDYNA = replace(
     shell_property="SECTION_SHELL", solid_property="SECTION_SOLID",
     material_type="MAT1 MAT_ELASTIC", density_field="RO", model_write_validated=True, named_element_shapes=True,
     node_card_type="*NODE", perimeter_constraint_fields=("TC", "RC"),
-    product_of_inertia_sign=-1,
+    product_of_inertia_sign=-1, shell_thickness_field="T1", shell_material_fields=("MID",),
 )
 
-_LAYOUTS = {"NASTRAN": _NASTRAN, "ABAQUS": _ABAQUS, "LSDYNA": _LSDYNA}
+_ANSYS = replace(
+    _NASTRAN, node_type="NODE", node_id_field="NODE",
+    basic_coordinate_fields=("CSYS", "NODAL COORD"), xyz_fields=("X", "Y", "Z"),
+    connectivity_prefix="N", material_type="MATERIAL", material_id_field="MATID",
+    density_field="DENS_val", node_card_type="NODE", named_element_shapes=True,
+    perimeter_constraint_fields=("CSYS", "NODAL COORD"), product_of_inertia_sign=-1,
+    shell_thickness_field="THCK", shell_material_fields=("MID",),
+    shell_shape_aliases=(("QUAD4", "CQUAD4"), ("TRIA3", "CTRIA3")),
+)
+
+_NASTRAN_SHELL_VARIANT = replace(
+    _NASTRAN, model_write_validated=False, length_remesh_validated=True,
+)
+
+_LAYOUTS = {
+    "NASTRAN": _NASTRAN,
+    "ABAQUS": _ABAQUS,
+    "LSDYNA": _LSDYNA,
+    "ANSYS": _ANSYS,
+    "OPTISTRUCT": _NASTRAN,
+    "NXNASTRAN": _NASTRAN_SHELL_VARIANT,
+}
 
 
 def find_mesh_cards(deck, constants):

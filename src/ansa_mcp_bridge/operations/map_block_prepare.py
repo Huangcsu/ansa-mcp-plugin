@@ -7,6 +7,7 @@ import copy
 import json
 import math
 
+from ..deck_adapter import mesh_cards
 from . import cad_map, cons_seed as seeds, geometry_features as features, inspection
 from . import map_block_inspection, meshing, part_aggregates
 from . import structured_native as native, volume_meshing as guards
@@ -196,15 +197,16 @@ def _bind_assets(base, deck, prepared, returned, result):
 
 def _part_summaries(base, deck, prepared, row):
     fields = row['fields']; source_pid = prepared['source_pid']
-    shell_property_kind = native._shell_property_kind(deck)
-    solid_property_kind = native._solid_property_kind(deck)
-    material_kind = native._material_kind(deck)
+    cards = mesh_cards(deck)
+    shell_property_kind = cards.shell_property
+    solid_property_kind = cards.solid_property
+    material_kind = cards.material_type
     source = seeds._card(base, deck, features._entity(base, deck, shell_property_kind, source_pid))['fields']
     target = prepared['property_evidence']['property']['fields']; pid = target['PID']
     props, materials, names, thicknesses = [], [], {}, []
     for ident, kind, data in sorted(((source_pid, shell_property_kind, source), (pid, solid_property_kind, target))):
         props.append({'Id': str(ident), 'Name': data['Name'], 'Type': kind})
-        mid_fields = ('MID1', 'MID2', 'MID3', 'MID4') if kind == 'PSHELL' else ('MID',)
+        mid_fields = cards.shell_material_fields if kind == shell_property_kind else ('MID',)
         mids = {native._positive_int(data[k], k) for k in mid_fields if data.get(k) is not None}
         mats = []
         for mid in sorted(mids):
@@ -212,13 +214,9 @@ def _part_summaries(base, deck, prepared, row):
             mats.append({'Id': str(mid), 'Name': mat['Name'], 'Type': material_kind})
             names[mid] = mat['Name']
         materials.append({str(ident): mats})
-        if kind in ('PSHELL', 'SHELL_SECTION'):
+        if kind == shell_property_kind:
             thicknesses.append(format(features._number(
-                data['T'], 'shell property thickness', True
-            ), 'g'))
-        elif kind == 'SECTION_SHELL':
-            thicknesses.append(format(features._number(
-                data['T1'], 'SECTION_SHELL thickness', True
+                data[cards.shell_thickness_field], 'shell property thickness', True
             ), 'g'))
         else:
             thicknesses.append('-')
@@ -443,7 +441,8 @@ def readback(state, base, mesh, constants, prepared, volume_id):
         elif key[0] == 'FACE':
             if native._volume_count(a['fields'].pop('Num. Volumes')) != 0 or native._volume_count(b['fields'].pop('Num. Volumes')) != 1:
                 raise RuntimeError('FACE volume count mismatch')
-            if node_kind == 'NODE':
+            mesh_fields = ('Meshed With', 'Type', 'Elem.Length', 'Num.Quads', 'Num.Trias')
+            if node_kind == 'NODE' or any(a['fields'].get(field) != b['fields'].get(field) for field in mesh_fields):
                 face_mesh_display.append(_check_new_face_mesh_fields(
                     a, b, key[1], shell_count_by_face[key[1]], clean['target_length']
                 ))

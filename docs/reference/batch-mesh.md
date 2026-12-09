@@ -1,6 +1,6 @@
 # 原生 Batch Mesh 与 Feature Treatment
 
-本文说明工作源码中的 Batch Mesh 接口。简单整 Part 初划优先使用 `ansa_batchmesh_shell` 的 `plan/apply`。命名 Session 创建与 Part 分配、Session 参数配置及整 Part 初始壳网格共用 ANSA 原生 Batch 流程。`deck` 用于核对当前模型并适配实体回读。一般写入和整 Part Batch Mesh 的公开验收覆盖 NASTRAN、ABAQUS、LS-DYNA。标准圆孔和限定圆角的单特征规则另见本页对应契约。执行遵循[任务与恢复](tasks-api.md)及[架构约束](../architecture.md)。
+本文说明工作源码中的 Batch Mesh 接口。简单整 Part 初划优先使用 `ansa_batchmesh_shell` 的 `plan/apply`。命名 Session 创建与 Part 分配、Session 参数配置及整 Part 初始壳网格共用 ANSA 原生 Batch 流程。`deck` 用于核对当前模型并适配实体回读。整 Part Batch Mesh 的公开真机验收覆盖 NASTRAN、ABAQUS 和 LS-DYNA。ANSYS 和 OPTISTRUCT 也使用当前模型的原生节点和单元布局回读。标准圆孔和限定圆角的单特征规则另见本页对应契约。执行遵循[任务与恢复](tasks-api.md)及[架构约束](../architecture.md)。
 
 ## 整 Part 初始壳网格
 
@@ -110,7 +110,7 @@
 
 日常可直接说“把当前模型里左侧安装支架上直径小于 5 mm 的圆孔填掉，先列候选”。调用方可按零件名查询原生 Part，再把查到的 ID 交给工具。若明确说“整个当前模型”，先列出满足契约的零件和候选孔。只有阈值、且目标可能涉及多个零件时，先列候选范围再确认。需要按孔位保留时，可用特征回读确认对应的 Feature，再传入排除列表。
 
-`ansa_hole_fill` 在壳网格生成前处理显式 `part_ids` 内已识别的圆形 `HOLE 2D`。在 NASTRAN、ABAQUS 或 LS-DYNA 识别选定的 CAD Part，再用 `action="plan"` 预览候选。目标 Part 须无既有 FE，每次最多传入 100 个 Part，计划最多选中 100 个小孔。 [MCP 特征识别](model-features.md#受控特征识别)
+`ansa_hole_fill` 在壳网格生成前处理显式 `part_ids` 内已识别的圆形 `HOLE 2D`。在五种常用 deck 中识别选定的 CAD Part，再用 `action="plan"` 预览候选。目标 Part 须无既有 FE，每次最多传入 100 个 Part，计划最多选中 100 个小孔。 [MCP 特征识别](model-features.md#受控特征识别)
 
 `max_diameter` 为正数，使用模型长度单位，只有原生卡片 `Diam./Size` 严格小于阈值的孔才可进入候选。例如模型使用 mm 时，传 `max_diameter=5` 表示填 ANSA 回读孔径小于 5 mm 的孔。原生识别值可能与名义尺寸略有偏差，计划会列出实际比较值。用 `exclude_feature_ids` 保留已知的安装孔、连接孔或其他功能孔。原生标记为连接、邻近或已有 Washer、Fill、Patch 的孔会跳过，计划给出跳过原因。连接相关识别能力取决于当前模型和已有特征标记。
 

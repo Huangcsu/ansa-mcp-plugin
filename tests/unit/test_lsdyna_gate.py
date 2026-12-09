@@ -29,7 +29,8 @@ class LsdynaGateChecks(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.ansa = types.ModuleType("ansa")
         self.ansa.constants = types.SimpleNamespace(
-            NASTRAN=1, ABAQUS=2, LSDYNA=3, app_version="2026.1.0",
+            NASTRAN=1, ABAQUS=2, LSDYNA=3, ANSYS=6, OPTISTRUCT=23, NXNASTRAN=25,
+            app_version="2026.1.0",
         )
         self.current = None
         self.models = []
@@ -106,7 +107,7 @@ class LsdynaGateChecks(unittest.TestCase):
         )
 
     def test_general_writes_are_admitted_and_claimed_in_all_supported_decks(self):
-        for name in ("NASTRAN", "ABAQUS", "LSDYNA"):
+        for name in ("NASTRAN", "ABAQUS", "LSDYNA", "ANSYS", "OPTISTRUCT"):
             with self.subTest(deck=name):
                 self.deck = getattr(self.ansa.constants, name)
                 initial = self.state.probe()["model"]
@@ -118,6 +119,25 @@ class LsdynaGateChecks(unittest.TestCase):
                 self.submit(scheduler, tool, initial["epoch"], f"op-{name}")
                 scheduler.tasks.create.assert_called_once()
                 self.state.validate_task(self.make_task(tool, initial["epoch"]))
+
+    def test_nx_nastran_only_admits_length_remesh_with_model_witness(self):
+        self.deck = self.ansa.constants.NXNASTRAN
+        initial = self.state.probe()["model"]
+        self.assertFalse(initial["write_enabled"])
+        self.assertEqual(initial["write_tools"], ["mesh_surface"])
+        epoch = initial["epoch"]
+        scheduler = self.make_scheduler()
+        scheduler.submit_task(
+            "mesh_surface", {"method": "remesh_by_length"}, "op-nx",
+            self.target, {"epoch": epoch},
+        )
+        scheduler.tasks.create.assert_called_once()
+        self.state.validate_task(self.make_task("mesh_surface", epoch))
+        with self.assertRaisesRegex(RuntimeError, "writes are closed"):
+            self.state.validate_task(self.make_task("mesh_surface_remesh", epoch))
+
+        unwitnessed, _ = self.new_state(usable=False)
+        self.assertEqual(unwitnessed.probe()["model"]["write_tools"], [])
 
     def test_general_write_gate_and_forged_limited_lists(self):
         self.assertTrue(model_write_allowed({"write_enabled": True}, "entity_create"))

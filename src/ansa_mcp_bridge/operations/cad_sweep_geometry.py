@@ -243,6 +243,11 @@ def verify_planar_quad(raw, corners, tolerance=1e-7):
                 'representation_preference':int(q[5]),'parameter_curve_terminal_metadata':terminal,
                 'parameter_curve_linear_deviation_bound_uv':uv_deviation,
                 'parameter_curve_mapped_deviation_bound_mm':mapped_segment_deviation,
+                'plane':{'point':list(a),'normal':normal},
+                'surface_plane_verified':True,
+                'maximum_support_radius_mm':max(math.dist(a,point) for point in net),
+                'trimmed_domain':{'status':'verified','uv_vertices':uv_vertices,
+                                  'model_vertices':[evaluate(point) for point in uv_vertices]},
                 'continuous_export_domain_verified':True,'exact_native_CAD_equivalence_proven':False}
     except iges._Unsupported as exc:
         return {'status':'unsupported','reason':str(exc),'continuous_export_domain_verified':False,

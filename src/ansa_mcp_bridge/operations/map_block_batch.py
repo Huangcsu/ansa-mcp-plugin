@@ -7,6 +7,7 @@ import copy
 import itertools
 import math
 
+from ..deck_adapter import mesh_cards
 from . import cad_map, cad_sweep_candidates as candidates, cons_seed as seeds
 from . import geometry_features as features, inspection, map_block_inspection
 from . import meshing_context, part_aggregates, structured_native as native
@@ -359,6 +360,7 @@ def readback(state, base, mesh, constants, prepared):
         native_default_fields=single._native_node_defaults(deck),
         node_identity_field=node_identity_field,
         node_coordinate_fields=node_coordinate_fields,
+        connectivity_prefix=mesh_cards(deck, constants).connectivity_prefix,
     )
     current = map_block_inspection.capture(state, base, mesh, constants, deck, prepared['block']['volume_ids'])
     if (current['face_membership'] != prepared['block']['face_membership'] or current['surface_mesh'] != prepared['block']['surface_mesh']

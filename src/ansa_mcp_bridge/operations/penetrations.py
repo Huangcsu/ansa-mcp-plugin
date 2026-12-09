@@ -229,7 +229,7 @@ def execute(state, tool, params):
 
     deck = inspection._deck(base, params)
     cards = mesh_cards(deck, constants)
-    read_thickness = cards.shell_property == "PSHELL"
+    read_thickness = deck == getattr(constants, "NASTRAN", None)
     if thickness_mode == "property" and not read_thickness:
         raise NotImplementedError("property thickness for mesh_penetrations currently requires NASTRAN PSHELL")
 
