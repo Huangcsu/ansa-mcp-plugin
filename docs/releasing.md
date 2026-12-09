@@ -1,6 +1,6 @@
 # 发布说明
 
-本项目从单一源码仓库构建外部服务和 ANSA 原生桥接。版本以 `pyproject.toml` 及配套构建脚本为准；当前为 `0.1.3` 预览版。各版本变更见[更新记录](../CHANGELOG.md)。
+本项目从单一源码仓库构建外部服务和 ANSA 原生桥接。版本以 `pyproject.toml`、原生入口和配套构建脚本为准。当前版本为 [v0.2.0](https://github.com/Huangcsu/ansa-mcp-plugin/releases/tag/v0.2.0)，各版本变更见[更新记录](../CHANGELOG.md)。
 
 ## 源码范围
 
@@ -32,6 +32,6 @@ GitHub 源码仓库为 [Huangcsu/ansa-mcp-plugin](https://github.com/Huangcsu/an
 
 - 为正式分发记录完整的提交到产物对应，并补充依赖下载哈希。
 - 对新生成的官方 `.bpkg` 完成对应安装运行验证后再发布附件。
-- 发布说明明确预览版范围、其他版本未验收及接触/机构判断限制。
+- 每次发布列出实际验证的 ANSA 版本、安装方式和功能范围。
 
 公开文档和源码准备完成不等于已经推送、打标签或创建 Release。

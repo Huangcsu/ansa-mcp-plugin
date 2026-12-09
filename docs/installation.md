@@ -2,7 +2,7 @@
 
 适用环境：Windows、64 位 CPython 3.12、拥有有效许可证的 ANSA 2026.1.0 GUI。外部服务和 ANSA 原生桥接分别安装，并使用同一个私有 `runtime_home`。
 
-当前源码版本为 `0.1.3` 预览版。仓库首页提供源码开发安装；独立发行需要配套 wheel 和官方 `.bpkg`，不能只安装其中一端。
+当前版本为 `0.2.0`，下载见 [GitHub Release](https://github.com/Huangcsu/ansa-mcp-plugin/releases/tag/v0.2.0)。仓库首页提供源码安装。独立安装需同时准备同版外部 wheel 和 ANSA 原生 `.bpkg`。
 
 ## 源码开发安装
 
@@ -76,16 +76,16 @@ Windows 常驻后端通过同一用户的 WMI 进程创建接口隐藏启动，�
 .\.venv\Scripts\python.exe -B -X utf8 scripts/build_external_release.py
 ```
 
-输出 `dist/v0.1.3/ansa_mcp_plugin-0.1.3-py3-none-any.whl` 和包含文件清单及 SHA256 的 manifest。构建器审计包边界；wheel 包含外部服务、共享包及发行元数据。
+输出 `dist/v0.2.0/ansa_mcp_plugin-0.2.0-py3-none-any.whl` 和包含文件清单及 SHA256 的 manifest。构建器会先审计包边界。wheel 包含外部服务、共享包及发行元数据。
 
 用 Python 3.12 执行安装器，安装目录必须尚不存在：
 
 ```powershell
 py -3.12 scripts/install_external_release.py `
-  --wheel dist/v0.1.3/ansa_mcp_plugin-0.1.3-py3-none-any.whl `
+  --wheel dist/v0.2.0/ansa_mcp_plugin-0.2.0-py3-none-any.whl `
   --lock packaging/requirements-runtime.lock `
-  --install-dir "$env:USERPROFILE/ANSA-MCP-Plugin-Installations/v0.1.3" `
-  --runtime-home "$env:USERPROFILE/ANSA-MCP-Plugin-Runtime/v0.1.3"
+  --install-dir "$env:USERPROFILE/ANSA-MCP-Plugin-Installations/v0.2.0" `
+  --runtime-home "$env:USERPROFILE/ANSA-MCP-Plugin-Runtime/v0.2.0"
 ```
 
 安装器在发行安装目录内创建独立 venv、安装固定版本依赖、执行 `pip check` 并初始化私有目录。发行安装使用生成的 `mcp-config.json` 中已绑定的绝对解释器路径。下载失败时保留失败回执，不放宽依赖绕过错误。
@@ -104,7 +104,7 @@ py -3.12 scripts/install_external_release.py `
 
 ```powershell
 .\.venv\Scripts\python.exe -B -X utf8 scripts/stage_native_release.py `
-  --output-dir build/native-0.1.3
+  --output-dir build/native-0.2.0
 ```
 
 输出目录必须不存在。脚本按显式源码清单复制并生成 SHA256 清单，随后由 ANSA 官方 Packager 根据暂存的 `.ppl` 构建 `.bpkg`，再通过官方 Installer 安装。脚本本身不生成 `.bpkg`。
@@ -113,8 +113,8 @@ Windows Packager 如需已验证的 GBK 文本兼容副本，可在新的目录�
 
 ```powershell
 .\.venv\Scripts\python.exe -B -X utf8 scripts/stage_native_packager_compat.py `
-  --source-dir build/native-0.1.3 `
-  --output-dir build/native-0.1.3-packager
+  --source-dir build/native-0.2.0 `
+  --output-dir build/native-0.2.0-packager
 ```
 
 兼容过程保留源文件，记录逐文件哈希和编码转换；不能把普通 ZIP 改名为 `.bpkg`。官方 Packager/Installer 的具体界面及参数以用户安装版本附带的帮助为准。
@@ -122,7 +122,7 @@ Windows Packager 如需已验证的 GBK 文本兼容副本，可在新的目录�
 正式入口从 ANSA 进程环境变量 `ANSA_MCP_PLUGIN_CONFIG` 指定的绝对 JSON 路径读取配置。可指向外部安装生成的 `install-manifest.json`，复用其中的 `runtime_home`。未设置时读取用户目录的 `.ansa-mcp-plugin/installation.json`。环境变量须在启动 ANSA 前设置，例如：
 
 ```powershell
-$env:ANSA_MCP_PLUGIN_CONFIG = Join-Path $env:USERPROFILE 'ANSA-MCP-Plugin-Installations/v0.1.3/install-manifest.json'
+$env:ANSA_MCP_PLUGIN_CONFIG = Join-Path $env:USERPROFILE 'ANSA-MCP-Plugin-Installations/v0.2.0/install-manifest.json'
 ```
 
 通过官方 Installer 安装配套 `.bpkg` 后，在 **Tools → Development → Plugins Manager** 中确认 **ANSA MCP Plugin** 已启用；若更改启用状态，保存 ANSA GUI Settings 并重启。随后从 **Custom → Plugins → ANSA MCP Plugin → Control Panel** 打开面板。首次点击时读取上述配置并启动桥接；MCP 后端启动后，在目标 ANSA 面板点击连接，再通过连接状态和模型快照核对活动目标。

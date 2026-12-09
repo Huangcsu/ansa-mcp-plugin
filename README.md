@@ -2,13 +2,13 @@
 
 **让 AI 调用 ANSA 原生功能，完成有限元前处理，并回读实际结果。**
 
-![状态为 0.1.3 源码预览版](https://img.shields.io/badge/0.1.3-源码预览版-e8b46a?style=flat-square) [![项目源码许可证为 MIT](https://img.shields.io/badge/项目源码-MIT-315e66?style=flat-square)](LICENSE)
+[![GitHub Release v0.2.0](https://img.shields.io/badge/release-v0.2.0-315e66?style=flat-square)](https://github.com/Huangcsu/ansa-mcp-plugin/releases/tag/v0.2.0) [![项目源码许可证为 MIT](https://img.shields.io/badge/项目源码-MIT-315e66?style=flat-square)](LICENSE)
 
 [演示视频](#演示视频) · [核心能力](#核心能力) · [快速开始](#快速开始) · [复杂六面体工作流](#复杂六面体工作流) · [许可证](#许可证)
 
 ANSA MCP Plugin 通过 [Model Context Protocol（MCP）](https://modelcontextprotocol.io/) 将 AI 客户端连接到本机 ANSA。你可以用自然语言指定模型范围、网格尺寸和质量准则。AI 选择并串联工具，ANSA 执行原生操作，插件核对目标模型并返回任务状态和模型数据。仓库也提供可选的 STEP 分块工具和面向复杂六面体网格的 Agent Skills。
 
-> **0.1.3 源码预览版**可按本文安装。配套正式安装包尚未发布。各项能力的实际验证范围见[验收记录](docs/acceptance.md)，源码变化见[更新记录](CHANGELOG.md)。
+> **v0.2.0** 的下载见 [GitHub Release](https://github.com/Huangcsu/ansa-mcp-plugin/releases/tag/v0.2.0)。下方提供源码安装步骤，支持范围见[验收记录](docs/acceptance.md)，版本变化见[更新记录](CHANGELOG.md#0202026-12-09)。
 
 ## 演示视频
 

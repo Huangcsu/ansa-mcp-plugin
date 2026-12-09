@@ -25,9 +25,9 @@ release_build = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(release_build)
 
 
-def _write_test_wheel(directory: Path, *, extra_files=(), version="0.1.3", requires_dist=None) -> Path:
-    wheel_path = directory / "ansa_mcp_plugin-0.1.3-py3-none-any.whl"
-    dist_info = "ansa_mcp_plugin-0.1.3.dist-info"
+def _write_test_wheel(directory: Path, *, extra_files=(), version="0.2.0", requires_dist=None) -> Path:
+    wheel_path = directory / "ansa_mcp_plugin-0.2.0-py3-none-any.whl"
+    dist_info = "ansa_mcp_plugin-0.2.0.dist-info"
     dependencies = requires_dist or ("mcp>=1.30,<2", "pydantic>=2.11,<3")
     metadata = "\n".join(
         [
@@ -90,14 +90,14 @@ class ReleaseBuildTests(unittest.TestCase):
             wheel = _write_test_wheel(Path(temp_dir))
             audit = release_build.audit_wheel(wheel)
 
-        self.assertEqual(audit["version"], "0.1.3")
+        self.assertEqual(audit["version"], "0.2.0")
         self.assertEqual(
             {name.split("/", 1)[0] for name in audit["files"] if "/" in name},
-            {"ansa_mcp_plugin", "ansa_mcp_shared", "ansa_mcp_plugin-0.1.3.dist-info"},
+            {"ansa_mcp_plugin", "ansa_mcp_shared", "ansa_mcp_plugin-0.2.0.dist-info"},
         )
 
     def test_audit_accepts_dist_info_license_file(self):
-        relative_license = "ansa_mcp_plugin-0.1.3.dist-info/licenses/LICENSE"
+        relative_license = "ansa_mcp_plugin-0.2.0.dist-info/licenses/LICENSE"
         with tempfile.TemporaryDirectory() as temp_dir:
             wheel = _write_test_wheel(
                 Path(temp_dir),

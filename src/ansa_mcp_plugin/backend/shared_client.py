@@ -25,7 +25,7 @@ from .scheduler import ContextMismatchError, TaskNotFoundError, validate_wait_ms
 
 
 _PROTOCOL = "ansa-mcp-plugin-rpc/1"
-_BUILD = "0.1.3"
+_BUILD = "0.2.0"
 _MAX_FRAME_BYTES = 16 * 1024 * 1024
 _ENDPOINT_NAME = "backend.endpoint.json"
 _STARTUP_LOCK_NAME = "backend.start.lock"

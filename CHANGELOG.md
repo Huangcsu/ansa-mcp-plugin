@@ -1,5 +1,15 @@
 # 更新记录
 
+## 0.2.0（2026-12-09）
+
+- 增加外部单实体 STEP 的对称性预检、指定切面试切和导出回读。使用可选的 CadQuery/OCP 环境。
+- 增加跨宿主 ANSA Skills、复杂六面体案例和块组交接样例。可独立使用 Gmsh 试划关键块及邻块。
+- 扩展 NASTRAN、LS-DYNA、ABAQUS、ANSYS 和 OPTISTRUCT 的通用几何与网格适配，补充原生 Batch Mesh 特征规则、MapBlock 端盖编辑及局部返工。
+- 支持按用途选择 MCP 工具组，并改进任务有界等待、原任务恢复和共享后端安全停机。
+- 旧 `ansa_mesh_surface` 入口退役。符合条件的整 Part 壳网格初划用 `ansa_batchmesh_shell`，四边映射用 `ansa_mesh_mapped_surface`，已有壳网格重划用 `ansa_mesh_surface_remesh`。[迁移说明](docs/tools.md#面网格入口迁移)
+
+下载与安装范围见 [v0.2.0 Release](https://github.com/Huangcsu/ansa-mcp-plugin/releases/tag/v0.2.0)。
+
 ## 2026-12-08 面网格入口迁移（工作源码）
 
 - 退役旧 `ansa_mesh_surface` 和局部 `length` 初划。符合条件的整 Part 初划使用 `ansa_batchmesh_shell`。
