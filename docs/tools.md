@@ -100,7 +100,7 @@
 
 `ansa_hole_fill` 在显式 Part 范围内按孔径预览和填充已识别的圆形内孔，支持排除 Feature。见[按直径阈值填小孔](reference/batch-mesh.md#按直径阈值填小孔)。
 
-`ansa_cad_partition` 用于干净 STEP 的外部试切与导出。`preview` 真试切并回读闭合体块和公共面，`export` 校验预览指纹并重读导出文件。使用独立 CAD Python，参数和交接见[外部 STEP 分块](reference/cad-partition.md)。
+`ansa_cad_partition` 用于干净单实体 STEP 的对称性预检、试切与导出。`symmetry` 只读核对候选镜面和旋转，`preview` 真试切并回读闭合体块和公共面，`export` 校验预览指纹并重读导出文件。使用独立 CAD Python，参数和交接见[外部 STEP 分块](reference/cad-partition.md)。
 
 ## 使用契约
 

@@ -1,14 +1,20 @@
 # CadQuery/OpenCascade 外部 STEP 分块
 
-`ansa_cad_partition` 用于缺少现成体块的单实体 STEP。Agent 设计候选切面，CadQuery 构造几何，OCP 调用 OpenCascade `BOPAlgo_Splitter` 实际切分。MCP 返回闭合体块、体积、短边小面及公共面归属。原生 `ansa_geometry_partition_plan/apply` 适用于其契约内已加载到 ANSA 的 FACE 切分和局部处理。
+`ansa_cad_partition` 用于单实体 STEP 的几何对称性预检、试切与导出。分块时由 Agent 设计候选切面，CadQuery 构造几何，OCP 调用 OpenCascade `BOPAlgo_Splitter` 实际切分。MCP 返回闭合体块、体积、短边小面及公共面归属。原生 `ansa_geometry_partition_plan/apply` 适用于其契约内已加载到 ANSA 的 FACE 切分和局部处理。
 
 ## 配置
 
-工具在 `geometry` 和 `full` 组公开。用 `--cad-python <绝对路径>` 或 `ANSA_MCP_CAD_PYTHON` 指定已安装 CadQuery/OCP 的 Python。参数优先于环境变量，未配置时使用 MCP 自身的 Python。只有调用分块时才启动 CAD 子进程，依赖缺失时返回 `CAD_KERNEL_UNAVAILABLE`。正式安装包无需包含第三方 CAD 库。若另外制作包含 OCCT 二进制的发行包，按实际发行文件核对 Apache 2.0、LGPL 2.1 及 OCCT 特别例外等许可。
+工具在 `geometry` 和 `full` 组公开。用 `--cad-python <绝对路径>` 或 `ANSA_MCP_CAD_PYTHON` 指定已安装 CadQuery/OCP 的 Python。参数优先于环境变量，未配置时使用 MCP 自身的 Python。调用该工具时才启动 CAD 子进程，依赖缺失时返回 `CAD_KERNEL_UNAVAILABLE`。正式安装包无需包含第三方 CAD 库。若另外制作包含 OCCT 二进制的发行包，按实际发行文件核对 Apache 2.0、LGPL 2.1 及 OCCT 特别例外等许可。
 
 所有路径在运行 MCP 前端的机器上解析，可从不同宿主调用同一 schema。无需绑定 ANSA。该工具的回执直接返回给调用方，使用文件是否存在与 SHA-256 核对已成功发布的产物。
 
-## 参数和两段操作
+## 对称性预检
+
+分块前可调用 `action="symmetry"` 和单实体 STEP 的 `source_path`。默认过实体体积重心，从坐标轴和有限几何轴提出镜面及 180° 旋转候选。可以通过 `symmetry_candidates` 指定待核对的变换，用 `discover_symmetry=false` 只检查这些候选。镜面用 `kind="mirror"`、`origin`、`normal`；旋转用 `kind="rotation"`、`origin`、`axis`、`angle_deg`。坐标和 `linear_tolerance_mm` 使用毫米，`relative_volume_tolerance` 是相对体积容差。
+
+预检在内核中比较原实体与变换后实体的双向差体积，体积差必须同时满足相对体积预算和表面积乘线性容差的预算。`tolerance_gate` 回报当前几何尺度及允许的线性容差上限。用 `data.candidates` 的逐项结论、候选来源和未核实项判断处理范围。自动候选覆盖有限，验证某个角度时可显式传入。工程材料、连接、载荷和边界条件，以及 ANSA 内的公共面和可映射性各自需要证据。`symmetry` 只返回检查结果。
+
+## 试切和导出
 
 需要准备候选切面时，可在同一 CadQuery/OCP 解释器运行 `python -m ansa_mcp_plugin.cad_partition_candidates <source.step>`。按[候选切面与接口规划](../../skills/complex-hex-meshing/references/sweep-and-interface-planning.md#生成并验证两类候选)选取输出中的独立 `cuts`，交给下方的 `preview` 真试切。
 

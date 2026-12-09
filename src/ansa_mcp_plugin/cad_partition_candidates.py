@@ -3,43 +3,18 @@
 import argparse
 from collections import defaultdict
 from hashlib import file_digest
-from itertools import combinations, product
+from itertools import product
 import json
 import math
 from pathlib import Path
 
-from .cad_partition_worker import make_cutter, read_step, solid_rows
-
-
-def _unsigned(vector):
-    unit = vector.normalized()
-    components = unit.toTuple()
-    sign_component = components[max(range(3), key=lambda index: abs(components[index]))]
-    return -unit if sign_component < 0 else unit
-
-
-def _face_geometry(faces):
-    from OCP.BRepAdaptor import BRepAdaptor_Surface
-    from cadquery import Vector
-
-    planes = {}
-    cylinders = {}
-    for index, face in enumerate(faces, start=1):
-        kind = face.geomType()
-        if kind == "PLANE":
-            planes[index] = _unsigned(face.normalAt())
-        elif kind == "CYLINDER":
-            direction = BRepAdaptor_Surface(face.wrapped).Cylinder().Axis().Direction()
-            cylinders[index] = _unsigned(Vector(direction.X(), direction.Y(), direction.Z()))
-    return planes, cylinders
-
-
-def _add_axis(axes, direction, evidence, alignment):
-    for axis in axes:
-        if abs(axis[0].dot(direction)) >= alignment:
-            axis[1].append(evidence)
-            return
-    axes.append((direction, [evidence]))
+from .cad_partition_worker import (
+    face_geometry,
+    geometric_axes,
+    make_cutter,
+    read_step,
+    solid_rows,
+)
 
 
 def _plane(face, normal):
@@ -219,18 +194,15 @@ def suggest_cuts(source, *, limit=12, linear_tolerance_mm=1e-6, angle_tolerance_
     for index, face in enumerate(faces, start=1):
         for edge in face.Edges():
             edges[edge].append(index)
-    planes, cylinders = _face_geometry(faces)
+    planes, cylinders = face_geometry(faces)
+    axes = geometric_axes(
+        faces,
+        angle_tolerance_deg=angle_tolerance_deg,
+        planes=planes,
+        cylinders=cylinders,
+        edge_owners=edges,
+    )
     alignment = math.cos(math.radians(angle_tolerance_deg))
-    axes = []
-    for index, direction in planes.items():
-        _add_axis(axes, direction, {"kind": "planar_face_normal", "faces": [index]}, alignment)
-    for index, direction in cylinders.items():
-        _add_axis(axes, direction, {"kind": "cylinder_axis", "faces": [index]}, alignment)
-    neighbors = {tuple(sorted(indices)) for indices in edges.values() if len(indices) == 2}
-    for first, second in sorted(neighbors):
-        if first in planes and second in planes and abs(planes[first].dot(planes[second])) < alignment:
-            _add_axis(axes, _unsigned(planes[first].cross(planes[second])),
-                      {"kind": "adjacent_planar_normals_cross", "faces": [first, second]}, alignment)
 
     box = solid.BoundingBox()
     sweep = _support_planes(faces, planes, axes, box, linear_tolerance_mm, limit)
