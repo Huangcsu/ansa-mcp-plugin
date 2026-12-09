@@ -88,6 +88,8 @@ plan只读，绑定完整模型/CAD导出、配置及目标上下文，返回 `p
 
 `ansa_mesh_map_block_inspect` 接受明确 `volume_ids`，只读取已有 `Type="Map Block"` 体，不调用 `mesh.MapBlock`、`VolumesMap` 或任何网格生成器。`GetVolumeBoundary` 与 `CollectEntities(VOLUME, FACE)` 的完整 FACE 清单须一致；`GetMapVolumeBoundaries` 的 master/slave/round 原样回读，缺项、重复或范围外边界不能算端盖完整。
 
+回执中的 `summary.fill_support` 基于同一次采集报告单面扫掠候选、复合端盖候选、未通过的原生状态和候选填充入口。可通过 `ansa_mesh_evidence_page(section="fill_diagnosis")` 读取各块的原因码。四体孔环的候选提示需要按原 `annular_options` 契约提供参数和完成预检。一般复合端盖的准备与填充仍缺少原生写入验收，本诊断只读取原生状态与边界证据。
+
 原生 `State="Ready to Mesh"` 且端盖/侧壁为完整不相交分组时报告 `native_ready`；`State="Non Mappable"` 始终报告 `native_non_mappable`，即使 MapBlock 曾成功返回 VOLUME。其余状态为 `incomplete`。这只是原生状态诊断，`usable_for_mutation=false`；不证明 CAD 连续覆盖、端盖节点一一对应、层数、块间共形、实体质量或可安全执行后续写操作。
 
 结果分开存储 `volumes`、`face_membership`、`surface_mesh` 及 `cad_witness`。单 FACE 宏才确认逐面 SHELL 归属，多 FACE 宏保留原始成员及歧义；全部宏 SHELL、连接、PID 和基本坐标 GRID 都纳入来源指纹。分页重新读取体卡片、分组、CAD 导出与实际面网格，不靠相同计数判定新鲜性。支持 NASTRAN、LS-DYNA、ABAQUS、ANSYS 和 OPTISTRUCT 的已保存毫米模型，体须为 FACE 定义的 MapBlock；普通 Type=Map 体不混用该契约。

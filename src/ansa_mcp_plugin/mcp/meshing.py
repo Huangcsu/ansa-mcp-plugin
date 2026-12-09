@@ -100,7 +100,7 @@ class SurfaceRemeshOptions(BaseModel):
         return self
 
 
-def register(server, original_submit):
+def register(server, original_submit, submit_short_read):
     def submit(tool, params, operation_id, target, model, ttl):
         params = {key: value for key, value in params.items()
                   if not (key == "deck" and value is None)}
@@ -205,17 +205,17 @@ def register(server, original_submit):
         }, operation_id, expected_target, expected_model, ttl_seconds)
 
     @server.tool(structured_output=True)
-    def ansa_mesh_settings(operation_id: OperationId, expected_target: ExpectedTarget,
-                           expected_model: ExpectedModel,
-                           action: Literal["read", "update"] = "read",
-                           expected_settings: MeshSettingsSnapshot | None = None,
-                           settings: MeshSettingsChange | None = None,
-                           ttl_seconds: TTL = 300) -> Annotated[CallToolResult, ToolResult]:
-        """Read shell mesh settings or update explicit values for this ANSA session with complete current-value preconditions; do not write defaults files or generate mesh."""
+    async def ansa_mesh_settings(operation_id: OperationId, expected_target: ExpectedTarget,
+                                 expected_model: ExpectedModel,
+                                 action: Literal["read", "update"] = "read",
+                                 expected_settings: MeshSettingsSnapshot | None = None,
+                                 settings: MeshSettingsChange | None = None,
+                                 ttl_seconds: TTL = 300) -> Annotated[CallToolResult, ToolResult]:
+        """Read shell mesh settings or queue an explicit update with complete current-value preconditions. A read may return its completed result after a short wait. This tool does not write defaults files or generate mesh."""
         if action == "read":
             if expected_settings is None and settings is None:
-                return submit("mesh_settings_read", {}, operation_id,
-                              expected_target, expected_model, ttl_seconds)
+                return await submit_short_read("mesh_settings_read", {}, operation_id,
+                                               expected_target, expected_model, ttl_seconds)
             error = "read does not accept expected_settings or settings"
         elif expected_settings is not None and settings is not None:
             return submit("mesh_settings_update", {

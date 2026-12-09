@@ -343,6 +343,56 @@ class TaskHistoryMcpChecks(unittest.IsolatedAsyncioTestCase):
                     "task_id": record["task_id"], "wait_ms": wait_ms,
                 })
 
+    async def test_short_read_wait_error_keeps_admitted_task_receipt(self):
+        from ansa_mcp_plugin.__main__ import create_server
+
+        record = self.create("short-read")
+        args = {
+            "operation_id": record["operation_id"],
+            "expected_target": record["task"]["target"],
+            "expected_model": record["task"]["model"],
+        }
+        submit = Mock(return_value=record)
+        query = Mock(side_effect=OSError("backend disconnected after admission"))
+        service = SimpleNamespace(submit_task=submit, query_task=query)
+        server = create_server(service, short_read_wait_ms=75)
+
+        reply = self.structured(await server.call_tool("ansa_model_summary", args))
+
+        self.assertTrue(reply["ok"])
+        self.assertEqual(reply["status"], "queued")
+        self.assertEqual(reply["task_id"], record["task_id"])
+        self.assertEqual(reply["operation_id"], record["operation_id"])
+        self.assertTrue(reply["warnings"])
+        submit.assert_called_once_with("model_summary", {}, record["operation_id"],
+                                       args["expected_target"], args["expected_model"], 300)
+        query.assert_called_once_with(record["task_id"], record["operation_id"], 75)
+
+    async def test_short_read_returns_receipt_when_query_transport_stalls(self):
+        import asyncio
+        from ansa_mcp_plugin.__main__ import create_server
+
+        record = self.create("slow-query")
+        release = threading.Event()
+
+        def query(*_args):
+            release.wait(5)
+            return record
+
+        service = SimpleNamespace(submit_task=Mock(return_value=record), query_task=Mock(side_effect=query))
+        server = create_server(service, short_read_wait_ms=50)
+        try:
+            result = await asyncio.wait_for(server.call_tool("ansa_model_summary", {
+                "operation_id": record["operation_id"],
+                "expected_target": record["task"]["target"],
+                "expected_model": record["task"]["model"],
+            }), timeout=1)
+        finally:
+            release.set()
+        self.assertEqual(self.structured(result)["task_id"], record["task_id"])
+        self.assertEqual(self.structured(result)["status"], "queued")
+        service.query_task.assert_called_once_with(record["task_id"], record["operation_id"], 50)
+
     async def test_task_list_filters_shape_privacy_strict_schema_and_tool_count(self):
         from mcp.server.fastmcp.exceptions import ToolError
 

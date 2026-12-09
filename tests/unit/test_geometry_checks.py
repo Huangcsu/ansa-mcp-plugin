@@ -421,7 +421,7 @@ class GeometryChecksMcpTests(unittest.IsolatedAsyncioTestCase):
             ).as_mcp()
 
         server = FastMCP("geometry-check-inspect")
-        register(server, object(), submit)
+        register(server, object(), submit, None)
         args = {
             "operation_id": "geometry-check",
             "expected_target": target,

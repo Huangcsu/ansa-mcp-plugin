@@ -260,7 +260,7 @@ class GeometrySweepOptions(StrictModel):
     tolerance: Annotated[float, Field(strict=True, gt=0, le=0.001, allow_inf_nan=False)] = 1e-7
 
 
-def register(server, submit):
+def register(server, submit, submit_short_read):
     @server.tool(structured_output=True)
     def ansa_mesh_seed_plan(
         operation_id: OperationId, expected_target: ExpectedTarget,
@@ -682,7 +682,7 @@ def register(server, submit):
         return submit(tool, params, operation_id, expected_target, expected_model, ttl_seconds)
 
     @server.tool(structured_output=True)
-    def ansa_mesh_map_block_inspect(
+    async def ansa_mesh_map_block_inspect(
         operation_id: OperationId, expected_target: ExpectedTarget,
         expected_model: ExpectedModel, deck: Deck, volume_ids: MapBlockVolumeIds,
         ttl_seconds: TTL = 300,
@@ -691,13 +691,15 @@ def register(server, submit):
 
         在冻结或填充前，将 master/slave/round 与预期流向及共享边分段比较。
         Ready to Mesh 表示原生状态，选面的工程适用性仍须核对。
+        返回 fill_diagnosis，分别区分仅基于原生 cap 分组形状的几何候选、原生
+        caps 状态和公开 fill 候选路由。短等候内完成时直接返回证据回执。
 
         最多20体、100 FACE、5000 SHELL、10000 GRID。区分Ready to Mesh与Non Mappable，
         不调用MapBlock或生成实体；原生ready不代表几何覆盖、共形或质量通过。
         分页重新绑定 CAD 及面网格。支持 NASTRAN、ABAQUS 和 LS-DYNA 已保存的毫米模型。
         """
-        return submit("mesh_map_block_inspect", {"deck": deck, "volume_ids": volume_ids},
-                      operation_id, expected_target, expected_model, ttl_seconds)
+        return await submit_short_read("mesh_map_block_inspect", {"deck": deck, "volume_ids": volume_ids},
+                                       operation_id, expected_target, expected_model, ttl_seconds)
 
     @server.tool(structured_output=True)
     def ansa_geometry_sweep_candidates(

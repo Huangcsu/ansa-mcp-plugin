@@ -18,7 +18,7 @@ class DeletePrecondition(BaseModel):
     expected_fields: dict[str, Any] = Field(min_length=1)
 
 
-def register(server, service, submit):
+def register(server, service, submit, submit_short_read):
     original_submit = submit
     def submit(tool, params, operation_id, target, model, ttl):
         params = {key: value for key, value in params.items() if not (key == "deck" and value is None)}
@@ -74,11 +74,13 @@ def register(server, service, submit):
         return submit("entity_find", {"pattern": pattern, "match": match, "deck": deck, "offset": offset, "limit": limit}, operation_id, expected_target, expected_model, ttl_seconds)
 
     @server.tool(structured_output=True)
-    def ansa_model_summary(operation_id: OperationId, expected_target: ExpectedTarget, expected_model: ExpectedModel,
-                           deck: Annotated[int, Field(strict=True)] | None = None,
-                           ttl_seconds: TTL = 300) -> Annotated[CallToolResult, ToolResult]:
-        """Read database path, deck name and total/eight category counts, including hidden entities. Pair with the same snapshot model context. Unavailable category counts are null with errors; an unavailable total fails. Totals are native counts, not category sums or a model-loaded flag."""
-        return submit("model_summary", {"deck": deck}, operation_id, expected_target, expected_model, ttl_seconds)
+    async def ansa_model_summary(operation_id: OperationId, expected_target: ExpectedTarget, expected_model: ExpectedModel,
+                                 deck: Annotated[int, Field(strict=True)] | None = None,
+                                 ttl_seconds: TTL = 300) -> Annotated[CallToolResult, ToolResult]:
+        """Read database path, deck name and total/eight category counts, including hidden entities. Pair with the same snapshot model context. Unavailable category counts are null with errors; an unavailable total fails. Totals are native counts, not category sums or a model-loaded flag. A short wait can return the completed result inline; query the original task only if it is pending or unknown."""
+        params = {} if deck is None else {"deck": deck}
+        return await submit_short_read("model_summary", params, operation_id, expected_target,
+                                       expected_model, ttl_seconds)
     _forbid_extra_arguments(server, "ansa_model_summary")
 
     @server.tool(structured_output=True)
@@ -144,17 +146,18 @@ def register(server, service, submit):
     _forbid_extra_arguments(server, "ansa_api_reference")
 
     @server.tool(structured_output=True)
-    def ansa_model_inspect(operation_id: OperationId, expected_target: ExpectedTarget, expected_model: ExpectedModel,
-                           action: Literal["geometry_inventory", "face_properties", "entity_metrics", "mass_properties", "surface_members", "mesh_quality", "geometry_check", "entity_visibility", "visibility_snapshot"],
-                           deck: Annotated[int, Field(strict=True)], options: dict[str, Any] | None = None,
-                           ttl_seconds: TTL = 300) -> Annotated[CallToolResult, ToolResult]:
+    async def ansa_model_inspect(operation_id: OperationId, expected_target: ExpectedTarget, expected_model: ExpectedModel,
+                                 action: Literal["geometry_inventory", "face_properties", "entity_metrics", "mass_properties", "surface_members", "mesh_quality", "geometry_check", "entity_visibility", "visibility_snapshot"],
+                                 deck: Annotated[int, Field(strict=True)], options: dict[str, Any] | None = None,
+                                 ttl_seconds: TTL = 300) -> Annotated[CallToolResult, ToolResult]:
         """Queue bounded inspection or a display change; options are checked for each action and no auto_fix is accepted.
 
         face_properties requires face_ids (1-100). Optional include_geometry is a strict bool (default False);
         True adds native FACE orientation, unit_normal, six-coordinate bounds and completeness flags.
         orientation is the ANSA face direction vector; unit_normal normalizes that vector, not a local curved-surface normal.
         Bounds and centers use model length units. Missing or invalid fields remain null with field errors;
-        inspect complete before using an enriched result. The query is read-only and does not change selection or visibility.
+        inspect complete before using an enriched result. A short wait can return the completed result inline.
+        The query is read-only and does not change selection or visibility.
 
         entity_metrics requires action (mass/area/volume), entity_type and one positive entity_id.
         Area/volume return the API's finite numeric value in model length units squared/cubed.
@@ -190,6 +193,9 @@ def register(server, service, submit):
         Inspect the original task after any failure before retrying.
         """
         params = {**(options or {}), "deck": deck}
+        if action == "face_properties":
+            return await submit_short_read(action, params, operation_id, expected_target,
+                                           expected_model, ttl_seconds)
         if action == "geometry_check":
             encoded = json.dumps(params, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
             if len(encoded) > MAX_FRAME_BYTES // 8:

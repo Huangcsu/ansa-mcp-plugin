@@ -1,6 +1,7 @@
 """Run an MCP stdio frontend connected to the runtime's shared backend."""
 
 import argparse
+import asyncio
 import os
 import sys
 from typing import Annotated
@@ -11,7 +12,8 @@ from mcp.types import CallToolResult
 from .backend.recoverable import RecoverableService
 from .backend.lock import BackendBusyError
 from .backend.shared_client import SharedService, BackendUnavailableError, BackendOutcomeUnknownError
-from .backend.scheduler import TaskNotFoundError
+from .backend.scheduler import TaskNotFoundError, validate_wait_ms
+from .backend.tasks import task_query_wait_complete
 from pydantic import Field, FiniteFloat
 from .mcp.schemas import ExpectedTarget, ExpectedModel, ToolError, ToolResult, _forbid_extra_arguments
 from .mcp.tool_profiles import TOOL_PROFILES, apply_tool_profile
@@ -21,9 +23,12 @@ TaskQueryId = Annotated[str, Field(strict=True, min_length=1, max_length=128)]
 TaskWaitMs = Annotated[int, Field(strict=True, ge=0, le=10_000)]
 Vector = tuple[FiniteFloat, FiniteFloat, FiniteFloat]
 TTL = Annotated[int, Field(ge=0, le=86400)]
+DEFAULT_SHORT_READ_WAIT_MS = 3000
 
 
-def create_server(service, *, tool_profile="full", cad_python=None):
+def create_server(service, *, tool_profile="full", cad_python=None,
+                  short_read_wait_ms=DEFAULT_SHORT_READ_WAIT_MS):
+    validate_wait_ms(short_read_wait_ms)
     server = FastMCP("ANSA MCP Plugin")
 
     @server.tool(name="ansa_connection_status", structured_output=True)
@@ -70,10 +75,13 @@ def create_server(service, *, tool_profile="full", cad_python=None):
             return ToolResult(ok=False, status="failed", target=expected_target,
                               error=ToolError(code="PANEL_SHOW_REJECTED", message=str(exc))).as_mcp()
 
-    def task_result(record):
+    def task_result(record, warnings=()):
         task = record["task"]
         state = record["state"]
         message = record.get("error")
+        warnings = list(warnings)
+        if state == "unknown":
+            warnings.append("结果未知；请查询原任务并回读，不能用新 operation_id 重试")
         return ToolResult(ok=state not in {"failed", "expired", "unknown", "cancelled"}, status=state,
                           data={"result": record["result"], "dispatch": record["dispatch"],
                                 "cancel_pending": record["cancel_pending"], "acked": record["acked"],
@@ -81,18 +89,38 @@ def create_server(service, *, tool_profile="full", cad_python=None):
                           operation_id=record["operation_id"], task_id=record["task_id"],
                           target=task["target"], model=task["model"],
                           error=ToolError(code="TASK_" + state.upper(), message=str(message or state)) if state in {"failed", "expired", "unknown", "cancelled"} else None,
-                          warnings=["结果未知；请查询原任务并回读，不能用新 operation_id 重试"] if state == "unknown" else []).as_mcp()
+                          warnings=warnings).as_mcp()
 
-    def submit(tool, params, operation_id, target, model, ttl):
+    def admit_task(tool, params, operation_id, target, model, ttl):
         try:
-            return task_result(service.submit_task(tool, params, operation_id, target.model_dump(), model.model_dump(), ttl))
+            return service.submit_task(tool, params, operation_id, target.model_dump(), model.model_dump(), ttl)
         except BackendOutcomeUnknownError as exc:
             return ToolResult(ok=False, status="unknown", operation_id=operation_id, target=target,
                               model=model.model_dump(), error=ToolError(code="TASK_UNKNOWN", message=str(exc)),
-                              warnings=["提交结果未知；请用原 operation_id 查询任务并独立回读，不能用新 operation_id 重试"]).as_mcp()
+                              warnings=["提交结果未知；请用原 operation_id 查询任务并独立回读，不能用新 operation_id 重试"])
         except Exception as exc:
             return ToolResult(ok=False, status="failed", operation_id=operation_id, target=target, model=model.model_dump(),
-                              error=ToolError(code="TASK_REJECTED", message=str(exc))).as_mcp()
+                              error=ToolError(code="TASK_REJECTED", message=str(exc)))
+
+    def submit(tool, params, operation_id, target, model, ttl):
+        record = admit_task(tool, params, operation_id, target, model, ttl)
+        return record.as_mcp() if isinstance(record, ToolResult) else task_result(record)
+
+    async def submit_short_read(tool, params, operation_id, target, model, ttl):
+        record = await asyncio.to_thread(admit_task, tool, params, operation_id, target, model, ttl)
+        if isinstance(record, ToolResult):
+            return record.as_mcp()
+        if short_read_wait_ms and not task_query_wait_complete(record):
+            try:
+                record = await asyncio.wait_for(
+                    asyncio.to_thread(service.query_task, record["task_id"], record["operation_id"], short_read_wait_ms),
+                    timeout=short_read_wait_ms / 1000,
+                )
+            except TimeoutError:
+                return task_result(record)
+            except Exception:
+                return task_result(record, ["本次未能读取已受理任务的最新状态，请查询原 task_id。"])
+        return task_result(record)
 
     @server.tool(name="ansa_grid_create", structured_output=True)
     def ansa_grid_create(operation_id: OperationId, expected_target: ExpectedTarget, expected_model: ExpectedModel,
@@ -167,7 +195,7 @@ def create_server(service, *, tool_profile="full", cad_python=None):
                               error=ToolError(code="CANCEL_REJECTED", message=str(exc))).as_mcp()
 
     from .mcp.extensions import register
-    register(server, service, submit)
+    register(server, service, submit, submit_short_read)
     from .mcp.model_features import register as register_model_features
     register_model_features(server, submit)
     from .mcp.batchmesh_session import register as register_batchmesh_session
@@ -181,7 +209,7 @@ def create_server(service, *, tool_profile="full", cad_python=None):
     from .mcp.organization import register as register_organization
     register_organization(server, submit)
     from .mcp.meshing import register as register_meshing
-    register_meshing(server, submit)
+    register_meshing(server, submit, submit_short_read)
     from .mcp.mesh_scope import register as register_mesh_scope
     register_mesh_scope(server, submit)
     from .mcp.geometry import register as register_geometry
@@ -225,7 +253,7 @@ def create_server(service, *, tool_profile="full", cad_python=None):
     from .mcp.quality_workflow import register as register_quality_workflow
     register_quality_workflow(server, submit)
     from .mcp.structured_meshing import register as register_structured_meshing
-    register_structured_meshing(server, submit)
+    register_structured_meshing(server, submit, submit_short_read)
     from .mcp.logs import register as register_logs
     register_logs(server, service)
     from .mcp.cad_partition import register as register_cad_partition
@@ -241,15 +269,23 @@ def main(argv=None):
                         help="Absolute path to Python with CadQuery/OCP for external STEP partition")
     parser.add_argument("--tool-profile", choices=TOOL_PROFILES, default="full",
                         help="Select the MCP frontend tool set (default: full)")
+    parser.add_argument("--short-read-wait-ms", type=int, default=DEFAULT_SHORT_READ_WAIT_MS,
+                        help="Wait up to this many milliseconds for selected read tasks (0-10000; 0 disables waiting)")
     parser.add_argument("--direct-backend", action="store_true",
                         help="Use the legacy process-owned backend for isolated tests")
     args = parser.parse_args(argv)
     if not args.runtime_home:
         parser.error("--runtime-home or ANSA_MCP_PLUGIN_HOME is required")
+    try:
+        validate_wait_ms(args.short_read_wait_ms)
+    except ValueError as exc:
+        parser.error(f"--short-read-wait-ms: {exc}")
     service = None
     try:
         service = RecoverableService(args.runtime_home) if args.direct_backend else SharedService(args.runtime_home)
-        create_server(service, tool_profile=args.tool_profile, cad_python=args.cad_python).run(transport="stdio")
+        server = create_server(service, tool_profile=args.tool_profile, cad_python=args.cad_python,
+                               short_read_wait_ms=args.short_read_wait_ms)
+        server.run(transport="stdio")
         return 0
     except Exception as exc:
         print("ANSA MCP backend: " + str(exc), file=sys.stderr)

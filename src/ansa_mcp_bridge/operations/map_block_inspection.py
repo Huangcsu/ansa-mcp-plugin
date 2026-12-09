@@ -148,6 +148,182 @@ def membership(base, mesh, constants, deck, face_ids):
     return _native_membership(base, mesh, deck, face_ids, 5000)
 
 
+def _fill_diagnosis(volumes):
+    """Classify already captured MapBlock evidence without native writes."""
+    selected_count = len(volumes)
+    geometry_candidates = []
+    native_states = []
+    support_rows = []
+
+    for volume in volumes:
+        caps = volume.get("caps") or {}
+        master = list(caps.get("master") or ())
+        slave = list(caps.get("slave") or ())
+        rounds = list(caps.get("round") or ())
+        flattened = master + slave + rounds
+        complete = (
+            volume.get("caps_match_complete_boundary") is True
+            and bool(master)
+            and bool(slave)
+            and bool(rounds)
+            and len(flattened) == len(set(flattened))
+            and sorted(flattened) == sorted(volume.get("face_ids") or ())
+        )
+        if not complete:
+            shape = "unsupported_shape"
+        elif len(master) == 1 and len(slave) == 1 and len(rounds) == 4:
+            shape = "single_face_sweep_candidate"
+        elif len(master) > 1 or len(slave) > 1:
+            shape = "composite_caps_candidate"
+        else:
+            shape = "unsupported_shape"
+
+        fields = (volume.get("card") or {}).get("fields") or {}
+        native_reasons = []
+        if volume.get("native_mapping_status") == "native_non_mappable":
+            native_reasons.append("NATIVE_CAPS_NON_MAPPABLE")
+        elif (
+            volume.get("native_mapping_status") != "native_ready"
+            or not complete
+        ):
+            native_reasons.append("NATIVE_CAPS_INCOMPLETE")
+        if fields.get("State") != "Ready to Mesh":
+            native_reasons.append("VOLUME_NOT_READY")
+        if fields.get("Status") != "Unmeshed" or (volume.get("solid_ids") or []):
+            native_reasons.append("VOLUME_ALREADY_MESHED")
+        if fields.get("Frozen") != "NO":
+            native_reasons.append("VOLUME_FROZEN")
+        if volume.get("face_mesh_membership_complete") is not True:
+            native_reasons.append("BOUNDARY_FACE_MEMBERSHIP_INCOMPLETE")
+
+        geometry_candidates.append({
+            "volume_id": volume.get("volume_id"),
+            "kind": shape,
+            "origin": "native_cap_group_cardinality_only",
+            "cap_face_counts": {
+                "master": len(master),
+                "slave": len(slave),
+                "round": len(rounds),
+                "boundary": len(volume.get("face_ids") or ()),
+            },
+            "engineering_applicability_proven": False,
+            "continuous_CAD_coverage_proven": False,
+        })
+        native_states.append({
+            "volume_id": volume.get("volume_id"),
+            "caps": {
+                "master": master,
+                "slave": slave,
+                "round": rounds,
+            },
+            "caps_match_complete_boundary": bool(complete),
+            "native_mapping_status": volume.get("native_mapping_status"),
+            "state": fields.get("State"),
+            "status": fields.get("Status"),
+            "frozen": fields.get("Frozen"),
+            "face_mesh_membership_complete": bool(
+                volume.get("face_mesh_membership_complete")
+            ),
+            "solid_count": len(volume.get("solid_ids") or ()),
+        })
+
+        if native_reasons:
+            status = "native_state_rejected"
+            routes = []
+            route_reasons = []
+        elif shape == "single_face_sweep_candidate":
+            status = "candidate"
+            routes = [
+                "ansa_mesh_map_block_fill:volume_id"
+                if selected_count == 1
+                else "ansa_mesh_map_block_fill:volume_ids"
+            ]
+            route_reasons = []
+        elif shape == "composite_caps_candidate" and selected_count == 4:
+            status = "specialized_route_candidate"
+            routes = [
+                "ansa_mesh_map_block_fill:volume_ids+annular_options"
+            ]
+            route_reasons = ["ANNULAR_OPTIONS_AND_SCOPE_PREFLIGHT_REQUIRED"]
+        elif shape == "composite_caps_candidate":
+            status = "specialized_route_out_of_scope"
+            routes = []
+            route_reasons = ["COMPOSITE_ROUTE_REQUIRES_EXACTLY_FOUR_VOLUMES"]
+        else:
+            status = "unsupported_shape"
+            routes = []
+            route_reasons = []
+
+        support_rows.append({
+            "volume_id": volume.get("volume_id"),
+            "shape": shape,
+            "status": status,
+            "native_state_reason_codes": native_reasons,
+            "shape_reason_codes": (
+                ["UNSUPPORTED_CAP_SHAPE"]
+                if shape == "unsupported_shape"
+                else []
+            ),
+            "route_reason_codes": route_reasons,
+            "route_candidates": routes,
+            "route_requirements": (
+                [
+                    "select every current model VOLUME",
+                    "confirm annular geometry and a compatible shell boundary",
+                    "provide explicit annular_options",
+                    "run the existing plan/apply preflight",
+                ]
+                if status == "specialized_route_candidate"
+                else []
+            ),
+            "writes_model": False,
+            "preflight_required": True,
+            "preflight_evaluated": False,
+        })
+
+    route_candidates = sorted({
+        route
+        for row in support_rows
+        for route in row["route_candidates"]
+    })
+    summary = {
+        "selected_volume_count": selected_count,
+        "single_face_sweep_candidate_count": sum(
+            row["kind"] == "single_face_sweep_candidate"
+            for row in geometry_candidates
+        ),
+        "composite_caps_candidate_count": sum(
+            row["kind"] == "composite_caps_candidate"
+            for row in geometry_candidates
+        ),
+        "unsupported_shape_count": sum(
+            row["kind"] == "unsupported_shape"
+            for row in geometry_candidates
+        ),
+        "native_state_rejected_count": sum(
+            bool(row["native_state_reason_codes"])
+            for row in support_rows
+        ),
+        "route_candidates": route_candidates,
+        "writes_model": False,
+        "preflight_evaluated": False,
+    }
+    return {
+        "schema_version": 1,
+        "read_only": True,
+        "source": "already_captured_mapblock_fields",
+        "geometry_candidates": geometry_candidates,
+        "native_caps_state": native_states,
+        "fill_support": support_rows,
+        "summary": summary,
+        "limitations": [
+            "Geometry candidates use native cap group cardinality only.",
+            "Candidate routes do not authorize a write and still require the existing plan/apply preflight.",
+            "Composite caps are not blanket-rejected; the four-VOLUME annular route remains a specialized candidate.",
+        ],
+    }
+
+
 def capture(state, base, mesh, constants, deck, volume_ids):
     state.assert_main()
     native._check_structured_deck(constants, deck)
@@ -208,12 +384,15 @@ def capture(state, base, mesh, constants, deck, volume_ids):
             "surface_mesh": {"nodes": nodes, "elements": elements}, "cad_witness": witness}
     if len(guards._encoded(body)) > 8*1024*1024:
         raise ValueError("Map Block inspection exceeds 8 MiB evidence budget")
+    diagnosis = _fill_diagnosis(volumes)
+    summary = {"volume_count": len(volumes), "native_ready_count": sum(v["native_mapping_status"] == "native_ready" for v in volumes),
+               "native_non_mappable_count": sum(v["native_mapping_status"] == "native_non_mappable" for v in volumes),
+               "incomplete_count": sum(v["native_mapping_status"] == "incomplete" for v in volumes),
+               "face_count": len(face_ids), "surface_shell_count": len(shell_ids), "surface_node_count": len(nodes),
+               "surface_element_types": dict(sorted(Counter(e["type"] for e in elements).items())),
+               "fill_support": diagnosis["summary"]}
     return {"status": "inspected", **body, "source_snapshot_sha256": features._hash(body),
-            "summary": {"volume_count": len(volumes), "native_ready_count": sum(v["native_mapping_status"] == "native_ready" for v in volumes),
-                        "native_non_mappable_count": sum(v["native_mapping_status"] == "native_non_mappable" for v in volumes),
-                        "incomplete_count": sum(v["native_mapping_status"] == "incomplete" for v in volumes),
-                        "face_count": len(face_ids), "surface_shell_count": len(shell_ids), "surface_node_count": len(nodes),
-                        "surface_element_types": dict(sorted(Counter(e["type"] for e in elements).items()))},
+            "summary": summary, "fill_diagnosis": diagnosis,
             "usable_for_mutation": False, "continuous_CAD_coverage_proven": False,
             "limitations": ["native Ready to Mesh is an ANSA state, not independent CAD/FE coverage or mesh-quality acceptance",
                             "no SOLID generation, CAD splitting, node projection or quality repair is performed",

@@ -26,6 +26,8 @@
 
 任务成功表示 ANSA 调用和持久化流程完成；业务问题仍由 `data.result` 中的检查、错误和完整性字段表达。
 
+`ansa_model_summary`、`ansa_model_inspect(action="face_properties")`、`ansa_mesh_settings(action="read")` 和 `ansa_mesh_map_block_inspect` 在任务受理后默认等待最多 3000 毫秒。已完成时本次调用返回结果和原任务 ID。预算用完或暂时读不到最新状态时，按回执中的原任务 ID 查询。MCP 前端启动参数 `--short-read-wait-ms` 接受 0–10000 的整数，设为 `0` 时立即返回提交回执。等待只读取已持久化的任务状态，后台继续串行调度。模型写入按原任务异步提交。
+
 共享后端的提交请求可能已经送达但回包丢失或无效时，返回 `status=unknown`、`error.code=TASK_UNKNOWN`，保留原 `operation_id`、目标与模型；尚未获知的 `task_id` 为 `null`。此时先用原 `operation_id` 查询并独立回读，不能视为任务被拒绝或改用新操作键重试。请求在本地校验或建连前失败、以及后端明确拒绝时，仍返回失败。
 
 ## 上下文与操作键

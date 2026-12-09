@@ -13,7 +13,7 @@ class MappedSurfaceMcpTests(IsolatedAsyncioTestCase):
     def setUp(self):
         self.submit = Mock(return_value=ToolResult(ok=True, status="queued").as_mcp())
         self.server = FastMCP("mapped-surface-schema")
-        register(self.server, self.submit)
+        register(self.server, self.submit, None)
         self.args = {
             "operation_id": "mapped-surface",
             "expected_target": {

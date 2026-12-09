@@ -46,6 +46,8 @@ class MapBlockInspectionTests(unittest.TestCase):
         self.assertEqual(result["summary"]["native_ready_count"], 1)
         self.assertTrue(result["volumes"][0]["caps_match_complete_boundary"])
         self.assertFalse(result["usable_for_mutation"])
+        self.assertTrue(result["fill_diagnosis"]["read_only"])
+        self.assertFalse(result["summary"]["fill_support"]["writes_model"])
         self.caps["round"] = []
         incomplete = self.capture()
         self.assertEqual(incomplete["summary"]["native_ready_count"], 0)
@@ -75,6 +77,88 @@ class MapBlockInspectionTests(unittest.TestCase):
         self.mesh.GetVolumeBoundary.return_value = self.faces[:-1]
         with self.assertRaisesRegex(ValueError, "membership"):
             self.capture()
+
+
+    def test_four_volume_composite_caps_keep_annular_route_as_candidate(self):
+        volumes = []
+        for volume_id in (1, 2, 3, 4):
+            face_ids = [volume_id * 10 + i for i in range(1, 8)]
+            volumes.append({
+                "volume_id": volume_id,
+                "face_ids": face_ids,
+                "caps": {
+                    "master": face_ids[:2],
+                    "slave": face_ids[2:3],
+                    "round": face_ids[3:],
+                },
+                "caps_match_complete_boundary": True,
+                "native_mapping_status": "native_ready",
+                "face_mesh_membership_complete": True,
+                "solid_ids": [],
+                "card": {"fields": {
+                    "State": "Ready to Mesh",
+                    "Status": "Unmeshed",
+                    "Frozen": "NO",
+                }},
+            })
+
+        result = operation._fill_diagnosis(volumes)
+
+        self.assertEqual(result["summary"]["composite_caps_candidate_count"], 4)
+        self.assertEqual(result["summary"]["native_state_rejected_count"], 0)
+        self.assertEqual(
+            result["summary"]["route_candidates"],
+            ["ansa_mesh_map_block_fill:volume_ids+annular_options"],
+        )
+        self.assertTrue(all(
+            row["status"] == "specialized_route_candidate"
+            for row in result["fill_support"]
+        ))
+        composite = next(
+            row for row in result["fill_support"]
+            if row["shape"] == "composite_caps_candidate"
+        )
+        self.assertEqual(
+            composite["route_reason_codes"],
+            ["ANNULAR_OPTIONS_AND_SCOPE_PREFLIGHT_REQUIRED"],
+        )
+        self.assertTrue(all(
+            not row["writes_model"] and not row["preflight_evaluated"]
+            for row in result["fill_support"]
+        ))
+
+    def test_composite_caps_outside_four_volume_scope_are_not_called_blocked(self):
+        volumes = [{
+            "volume_id": 8,
+            "face_ids": [1, 2, 3, 4, 5, 6, 7],
+            "caps": {
+                "master": [1, 2],
+                "slave": [3],
+                "round": [4, 5, 6, 7],
+            },
+            "caps_match_complete_boundary": True,
+            "native_mapping_status": "native_ready",
+            "face_mesh_membership_complete": True,
+            "solid_ids": [],
+            "card": {"fields": {
+                "State": "Ready to Mesh",
+                "Status": "Unmeshed",
+                "Frozen": "NO",
+            }},
+        }]
+
+        result = operation._fill_diagnosis(volumes)
+
+        row = result["fill_support"][0]
+        self.assertEqual(row["shape"], "composite_caps_candidate")
+        self.assertEqual(row["status"], "specialized_route_out_of_scope")
+        self.assertNotEqual(row["status"], "blocked")
+        self.assertEqual(row["native_state_reason_codes"], [])
+
+        single_caps = dict(volumes[0], caps={"master": [1], "slave": [3], "round": [2, 4, 5, 6, 7]})
+        row = operation._fill_diagnosis([single_caps])["fill_support"][0]
+        self.assertEqual(row["shape"], "unsupported_shape")
+        self.assertEqual(row["shape_reason_codes"], ["UNSUPPORTED_CAP_SHAPE"])
 
 
 if __name__ == "__main__": unittest.main()
