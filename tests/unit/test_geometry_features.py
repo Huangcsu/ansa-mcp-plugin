@@ -163,14 +163,42 @@ class GeometryFeatureTests(unittest.TestCase):
         self.assertEqual(self.base.SaveFileAsIGES.call_count, 1)
         self.assertFalse(hasattr(self.state, "_geometry_features_cache"))
 
-    def test_export_budget_and_nonfinite_surface_fail_closed(self):
+    def test_export_budget_and_nonfinite_surface_measurements_are_serializable(self):
         with patch.object(features, "_EXPORT_LIMIT", 3):
             with self.assertRaisesRegex(ValueError, "export budget"):
                 self.capture()
-        self.base.SurfaceInfo.return_value[0][3] = float("nan")
-        with self.assertRaisesRegex(ValueError, "radius"):
-            self.capture()
-        self.assertFalse(self.state._geometry_features_cache)
+        baseline = self.capture()
+        self.state._geometry_features_cache.clear()
+        self.base.SurfaceInfo.return_value = [[
+            1, 8, 1, float("nan"), float("inf"),
+            [0.0, float("nan"), 0.0], [0.0, 0.0, 1.0], [float("inf"), 0.0, 0.0],
+        ]]
+
+        result = self.capture()
+        surface = result["surfaces"][0]
+        self.assertEqual(result["source_snapshot_sha256"], baseline["source_snapshot_sha256"])
+        self.assertIsNone(surface["radius_s"])
+        self.assertIn("radius_s_error", surface)
+        self.assertEqual(surface["radius_t"], {
+            "value": None, "infinite": True, "curvature": 0.0,
+        })
+        self.assertIsNone(surface["unit_s"])
+        self.assertIn("unit_s_error", surface)
+        self.assertIsNone(surface["normal"])
+        self.assertIn("normal_error", surface)
+        self.assertIsNone(surface["axis_candidate"])
+        self.assertIn("axis_candidate_error", surface)
+        json.dumps(result, allow_nan=False)
+
+        descriptor = evidence.store_report(self.state, 1, "geometry_features", result)
+        self.assertEqual(descriptor["summary"]["surfaces_with_measurement_errors"], 1)
+        validator = lambda kind, value: features.validate_report(self.state, self.base, 1, kind, value)
+        page = evidence.read_page(
+            self.state, 1, descriptor["report_id"], "surfaces",
+            freshness_validator=validator,
+        )
+        self.assertEqual(page["rows"], [surface])
+        self.assertEqual(page["sha256"], descriptor["sha256"])
 
     def test_modified_evidence_kind_cannot_bypass_native_freshness_gate(self):
         report = evidence.store_report(self.state, 1, "geometry_features", self.capture())

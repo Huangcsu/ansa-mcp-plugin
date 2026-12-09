@@ -221,6 +221,8 @@ plan 返回 `plan_sha256` 和证据描述符，通过 `ansa_mesh_evidence_page` 
 
 `ansa_geometry_features` 只处理调用方显式选择的几何 ID。`face_ids` 默认为空列表、最多 20 项；`curve_ids` 默认为空列表、最多 50 项。两者的每个 ID 都必须是严格正整数。FACE 通过显式 FACE→CONS 拓扑读取，并使用 `SurfaceInfo` 获取局部曲率；不扫描全模型寻找特征。
 
+`summary.surfaces_with_measurement_errors` 提示有局部测量缺项的面数。通过 `ansa_mesh_evidence_page` 的 `surfaces` 分页读取面 ID、缺失字段和对应 `*_error`。不可用的测量返回 `null`，仍保留有效的局部读数。有物理意义的无限半径保留 `infinite=true` 和零曲率。
+
 CURVE 从所选范围的有界 IGES 导出中解析实体 100（圆弧）、110（直线）及 112 的严格单段线性多项式子集，再用 ANSA 原生曲线长度交叉核验后才用于种子建议。112 仅接受未变换、三维、CTYPE=3、单段、全部二次/三次系数严格为零且非退化的定义，整个参数区间由系数证明为直线；多段或 126 样条保持 unsupported。末端冗余值的一致性单列 `redundant_terminal_evaluations_status`，不一致不会隐藏，也不宣称完整 IGES 记录一致。多项式语义依据 [NISTIR 88-3813 §3.8](https://nvlpubs.nist.gov/nistpubs/Legacy/IR/nbsir88-3813.pdf)。不拟合任意曲线、自动识别孔或自动切分几何。初版仅支持 NASTRAN、毫米单位；实体必须已有 Part，当前数据库必须已保存。导出失败不会自动保存或重开数据库。
 
 CONS 卡片长度可能为离散近似值，不将其冒充解析弧长。导入 CAD 只有 FACE/CONS 而无独立 CURVE 时，本工具仍返回邻接和局部曲率证据，尚不能自动为这些 CONS 生成解析圆弧种子。圆弧轴及表面轴候选也不等于孔轴已确认。每次导出上限 8 MiB，总 CONS 上限 500；超限失败，不截断后宣称完整。已保存数据库是首版保守前提：本机新建模型曾出现导出异常，显式保存重开后恢复；这不是官方 API 文档列出的强制条件。

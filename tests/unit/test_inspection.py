@@ -302,6 +302,19 @@ class InspectionChecks(unittest.TestCase):
         self.assertEqual(partial["bounds"], [0.0, 0.0, 0.0, 4.0, 5.0, 6.0])
         self.assertFalse(partial["complete"])
 
+        self.base.GetFaceArea = record("area", float("nan"))
+        self.base.Cog = record("center", (1.0, float("inf"), 3.0))
+        nonfinite = self.run_tool("face_properties", {
+            "deck": 1, "face_ids": [8], "include_geometry": True,
+        })["faces"][0]
+        self.assertIsNone(nonfinite["area"])
+        self.assertIn("area_error", nonfinite)
+        self.assertIsNone(nonfinite["center"])
+        self.assertIn("center_error", nonfinite)
+        self.assertEqual(nonfinite["bounds"], [0.0, 0.0, 0.0, 4.0, 5.0, 6.0])
+        self.assertFalse(nonfinite["complete"])
+        self.assertEqual(json.loads(json.dumps(nonfinite, allow_nan=False)), nonfinite)
+
     def test_mesh_quality_executes_selected_check_without_fixing(self):
         self.base.add("SHELL", 7)
 

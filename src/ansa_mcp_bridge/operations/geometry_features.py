@@ -200,12 +200,32 @@ def _vector(value, label):
     return result
 
 
-def _radius(value):
-    if type(value) not in (int, float) or math.isnan(value) or value == 0:
-        raise ValueError("SurfaceInfo radius is invalid")
-    if math.isinf(value):
-        return {"value": None, "infinite": True, "curvature": 0.}
-    return {"value": float(value), "infinite": False, "curvature": _number(1. / value, "curvature")}
+def _radius(value, label):
+    if type(value) not in (int, float):
+        raise ValueError(f"{label} is invalid")
+    number = float(value)
+    if math.isnan(number):
+        return None, f"{label} is NaN; local radius and curvature are unavailable"
+    if number == 0:
+        raise ValueError(f"{label} is invalid")
+    if math.isinf(number):
+        return {"value": None, "infinite": True, "curvature": 0.}, None
+    curvature = 1. / number
+    if not math.isfinite(curvature):
+        return {
+            "value": number,
+            "infinite": False,
+            "curvature": None,
+            "curvature_error": f"{label} is finite but its curvature is non-finite",
+        }, None
+    return {"value": number, "infinite": False, "curvature": curvature}, None
+
+
+def _measurement_vector(value, label):
+    try:
+        return _vector(value, label), None
+    except (OverflowError, ValueError) as exc:
+        return None, str(exc)
 
 
 def _derive(state, base, witness, entities, stats):
@@ -219,13 +239,37 @@ def _derive(state, base, witness, entities, stats):
         for e, row in zip(faces, rows):
             if not isinstance(row, (list, tuple)) or len(row) != 8:
                 raise ValueError("unsupported SurfaceInfo record shape")
-            rs, rt = _radius(row[3]), _radius(row[4])
-            us, ut, normal = (_vector(row[i], "SurfaceInfo direction") for i in (5, 6, 7))
-            surfaces.append({"id": e._id, "surface_index": int(row[0]),
+            rs, rs_error = _radius(row[3], "radius_s")
+            rt, rt_error = _radius(row[4], "radius_t")
+            us, us_error = _measurement_vector(row[5], "unit_s")
+            ut, ut_error = _measurement_vector(row[6], "unit_t")
+            normal, normal_error = _measurement_vector(row[7], "normal")
+            surface = {"id": e._id, "surface_index": int(row[0]),
                 "patches_s": int(row[1]), "patches_t": int(row[2]),
                 "radius_s": rs, "radius_t": rt, "unit_s": us, "unit_t": ut, "normal": normal,
-                "axis_candidate": (us if rs["infinite"] else ut) if rs["infinite"] != rt["infinite"] else None,
-                "interpretation": "local surface data; axis candidate does not establish a cylinder or hole"})
+                "axis_candidate": None,
+                "interpretation": "local surface data; axis candidate does not establish a cylinder or hole"}
+            for field, error in (
+                ("radius_s", rs_error),
+                ("radius_t", rt_error),
+                ("unit_s", us_error),
+                ("unit_t", ut_error),
+                ("normal", normal_error),
+            ):
+                if error is not None:
+                    surface[field + "_error"] = error
+            if rs is None or rt is None:
+                surface["axis_candidate_error"] = (
+                    "axis candidate is unavailable because radius_s or radius_t is unavailable"
+                )
+            elif rs["infinite"] != rt["infinite"]:
+                axis = us if rs["infinite"] else ut
+                if axis is not None:
+                    surface["axis_candidate"] = axis
+                else:
+                    source = "unit_s" if rs["infinite"] else "unit_t"
+                    surface["axis_candidate_error"] = f"axis candidate is unavailable because {source} is unavailable"
+            surfaces.append(surface)
     curves = []
     for e, length in zip(entities["CURVE"], witness["curve_lengths"]):
         raw = _export(state, base, [e], stats)
@@ -337,11 +381,15 @@ def capture(state, base, deck, face_ids, curve_ids, seed_options=None, sweep_opt
             while len(cache) > _CACHE_ENTRIES or sum(len(structured_evidence._encoded(v)) for v in cache.values()) > _CACHE_BYTES:
                 cache.popitem(last=False)
     seed = _seed(derived, seed_options, key)
+    incomplete_surfaces = sum(
+        any(field.endswith("_error") for field in row) for row in derived["surfaces"]
+    )
     result = {"status": "captured", **witness, **derived, "seed_plan": seed,
         "usable_for_mutation": False, "freshness": "scoped CAD export precision plus native topology and context",
         "summary": {"face_count": len(face_ids), "curve_count": len(curve_ids),
                     "cons_count": len(witness["boundaries"]), "cache_status": "hit" if hit else "miss",
                     "vertex_count": len(witness["vertices"]), "contour_status": derived["contours"]["status"],
+                    "surfaces_with_measurement_errors": incomplete_surfaces,
                     **stats, "seed_status": seed["status"], "elapsed_seconds": time.monotonic() - started},
         "limitations": ["not an exact CAD equivalence or full-model coverage proof",
                         "outside-scope geometry is not validated; adjacent FACE IDs are recorded only",
