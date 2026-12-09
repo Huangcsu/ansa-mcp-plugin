@@ -56,8 +56,6 @@ BackupPath = Annotated[
     Field(strict=True, min_length=1),
     AfterValidator(_absolute_ansa_path),
 ]
-
-
 SessionName = Annotated[
     str,
     Field(strict=True, min_length=1, max_length=128),
@@ -176,7 +174,6 @@ def register(server, submit):
         )
 
     _forbid_extra_arguments(server, "ansa_batchmesh_run")
-
 
     @server.tool(name="ansa_batchmesh_shell", structured_output=True)
     def ansa_batchmesh_shell(

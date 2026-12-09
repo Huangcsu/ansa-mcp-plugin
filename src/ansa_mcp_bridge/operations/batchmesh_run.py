@@ -1561,10 +1561,7 @@ def execute(state: Any, tool: str, params: dict) -> dict:
         raise ValueError("allow_target_topology_changes must be a boolean")
     allow_chamfer_sharpen = params.get("allow_chamfer_sharpen", False)
     allow_chamfer_split = params.get("allow_chamfer_split", False)
-    for option, allowed in (
-        ("allow_chamfer_sharpen", allow_chamfer_sharpen),
-        ("allow_chamfer_split", allow_chamfer_split),
-    ):
+    for option, allowed in (("allow_chamfer_sharpen", allow_chamfer_sharpen), ("allow_chamfer_split", allow_chamfer_split)):
         if type(allowed) is not bool:
             raise ValueError(f"{option} must be a boolean")
         if allowed and not allow_target_topology_changes:
@@ -1601,7 +1598,6 @@ def execute(state: Any, tool: str, params: dict) -> dict:
     if prepared["session"]["active"] is not True:
         _cleanup_workspace(prepared["workspace"])
         raise ValueError("Batch Mesh Session is inactive; RunSession was not called")
-
     return _apply_prepared(
         state,
         base,
