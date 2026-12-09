@@ -64,7 +64,9 @@ ANSA MCP Plugin 将 AI 客户端与本机 ANSA 连接起来。通过 [Model Cont
 将下面指令交给能读取本机文件并执行终端命令的 AI 助手：
 
 ```text
-请帮我安装 ANSA MCP Plugin：https://github.com/Huangcsu/ansa-mcp-plugin。先读 README.md 和 docs/installation.md，检查环境并确认我要使用的 MCP 客户端。按文档安装外部服务和 ANSA 面板，备份并保留客户端原有配置，两端使用安装器输出的同一个 runtime_home。需要关闭 ANSA 时先让我保存模型并退出。安装后检查工具加载和面板绑定，调用 ansa_connection_status，再用最新目标上下文调用 ansa_model_snapshot 做只读验证。报告实际完成情况和仍需我操作的步骤。
+请帮我安装 ANSA MCP Plugin：https://github.com/Huangcsu/ansa-mcp-plugin。先读 README.md 和 docs/installation.md，检查环境并确认我要使用的 MCP 客户端。
+从源码安装时，在项目根目录创建或复用按文档配置的 .venv，用它的 Python 安装依赖和项目。把客户端的 command 指向 .venv/Scripts/python.exe 的绝对路径，并用同一个解释器核对依赖和包的导入。
+按文档安装 ANSA 面板，备份并保留客户端原有配置，两端使用安装器输出的同一个 runtime_home。需要关闭 ANSA 时先让我保存模型并退出。安装后检查工具加载和面板绑定，调用 ansa_connection_status，再用最新目标上下文调用 ansa_model_snapshot 做只读验证。报告实际完成情况和仍需我操作的步骤。
 ```
 
 </details>
@@ -84,6 +86,8 @@ py -3.12 -m venv .venv
 
 也可以[下载源码 ZIP](https://github.com/Huangcsu/ansa-mcp-plugin/archive/refs/heads/main.zip)，解压后在源码根目录执行 Python 环境安装命令。`pip check` 应报告依赖无冲突；若 `py` 不可用，可用 Python 3.12 解释器的绝对路径创建虚拟环境。
 
+将 `.venv` 当作此项目的外部 MCP 运行环境。后续安装依赖、维护和启动都直接调用其中的 `python.exe`，终端无需激活环境。
+
 ### 2. 安装 ANSA 插件面板
 
 首次安装前，使用 ANSA 的 **default profile** 启动并保存一次 ANSA GUI Settings。保存模型并关闭 ANSA；若已有安装，先按[安装说明](docs/installation.md#面板入口未出现)停止使用同一运行目录的后端。然后在源码根目录执行：
@@ -100,7 +104,7 @@ py -3.12 -m venv .venv
 
 将下面条目合并到客户端已有 MCP 配置中，保留其他服务。把两个占位符替换为实际绝对路径：
 
-- `command`：第 1 步创建的 `.venv/Scripts/python.exe`。
+- `command`：项目内 `.venv/Scripts/python.exe` 的绝对路径。任何 MCP 客户端都使用该路径，外部共享后端由同一解释器启动。ANSA 的安装目录和客户端的当前工作目录可以不同。
 - `--runtime-home`：第 2 步安装器输出的 `runtime_home`。
 
 ```json

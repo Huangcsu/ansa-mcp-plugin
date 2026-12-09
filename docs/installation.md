@@ -6,7 +6,19 @@
 
 ## 源码开发安装
 
-按[开发说明](development.md#环境)准备环境。先关闭 ANSA，并停止使用同一运行目录的 MCP 后端，再在源码根目录执行：
+按 [README 的快速开始](../README.md#快速开始)在源码根目录创建 `.venv`。已有符合要求的项目虚拟环境可以复用。通过 `.venv/Scripts/python.exe` 安装 `packaging/requirements-runtime.lock` 中的依赖和本项目。所有使用该源码安装的 MCP 客户端，其 `command` 都应填写该 `python.exe` 的绝对路径，`args` 使用 `-m ansa_mcp_plugin` 和安装器输出的 `runtime_home`。MCP 前端以同一个 Python 启动共享后端。这些路径独立于客户端工作目录和 ANSA 安装位置。ANSA 桥接继续在 ANSA 自身的 Python 中运行。
+
+在源码根目录验证项目解释器和依赖：
+
+```powershell
+$ansaMcpPython = (Resolve-Path -LiteralPath '.venv/Scripts/python.exe').Path
+& $ansaMcpPython -m pip check
+& $ansaMcpPython -I -c "import sys, mcp, ansa_mcp_plugin; print(sys.executable); print(ansa_mcp_plugin.__file__)"
+```
+
+把最后一条命令输出的解释器绝对路径填入客户端 `command`，并核对同一条命令输出的项目包路径与当前源码安装一致。需要外部 STEP 分块时，还要按[外部 STEP 分块](reference/cad-partition.md#配置)为 CadQuery/OpenCascade 配置可导入这些可选依赖的解释器。
+
+先关闭 ANSA，并停止使用同一运行目录的 MCP 后端，再在源码根目录执行：
 
 ```powershell
 .\.venv\Scripts\python.exe scripts/install_dev_plugin.py --enable
@@ -28,7 +40,7 @@
 3. 确认面板显示**概览、命令记录、诊断日志、设置**页签。加载插件描述只注册入口；首次点击控制面板才启动本机桥接。
 4. 配置并启动外部 MCP 服务，保持两端 `runtime_home` 一致。在面板点击**连接此窗口**后，查询 `ansa_connection_status` 与 `ansa_model_snapshot` 核对目标。
 
-该入口依赖当前源码目录，移动源码后需重新运行安装器。通用客户端配置示例见 [README](../README.md#快速开始)。
+该入口依赖当前源码目录。移动源码后，在新根目录重建 `.venv` 并安装依赖，重新运行面板安装器，再更新各客户端的 `command` 路径。通用客户端配置示例见 [README](../README.md#快速开始)。
 
 ## 面板入口未出现
 
@@ -39,6 +51,8 @@
 - 若按钮存在但打开失败，查看 ANSA 控制台错误。开发配置中的源码目录必须可读；若提示旧版 ANSA MCP-Sum 正在运行，先在旧插件中停止桥接，再打开新面板。
 
 面板出现后若后端离线，核对 MCP 客户端是否已启动服务，以及客户端与 ANSA 端的 `runtime_home` 是否一致。面板的连接按钮不会启动外部 MCP 服务。
+
+若客户端报 `ModuleNotFoundError`，先用 `command` 指向的解释器执行上面的导入检查。源码安装应在项目的 `.venv` 中补装运行依赖，再重载该客户端。若同一 `runtime_home` 仍有旧解释器启动的共享后端，按下面的停机步骤退出旧后端后再连接。
 
 默认模式下多个 MCP 客户端共享同一运行目录的常驻后端，关闭一个聊天不会终止它。首次启动或后台恢复期间可重试 `ansa_connection_status`；若返回 `BACKEND_BUSY`，检查是否仍有旧版或 `--direct-backend` 独占后端，等待其任务结束后关闭该客户端。无需删除 `backend.lock` 或重启 ANSA。后端真正重启后，在目标 ANSA 面板重新连接，再读取模型快照。此前已经启动失败的客户端仍需重新连接 MCP，才能加载新代码。
 
@@ -74,7 +88,7 @@ py -3.12 scripts/install_external_release.py `
   --runtime-home "$env:USERPROFILE/ANSA-MCP-Plugin-Runtime/v0.1.3"
 ```
 
-安装器创建独立 venv、安装固定版本依赖、执行 `pip check` 并初始化私有目录。下载失败时保留失败回执，不放宽依赖绕过错误。
+安装器在发行安装目录内创建独立 venv、安装固定版本依赖、执行 `pip check` 并初始化私有目录。发行安装使用生成的 `mcp-config.json` 中已绑定的绝对解释器路径。下载失败时保留失败回执，不放宽依赖绕过错误。
 
 | 生成文件 | 用途 |
 | --- | --- |
