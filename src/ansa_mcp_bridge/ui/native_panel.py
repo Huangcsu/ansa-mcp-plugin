@@ -588,7 +588,7 @@ def _refresh_controls(context, guitk):
         task = "可接收"
     caption = task + ("　/　" + activity if activity else "")
     if overview.get("attention"):
-        caption = "⚠ " + caption
+        caption = "\u26a0 " + caption
     guitk.BCLabelSetText(context["control_status"], _label_text(caption, 48))
     guitk.BCSetVisible(context["action_status"], bool(action))
     if action:
