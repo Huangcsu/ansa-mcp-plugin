@@ -7,6 +7,8 @@ from mcp.types import CallToolResult, TextContent
 from mcp.server.fastmcp.utilities.func_metadata import FuncMetadata
 from pydantic import BaseModel, ConfigDict, Field
 
+from .recovery import guidance
+
 
 class _RawArguments(FuncMetadata):
     """Strict tool arguments must reach Pydantic without SDK JSON-string parsing."""
@@ -51,6 +53,17 @@ class ExpectedModel(BaseModel):
     epoch: int = Field(ge=1, strict=True)
 
 
+def _normalize_json_zeros(value: Any) -> Any:
+    """Use positive zero for clients that reject signed zero in JSON results."""
+    if isinstance(value, dict):
+        return {key: _normalize_json_zeros(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_normalize_json_zeros(item) for item in value]
+    if isinstance(value, float) and value == 0.0:
+        return 0.0
+    return value
+
+
 class ToolResult(BaseModel):
     ok: bool
     status: str
@@ -62,10 +75,17 @@ class ToolResult(BaseModel):
     model: dict[str, Any] | None = None
     warnings: list[str] = Field(default_factory=list)
     artifacts: list[dict[str, Any]] = Field(default_factory=list)
+    recovery: dict[str, Any] | None = None
 
-    def as_mcp(self):
-        value = self.model_dump(mode="json")
+    def as_mcp(self, *, task_tool=None, reconciled=False):
+        value = _normalize_json_zeros(self.model_dump(mode="json"))
+        step = self.recovery or guidance(self, task_tool, reconciled)
+        if step:
+            value["recovery"] = step
+        else:
+            value.pop("recovery", None)
+        text = json.dumps(value, ensure_ascii=False, allow_nan=False)
         return CallToolResult(
-            content=[TextContent(type="text", text=json.dumps(value, ensure_ascii=False))],
+            content=[TextContent(type="text", text=text)],
             structuredContent=value, isError=not self.ok,
         )

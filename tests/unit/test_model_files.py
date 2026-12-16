@@ -124,6 +124,22 @@ class ModelFileChecks(unittest.TestCase):
         self.ansa_patch.stop()
         self.temp.cleanup()
 
+    def test_exit_rejects_window_without_matching_launch_identity_before_save(self):
+        with patch.dict("os.environ", {"ANSA_MCP_LAUNCH_ID": ""}):
+            with self.assertRaisesRegex(ValueError, "matching MCP-launched"):
+                model_files.exit_directory(self.state, {"launch_id": "a" * 32,
+                                                        "backup_path": str(self.root / "exit.ansa")})
+        self.assertEqual(self.base.calls, [])
+
+    def test_native_jt_export_requests_geometry_and_rejects_failed_writer(self):
+        path = self.root / "part.jt"
+        params = {"format": "JT", "path": str(path), "scope": "visible"}
+        with patch.object(self.base, "SaveFileAsJT", create=True, return_value=0) as writer:
+            with self.assertRaisesRegex(RuntimeError, "returned 0"):
+                model_files.execute(self.state, "model_export", params)
+            writer.assert_called_once_with(str(path), outputmode="VISIBLE",
+                                           write_mode="GEOMETRIC_AND_FACETTED_DATA")
+
     def test_solver_export_pins_single_file_options_and_verifies_hash(self):
         target = self.root / "model.nas"
         result = model_files.execute(self.state, "model_export", {
@@ -204,6 +220,7 @@ class ModelFileChecks(unittest.TestCase):
         source.write_bytes(_VALID_STEP)
         backup = self.root / "before-step.ansa"
         operation_order = []
+        self.state.task_progress = ("test-import", "execute", 1)
         invalidate_model = self.state.invalidate_model
         open_model = self.base.Open
 
@@ -212,6 +229,7 @@ class ModelFileChecks(unittest.TestCase):
             return invalidate_model()
 
         def tracked_open(*args, **kwargs):
+            self.assertEqual(self.state.task_progress[1], "cad_open")
             operation_order.append("Open")
             return open_model(*args, **kwargs)
 
@@ -223,6 +241,7 @@ class ModelFileChecks(unittest.TestCase):
             })
 
         open_api.assert_called_once_with(str(source))
+        self.assertEqual(self.state.task_progress[1], "readback")
         self.assertEqual(["invalidate_model", "Open"], operation_order)
         open_call = next(call for call in self.base.calls if call[0] == "Open")
         self.assertEqual(((str(source),), {}), open_call[1:])
@@ -283,6 +302,62 @@ class ModelFileChecks(unittest.TestCase):
                     model_files.execute(self.state, "model_import", params)
                 self.assertEqual(0, self.state.invalidations)
                 self.assertFalse(any(call[0] == "Open" for call in self.base.calls))
+
+    def test_reviewed_step_import_rejects_nonempty_model_or_different_file(self):
+        source = self.root / "reviewed.step"
+        source.write_bytes(_VALID_STEP)
+        params = {"format": "STEP", "path": str(source), "mode": "replace", "preservation": "discard",
+                  "require_empty": True, "expected_source_sha256": hashlib.sha256(_VALID_STEP).hexdigest()}
+        with self.assertRaisesRegex(ValueError, "requires an empty model"):
+            model_files.execute(self.state, "model_import", params)
+        self.base.entity_count = 0
+        self.base.faces.clear()
+        source.write_bytes(_VALID_STEP.replace(b"DATA;", b"DATA;\n"))
+        with self.assertRaisesRegex(ValueError, "differs from the approved file"):
+            model_files.execute(self.state, "model_import", params)
+        self.assertEqual(self.state.invalidations, 0)
+        self.assertFalse(any(call[0] == "Open" for call in self.base.calls))
+        source.write_bytes(_VALID_STEP)
+        with self.assertRaisesRegex(ValueError, "requires empty CAD topology"):
+            model_files.execute(self.state, "model_import", params)
+        self.base.visible_cad.clear()
+        self.assertTrue(model_files.execute(self.state, "model_import", params)["ok"])
+
+    def test_reviewed_step_requires_unchanged_new_defaults(self):
+        source = self.root / "reviewed.step"
+        source.write_bytes(_VALID_STEP)
+        params = {"format": "STEP", "path": str(source), "mode": "replace", "preservation": "discard",
+                  "require_empty": True, "expected_source_sha256": hashlib.sha256(_VALID_STEP).hexdigest()}
+        self.state.model_epoch = 2
+        self.state.authorization = {"generation": 3}
+        self.base.faces.clear()
+        self.base.visible_cad.clear()
+        model = FakeFace(0, 0)
+        self.base.GetCurrentAnsaModel = lambda: model
+
+        def default(kind, number):
+            obj = FakeFace(number, 0)
+            obj.ansa_type = lambda deck: kind
+            obj.card = {"Name": kind, "Is Empty": "YES"}
+            obj.card_fields = lambda deck: list(obj.card)
+            return obj
+
+        entities = [default("ANSAPART", 1)] + [default("WPLANE", i) for i in (1, 2, 3)]
+        self.base.GetEntityCardValues = lambda deck, obj, fields: obj.card
+        collect = self.base.CollectEntities
+        self.base.CollectEntities = lambda deck, container, kind, *args: (
+            entities if kind == "__ALL_ENTITIES__" else collect(deck, container, kind, *args))
+        self.state.new_model_baseline = model_files.new_model_baseline(self.state, self.base)
+        original = entities[1]
+        for replacement in (default("WPLANE", 1), original):
+            entities[1] = replacement
+            if replacement is original:
+                original.card["Name"] = "edited"
+            with self.assertRaisesRegex(ValueError, "unchanged"):
+                model_files.execute(self.state, "model_import", params)
+        self.assertEqual(self.state.invalidations, 0)
+        original.card["Name"] = "WPLANE"
+        self.assertTrue(model_files.execute(self.state, "model_import", params)["ok"])
 
     def test_large_step_result_fits_transport_frame_with_complete_totals(self):
         from ansa_mcp_shared.framing import MAX_FRAME_BYTES, send_frame

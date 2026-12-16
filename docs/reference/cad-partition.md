@@ -4,7 +4,7 @@
 
 ## 配置
 
-工具在 `geometry` 和 `full` 组公开。用 `--cad-python <绝对路径>` 或 `ANSA_MCP_CAD_PYTHON` 指定已安装 CadQuery/OCP 的 Python。参数优先于环境变量，未配置时使用 MCP 自身的 Python。调用该工具时才启动 CAD 子进程，依赖缺失时返回 `CAD_KERNEL_UNAVAILABLE`。正式安装包无需包含第三方 CAD 库。若另外制作包含 OCCT 二进制的发行包，按实际发行文件核对 Apache 2.0、LGPL 2.1 及 OCCT 特别例外等许可。
+工具在 `full`、`geometry` 和 `volume-mesh` 组公开。用 `--cad-python <绝对路径>` 或 `ANSA_MCP_CAD_PYTHON` 指定已安装 CadQuery/OCP 的 Python。参数优先于环境变量，未配置时使用 MCP 自身的 Python。调用该工具时才启动 CAD 子进程，依赖缺失时返回 `CAD_KERNEL_UNAVAILABLE`。正式安装包无需包含第三方 CAD 库。若另外制作包含 OCCT 二进制的发行包，按实际发行文件核对 Apache 2.0、LGPL 2.1 及 OCCT 特别例外等许可。
 
 所有路径在运行 MCP 前端的机器上解析，可从不同宿主调用同一 schema。无需绑定 ANSA。该工具的回执直接返回给调用方，使用文件是否存在与 SHA-256 核对已成功发布的产物。
 
@@ -32,11 +32,14 @@
 ```
 
 - `source_path` 和 `output_path` 为绝对 `.step`／`.stp` 路径，输出父目录须已存在。输入由一个有效正体积实体组成。
+- `prepare_review` 默认为 `false`。只有 `export` 可设为 `true`。例如指定 `part.step` 时，在同一目录另写 `part.plan.yaml` 和 `part.export.json`。前者为 JSON 语法的 YAML 草稿，后者为完整结构化回执。该选项不参与试切指纹。草稿按 CAD 块号命名，多个面片属于同一块对时只生成一个接口号。
+- 三个路径预先检查，任一被占用时拒绝导出。文件按 STEP、草稿、回执顺序逐个发布，不覆盖旧文件。遇到并发占用或发布失败时，已发布的 STEP 仍为 `exported`，查看 `warnings` 和 `artifacts`。只有同时取得 `partitioned_step`、`review_plan_draft`、`export_receipt` 才进入[评审交接](../../skills/ansa-partition-review/SKILL.md)。不完整时保留已有文件，用新文件名重新导出。
 - `cuts` 接受 1–32 个切割工具，坐标用毫米。`plane` 传原点和非零法向。`sheet` 传按周界顺序排列的四个共面角点，用有限大小切片限制切割作用范围。各切面在同一次布尔分割中求交，回包报告整组切分结果。
+- 布尔分割报告错误或警告时返回 `CAD_PARTITION_REJECTED`，消息包含本次切割工具数量和可读到的 OpenCascade 警报键，按错误和警告列出。警报针对整组切面。若要定位组合问题，可在同一源 STEP 和容差下比较通过的子组合与失败的整组，并保留两份回执。通过的子组合只能支持其自身的分块结论。
 - `fuzzy_tolerance_mm` 为 OpenCascade 额外模糊容差，默认 `0`。`relative_volume_tolerance` 默认 `1e-6`，用于源体积守恒和 STEP 回读的相对数值比较。回读的体积误差按全部体块的绝对偏差之和计入整件预算，位置和包围盒比较按整体跨度换算长度公差。它们不定义网格质量要求。
 
 ## 回读和交接
 
 - 试切核对最多 128 个有效闭合正体积块、外表面可由原 FACE 的分片历史解释、总体积守恒、内部公共面各有两个方向相反的归属，并按共享面核对连通。回包包含每块最小边长与最小面面积以及公共面面积。按当前工程尺度比较这些指标。
-- 导出后在同一 OCCT 进程独立读取新 STEP，核对每块几何摘要和公共面邻接、曲面类型与面积。`step_readback.shared_topology_verified=true` 对应 OCCT 的共享拓扑读回结果。换到 ANSA 后仍要核对单位、公共面身份和体块范围，必要时重建拓扑并回读。等端盖、分段和单块 Map 验收后再扩展。
+- 单件分块导出时关闭 STEP 外层装配，保留共享拓扑，避免 ANSA 打开文件后读不到几何面。导出后在同一 OCCT 进程独立读取新 STEP，核对每块几何摘要和公共面邻接、曲面类型与面积。`step_readback.shared_topology_verified=true` 对应 OCCT 的共享拓扑读回结果。换到 ANSA 后仍要核对单位、公共面身份和体块范围，必要时重建拓扑并回读。等端盖、分段和单块 Map 验收后再扩展。
 - 输入身份、几何有效性、体积或共享拓扑核对失败时保留最后通过的方案，根据短边、薄片和闭合问题重新规划切面。外部工作进程限时 120 秒，超时或几何核对失败时没有新的 STEP 产物。

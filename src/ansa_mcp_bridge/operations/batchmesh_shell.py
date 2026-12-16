@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from ansa_mcp_shared.progress import mark
 import time
 from pathlib import Path
 from typing import Any
@@ -406,6 +407,7 @@ def _apply(
     run_result = None
     try:
         volume._same_context(state, clean["deck"], prepared["context"])
+        mark(state, "backup")
         backup_started = time.monotonic()
         try:
             backup_path, current_path, fingerprint = (

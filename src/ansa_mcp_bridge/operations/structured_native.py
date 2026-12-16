@@ -155,7 +155,7 @@ def _normalize_sweep(params):
     _params(params, (
         "deck", "shell_ids", "direction", "distance", "steps", "property_id",
         "expected_source_sha256", "backup_path",
-    ), ("freeze_source",))
+    ), ("freeze_source", "require_fe_only"))
     if type(params["deck"]) is not int or params["deck"] <= 0:
         raise ValueError("deck must be a positive integer")
     shell_ids = sorted(_id_list(params["shell_ids"], "shell_ids", _MAX_SWEEP_SHELLS))
@@ -172,6 +172,8 @@ def _normalize_sweep(params):
     freeze_source = params.get("freeze_source", False)
     if type(freeze_source) is not bool:
         raise ValueError("freeze_source must be a boolean")
+    if type(params.get("require_fe_only", False)) is not bool:
+        raise ValueError("require_fe_only must be a boolean")
     return {
         "deck": params["deck"],
         "shell_ids": shell_ids,
@@ -184,6 +186,7 @@ def _normalize_sweep(params):
         ),
         "backup_path": params["backup_path"],
         "freeze_source": freeze_source,
+        "require_fe_only": params.get("require_fe_only", False),
     }
 
 
@@ -489,7 +492,7 @@ def _scope_row(base, deck, entity, reference):
     result = {"entity": reference, "card_fields": row["card_fields"], "fields": row["fields"]}
     if reference["type"] in ("SHELL", "ELEMENT_SHELL", "SOLID", "ELEMENT_SOLID", "VOLUME"):
         values = catalog._read_card(base, deck, entity, reference, ("__part__",))
-        result["part_id"] = _assignment_id(values.get("__part__"), "ANSAPART", "__part__")
+        result["part_id"] = _assignment_id(values.get("__part__"), "ANSAPART", "__part__", label)
     if reference["type"] == "FACE":
         result["geometry"] = geometry_delete._geometry(base, entity)
         assignments = catalog._read_card(
@@ -597,14 +600,14 @@ def _face_source(base, mesh, deck, face_id):
     }
 
 
-def _assignment_id(value, entity_type, label):
+def _assignment_id(value, entity_type, label, owner="FACE"):
     if type(value) is dict:
         if value.get("type") != entity_type:
-            raise ValueError(f"FACE {label} does not resolve to {entity_type}")
-        return _positive_int(value.get("id"), f"FACE {label} ID")
+            raise ValueError(f"{owner} {label} does not resolve to {entity_type}")
+        return _positive_int(value.get("id"), f"{owner} {label} ID")
     if type(value) is int:
-        return _positive_int(value, f"FACE {label} ID")
-    raise ValueError(f"FACE {label} assignment is missing or unreadable")
+        return _positive_int(value, f"{owner} {label} ID")
+    raise ValueError(f"{owner} {label} assignment is missing or unreadable")
 
 
 def _face_assignments(base, deck, face, face_id):
@@ -1236,6 +1239,63 @@ def _collect_sweep_volume_boundary_faces(
     return result
 
 
+def _sweep_group_rollup(old, new, key, added, solid_kind):
+    """Accept only a single flat group's independently explained display change."""
+    display = {"Mass", "COG x", "COG y", "COG z", *_PART_DERIVED_FIELDS}
+    def stable(row):
+        return {**row, "fields": {k: v for k, v in row["fields"].items() if k not in display}}
+
+    if stable(old[key]) != stable(new[key]) or old[key]["fields"].keys() != new[key]["fields"].keys():
+        return False
+    affected = {new[k].get("part_id") for k in added if k[0] == solid_kind}
+    if not affected or None in affected:
+        return False
+    for scope in (old, new):
+        group = scope[key]["fields"]
+        name = group.get("Name")
+        if not name or group.get("Hierarchy") != "" or sum(k[0] == "ANSAGROUP" for k in scope) != 1:
+            return False
+        parts = {i: row["fields"] for (kind, i), row in scope.items() if kind == "ANSAPART"}
+        if not affected <= parts.keys() or any(p.get("Hierarchy") != name + "/" for p in parts.values()):
+            return False
+        try:
+            masses = [float(p["Mass"]) for p in parts.values()]
+            total = math.fsum(masses)
+            if not math.isfinite(total) or total <= 0 or min(masses) < 0:
+                return False
+            if not math.isclose(float(group["Mass"]), total, rel_tol=1e-10):
+                return False
+            for axis in ("COG x", "COG y", "COG z"):
+                cog = math.fsum(m * float(p[axis]) for m, p in zip(masses, parts.values())) / total
+                if not math.isfinite(cog) or not math.isclose(float(group[axis]), cog, rel_tol=1e-10, abs_tol=1e-10):
+                    return False
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return False
+    return True
+
+
+def _volume_recalculation(before, after):
+    """Only tolerate roundoff of derived totals on an unchanged populated volume."""
+    if not before.get("solid_ids") or before.keys() != after.keys():
+        return False
+    if any(before[k] != after[k] for k in before if k != "fields"):
+        return False
+    left, right = before["fields"], after["fields"]
+    if left.keys() != right.keys():
+        return False
+    for field, value in left.items():
+        other = right[field]
+        if value == other:
+            continue
+        if field not in ("Mass", "Volume") or not all(
+            type(v) in (int, float) and math.isfinite(v) and v > 0 for v in (value, other)
+        ):
+            return False
+        if not math.isclose(value, other, rel_tol=1e-13, abs_tol=0.0):
+            return False
+    return True
+
+
 def _sweep_scope_diff(before, after, params=None, volume_boundary_faces=None, *, cards=None):
     if cards is None:
         deck = params.get("deck") if type(params) is dict else None
@@ -1347,9 +1407,18 @@ def _sweep_scope_diff(before, after, params=None, volume_boundary_faces=None, *,
                 if evidence_face_counts.get(face_id) == delta
             }
 
+    recalculated = []
+
     def same_definition(key):
+        if key[0] == "VOLUME" and params is not None and old[key] != new[key]:
+            if not _volume_recalculation(old[key], new[key]):
+                return False
+            recalculated.append(key[1])
+            return True
         if key[0] == "FACE" and key[1] in allowed_face_count_changes:
             return True
+        if key[0] == "ANSAGROUP" and params is not None and old[key] != new[key]:
+            return _sweep_group_rollup(old, new, key, added, solid_kind)
         if key[0] != "ANSAPART":
             return old[key] == new[key]
         def definition(row):
@@ -1402,6 +1471,7 @@ def _sweep_scope_diff(before, after, params=None, volume_boundary_faces=None, *,
         "new_grid_ids": sorted(entity_id for kind, entity_id in added if kind == "GRID"),
         "new_solid_ids": sorted(entity_id for kind, entity_id in added if kind == solid_kind),
         "new_volume_ids": sorted(entity_id for kind, entity_id in added if kind == "VOLUME"),
+        "recalculated_volume_ids": recalculated,
         "native_auxiliary_properties": sorted(
             entity_id for kind, entity_id in added if kind == solid_property_kind
         ),
@@ -1640,6 +1710,25 @@ def _freeze_scope_errors(before, after, shell_ids, *, shell_kind="SHELL"):
     return errors
 
 
+def check_sweep_attachment(base, mesh, deck, shell_kind, shell_ids):
+    """Do not pass a mix of free FE and geometry-backed shells to native extrusion."""
+    from .mesh_scope import _entities
+    owners = inspection._require_api(mesh, "GetShellMacro", "ansa.mesh.GetShellMacro")
+    first = {}
+    for sid in shell_ids:
+        shell, _ = catalog._get_entity(base, deck, shell_kind, sid)
+        macros = _entities(base, deck, owners([shell]), "FACE", "GetShellMacro", zero_empty=True)
+        if len(macros) > 1:
+            raise ValueError(f"SHELL {sid} has ambiguous Macro ownership")
+        first.setdefault(bool(macros), sid)
+        if len(first) == 2:
+            raise ValueError(
+                f"Mixed sweep source: SHELL {first[True]} belongs to a Macro and SHELL "
+                f"{first[False]} is free FE. Prepare one conformal source with consistent "
+                "ownership before freezing or extruding. Do not split shared edges."
+            )
+
+
 def _run_sweep(state, base, mesh, constants, params):
     clean = _normalize_sweep(params)
     deck = inspection._deck(base, clean)
@@ -1662,6 +1751,10 @@ def _run_sweep(state, base, mesh, constants, params):
     if source["snapshot_sha256"] != clean["expected_source_sha256"]:
         raise ValueError("expected_source_sha256 does not match the explicit SHELL source snapshot")
     source_audit = _source_preflight(source, clean)
+    if _entity_ids(before, "FACE"):
+        if clean["require_fe_only"]:
+            raise ValueError("FE-only sweep requires a database without CAD FACEs")
+        check_sweep_attachment(base, mesh, deck, cards.shell_type, clean["shell_ids"])
     from . import map_block_inspection
     prop, property_evidence = map_block_inspection.property_preflight(
         base, deck, clean["property_id"]
@@ -1926,6 +2019,7 @@ def _run_sweep(state, base, mesh, constants, params):
         "new_grid_ids": diff["new_grid_ids"] if diff else [],
         "new_solid_ids": diff["new_solid_ids"] if diff else [],
         "new_volume_ids": diff["new_volume_ids"] if diff else [],
+        "recalculated_volume_ids": diff.get("recalculated_volume_ids", []) if diff else [],
         "native_auxiliary_properties": diff["native_auxiliary_properties"] if diff else [],
         "native_auxiliary_materials": diff["native_auxiliary_materials"] if diff else [],
         "new_mesh": {

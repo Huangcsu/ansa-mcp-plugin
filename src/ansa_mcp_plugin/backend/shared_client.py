@@ -25,7 +25,7 @@ from .scheduler import ContextMismatchError, TaskNotFoundError, validate_wait_ms
 
 
 _PROTOCOL = "ansa-mcp-plugin-rpc/1"
-_BUILD = "0.2.0"
+_BUILD = "0.3.1"
 _MAX_FRAME_BYTES = 16 * 1024 * 1024
 _ENDPOINT_NAME = "backend.endpoint.json"
 _STARTUP_LOCK_NAME = "backend.start.lock"
@@ -705,8 +705,15 @@ class SharedService:
     def status(self):
         return self._call("status")
 
-    def model_snapshot(self, expected_target):
-        return self._call("model_snapshot", expected_target=expected_target)
+    def model_snapshot(self, expected_target, reuse_operation_ids=None):
+        options = {} if reuse_operation_ids is None else {"reuse_operation_ids": reuse_operation_ids}
+        return self._call("model_snapshot", expected_target=expected_target, **options)
+
+    def target_select(self, instance_id, selection_token):
+        return self._call("target_select", instance_id=instance_id, selection_token=selection_token)
+
+    def instance_launch(self, operation_id, query_only):
+        return self._call("instance_launch", operation_id=operation_id, query_only=query_only)
 
     def panel_show(self, expected_target):
         return self._call("panel_show", expected_target=expected_target)
@@ -715,6 +722,9 @@ class SharedService:
         return self._call("submit_task", tool=tool, params=params, operation_id=operation_id,
                           expected_target=expected_target, expected_model=expected_model,
                           ttl_seconds=ttl_seconds)
+
+    def hex_workflow(self, action, target, model, review=None):
+        return self._call("hex_workflow", action=action, target=target, model=model, review=review)
 
     def query_task(self, task_id=None, operation_id=None, wait_ms=0):
         validate_wait_ms(wait_ms)

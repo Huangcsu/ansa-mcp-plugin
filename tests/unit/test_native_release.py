@@ -44,11 +44,11 @@ class NativeReleaseTests(unittest.TestCase):
 
     def test_stage_contains_only_allowlisted_files_with_sha256_manifest(self):
         with tempfile.TemporaryDirectory() as temp_dir:
-            output = stage_native_release.stage_release(Path(temp_dir) / "native-0.2.0")
+            output = stage_native_release.stage_release(Path(temp_dir) / "native-0.3.1")
             manifest_path = output / "SHA256SUMS.json"
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
 
-            self.assertEqual(manifest["version"], "0.2.0")
+            self.assertEqual(manifest["version"], "0.3.1")
             self.assertEqual(manifest["module_root"], "AnsaMcpPlugin_root")
             self.assertEqual(manifest["ppl"], "AnsaMcpPlugin.ppl")
             expected = {
@@ -73,7 +73,7 @@ class NativeReleaseTests(unittest.TestCase):
 
     def test_stage_refuses_to_overwrite_existing_output(self):
         with tempfile.TemporaryDirectory() as temp_dir:
-            output = Path(temp_dir) / "native-0.2.0"
+            output = Path(temp_dir) / "native-0.3.1"
             output.mkdir()
             sentinel = output / "keep.txt"
             sentinel.write_text("preserve", encoding="utf-8")
@@ -86,7 +86,7 @@ class NativeReleaseTests(unittest.TestCase):
     def test_directory_and_zip_import_use_bundled_aliases_without_source_tree(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
-            staged = stage_native_release.stage_release(root / "native-0.2.0")
+            staged = stage_native_release.stage_release(root / "native-0.3.1")
             archive_path = root / "native-package.bpkgo.zip"
             with zipfile.ZipFile(archive_path, "w", zipfile.ZIP_DEFLATED) as archive:
                 for path in sorted((staged / "AnsaMcpPlugin_root").rglob("*")):
@@ -135,7 +135,8 @@ if import_root.is_file():
     package_root = Path(str(import_root) + os.sep + "AnsaMcpPlugin_root")
 else:
     package_root = import_root / "AnsaMcpPlugin_root"
-for name in ("ansa_mcp_bridge", "ansa_mcp_shared"):
+importlib.import_module("ansa_mcp_shared.grid_merge")
+for name in ("ansa_mcp_bridge", "ansa_mcp_shared", "ansa_mcp_shared.grid_merge"):
     module = sys.modules[name]
     assert Path(module.__file__).resolve().is_relative_to(package_root), module.__file__
     assert not Path(module.__file__).resolve().is_relative_to(source_root), module.__file__
@@ -151,6 +152,7 @@ assert all(
                     result = subprocess.run(
                         [
                             sys.executable,
+                            "-S",  # Keep editable-install .pth files out of this standalone import.
                             "-B",
                             "-c",
                             program,
@@ -168,7 +170,7 @@ assert all(
     def test_official_nested_app_import_and_foreign_rejection(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
-            staged = stage_native_release.stage_release(root / "native-0.2.0")
+            staged = stage_native_release.stage_release(root / "native-0.3.1")
             archive_path = self._official_nested_archive(staged, root)
 
             program = r'''

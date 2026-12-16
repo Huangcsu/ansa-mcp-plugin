@@ -97,7 +97,7 @@ def _component_groups(full,normalized,block_rows,issues):
     return sorted(groups+packed,key=lambda g:g["shell_ids"])
 
 
-def prepare(base, constants, deck, blocks, *, max_penta_fraction=1.0):
+def prepare(base, constants, deck, blocks, *, max_penta_fraction=1.0, mesh=None):
     """只对现有源 SHELL 预检；不能推导尚未生成的下游源面或证明目标域无交叠。"""
     normalized=normalize_blocks(deck,blocks)
     if type(max_penta_fraction) not in (int,float) or not math.isfinite(max_penta_fraction) or not 0<=max_penta_fraction<=1:
@@ -137,8 +137,17 @@ def prepare(base, constants, deck, blocks, *, max_penta_fraction=1.0):
     repeated=[ids for ids in facets.values() if len(ids)>1]
     if repeated:issues.append({"code":"duplicate_source_facets","shell_id_groups":repeated})
     output=[];counts=Counter()
+    faces = base.CollectEntities(deck, None, "FACE") if mesh is not None else None
+    fe_only = type(faces) in (list, tuple) and not faces
     for group in groups:
         source=source_subset(full,group["shell_ids"]);block=group["params"]
+        if mesh is not None and not fe_only:
+            try:
+                native.check_sweep_attachment(base, mesh, deck,
+                    native.mesh_cards(deck, constants).shell_type, group["shell_ids"])
+            except (ValueError, RuntimeError, LookupError, NotImplementedError) as exc:
+                issues.append({"code": "source_attachment_preflight_failed",
+                               "block_ids": group["block_ids"], "error": str(exc)})
         types=Counter(row["type"] for row in source["elements"])
         estimated={"CHEXA":types["CQUAD4"]*block["steps"],"CPENTA":types["CTRIA3"]*block["steps"]}
         counts.update(estimated)
@@ -146,6 +155,8 @@ def prepare(base, constants, deck, blocks, *, max_penta_fraction=1.0):
                        "estimated_solids":estimated,"sweep_params":{"deck":deck,"shell_ids":group["shell_ids"],
                        "direction":block["direction"],"distance":block["distance"],"steps":block["steps"],
                        "property_id":block["property_id"],"expected_source_sha256":source["snapshot_sha256"]}})
+        if fe_only:
+            output[-1]["sweep_params"]["require_fe_only"] = True
     total=sum(counts.values());fraction=counts["CPENTA"]/total if total else 0.0
     if fraction>max_penta_fraction:
         issues.append({"code":"estimated_CPENTA_fraction_exceeds_requested_limit","fraction":fraction,"limit":max_penta_fraction})

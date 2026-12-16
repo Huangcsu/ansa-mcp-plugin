@@ -47,13 +47,13 @@ quad 路径只接受完整宏内未网格、未冻结的 FACE。目标长度应�
 
 ## 网格后续操作
 
-`ansa_mesh_workflow` 通过 `request.action` 选择一个动作。`request` 必须包含当前 ABAQUS `deck` 和新的绝对 `.ansa` `backup_path`；原生写入只调用一次。
+`ansa_mesh_workflow` 通过 `request.action` 选择一个动作。`request` 必须包含当前 deck 和新的绝对 `.ansa` `backup_path`；原生写入只调用一次。`extrude_quad`、`mirror_copy` 与 `release_mesh` 仍仅支持 ABAQUS。`merge_nodes` 支持 ABAQUS `NODE` 和 NASTRAN `GRID`。
 
 | 动作 | 必要范围与回读重点 |
 | --- | --- |
 | `extrude_quad` | 1–200 个 QUAD SHELL、非零有限 `vector`、1–1000 `steps`、Part 和 SOLID_SECTION；`shells × steps ≤ 10000`；核对层间节点、HEXA8、体积、属性及 Part 归属 |
 | `mirror_copy` | 1–200 个 SHELL/SOLID、三点镜面和 Part；核对坐标映射、边面拓扑及正向 HEXA8；保留原单元 |
-| `merge_nodes` | 1–200 对互不交叠的 NODE；源/目标坐标须精确重合且不塌缩；核对 FE 连接、SET 等引用及源节点删除范围 |
+| `merge_nodes` | 1–200 对互不交叠的 NODE 或 GRID。ABAQUS 坐标必须相等。NASTRAN 仅接受基本坐标系 GRID，`CP` 取原卡空值或零。每个坐标分量的差最多为两值中较小浮点间隔的 4 倍。必须逐对传原始字段，不得先舍入。检查单元塌缩、FE 连接、SET 等引用、源节点删除范围及目标卡片不变。 |
 | `release_mesh` | 1–200 个显式 SHELL/SOLID 条件；只删除选定 FE，保留节点，不清理孤立节点 |
 
 成功回包给出 `before/after` 摘要、元素卡片 SHA-256、`api_invoked`、`scope_verified`、`verification_scope` 和 `unverified_model_scope`。成功时仍保守返回 `possible_effects=true`，因为非 FE 几何卡片和组/集合关联未纳入全量核对。

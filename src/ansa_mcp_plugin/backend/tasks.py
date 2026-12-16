@@ -7,6 +7,30 @@ import threading
 import time
 import uuid
 
+from ansa_mcp_shared.identity import same_process_alive
+from ansa_mcp_shared.progress import valid as valid_progress
+
+
+def executor_exited(identity):
+    """Absence of a bridge file or a failed probe is not process exit evidence."""
+    if not isinstance(identity, dict):
+        return False
+    pid, start = identity.get("pid"), identity.get("process_start")
+    if (type(pid) is not int or not 0 < pid <= 0xffffffff or not isinstance(start, str)
+            or not start.isascii() or not start.isdecimal() or len(start) > 20
+            or start.startswith("0") or int(start) >= 2**64):
+        return False
+    try:
+        return same_process_alive(pid, start) is False
+    except (OSError, ValueError):
+        return False
+
+
+def historical_unknown(record):
+    """Classify without changing the durable outcome, cancellation or operation key."""
+    return (record.get("state") == "unknown" and record.get("dispatch") == "sent"
+            and executor_exited(record.get("task", {}).get("identity")))
+
 
 _NONTERMINAL = frozenset(("queued", "running", "unknown"))
 _TERMINAL = frozenset(("succeeded", "failed", "cancelled", "expired"))
@@ -54,6 +78,7 @@ class TaskStore:
     """SQLite-backed FIFO task queue sharing the backend state database."""
 
     def __init__(self, path):
+        self._progress = {}
         self._lock = threading.RLock()
         self._condition = threading.Condition(self._lock)
         self._db = sqlite3.connect(path, check_same_thread=False,
@@ -127,14 +152,15 @@ class TaskStore:
         # Round-trip to detach the persisted task from caller-owned objects.
         return json.loads(_json(identity))
 
-    @staticmethod
-    def _record(row):
+    def _record(self, row):
         if row is None:
             return None
         (task_id, operation_id, state, dispatch, cancel_pending, task_json,
          result_json, error_json, acked, accepted_at_ms, dispatched_at_ms,
          completed_at_ms) = row
+        progress = self._progress.get(task_id) if state == "running" else None
         return {
+            **({"progress": dict(progress)} if progress else {}),
             "task_id": task_id,
             "operation_id": operation_id,
             "state": state,
@@ -268,6 +294,31 @@ class TaskStore:
     def get(self, task_id=None, operation_id=None):
         with self._lock:
             return self._get_locked(task_id, operation_id)
+
+    def context_sources(self, operation_ids, target, source_tools):
+        """Read selected evidence and the latest possible mutation in FIFO order."""
+        from ansa_mcp_shared.operations import READ_ONLY_TOOLS
+
+        with self._lock:
+            sources = {}
+            for operation_id in operation_ids:
+                row = self._db.execute(
+                    "SELECT seq,state,json_extract(task_json,'$.tool'),task_id "
+                    "FROM tasks WHERE operation_id=?", (operation_id,),
+                ).fetchone()
+                if row and row[1] == "succeeded" and row[2] in source_tools:
+                    sources[operation_id] = (row[0], self._get_locked(task_id=row[3]))
+            if not sources:
+                return sources, None
+            # Include queued, failed and unknown writes. Do not load script bodies or results.
+            rows = self._db.execute(
+                "SELECT seq,json_extract(task_json,'$.tool') FROM tasks WHERE seq>? "
+                "AND json_extract(task_json,'$.target.instance_id')=? "
+                "AND json_extract(task_json,'$.target.session_id')=? ORDER BY seq DESC",
+                (min(seq for seq, _ in sources.values()), target["instance_id"], target["session_id"]),
+            )
+            last_write = next((seq for seq, tool in rows if tool not in READ_ONLY_TOOLS), None)
+            return sources, last_write
 
     def wait_for_query_result(self, task_id, timeout_seconds):
         """Wait for a settled query result without holding the scheduling lock."""
@@ -470,6 +521,7 @@ class TaskStore:
         """Record an uncertain outcome without making it dispatchable again."""
         error_json = _json(error)
         with self._lock:
+            self._progress.pop(task_id, None)
             self._db.execute("BEGIN IMMEDIATE")
             try:
                 cursor = self._db.execute(
@@ -509,6 +561,11 @@ class TaskStore:
                     self._db.execute("COMMIT")
                     return None
                 current = row[0]
+                progress = executor_record.get("progress")
+                if current not in _TERMINAL and state == "running" and valid_progress(progress):
+                    self._progress[task_id] = dict(progress)
+                else:
+                    self._progress.pop(task_id, None)
                 allowed = (
                     (current == "queued" and (state == "running" or state in _TERMINAL))
                     or (current == "running" and state in _TERMINAL)

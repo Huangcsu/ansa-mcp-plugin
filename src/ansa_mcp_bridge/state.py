@@ -10,6 +10,7 @@ import sys
 import uuid
 
 from ansa_mcp_shared.identity import process_start_filetime
+from ansa_mcp_shared import COMPONENT_REVISION
 
 from .deck_adapter import find_mesh_cards
 
@@ -28,6 +29,7 @@ class BridgeState:
         self.authorization_file = self.session_dir / "authorization.json"
         self.authorization = self._read_authorization()
         self.model_epoch = 1
+        self.new_model_baseline = None
         self.model_key = None
         self.model_detection = "incomplete_same_path_open"
         self._witness = None
@@ -148,6 +150,7 @@ class BridgeState:
         if self._model_witness is not None and model is not None and model != self._model_witness:
             replaced = True
         if replaced:
+            self.new_model_baseline = None
             self.model_epoch += 1
             self._witness = None
             self._model_witness = None
@@ -197,9 +200,11 @@ class BridgeState:
                                          "(NASTRAN also accepts a GRID witness); length remesh: "
                                          "NXNASTRAN with a retained usable model witness"
                                      )},
-            "version": version, "model_counts": list(counts), "multiple_models_seen": self._multiple_models_seen,
+            "version": version, "bridge_revision": COMPONENT_REVISION,
+            "model_counts": list(counts), "multiple_models_seen": self._multiple_models_seen,
             "authorization": self.authorization,
             "connected": self.connected.is_set(), "stopped": self.stopped.is_set(),
+            "exit_pending": bool(getattr(self, "exit_pending", False)),
             "persistence_blocked": bool(self.journal and self.journal.blocked),
             "last_error": self.last_error,
             "ui": dict(getattr(self, "panel_info", {})),
@@ -212,6 +217,7 @@ class BridgeState:
 
     def invalidate_model(self):
         self.assert_main()
+        self.new_model_baseline = None
         self.model_epoch += 1
         self.model_key = None
         self._witness = None

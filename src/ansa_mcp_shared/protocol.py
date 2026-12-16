@@ -16,7 +16,7 @@ def validate(message):
     if not isinstance(message, dict) or type(message.get("version")) is not int or message["version"] != PROTOCOL_VERSION:
         raise ValueError("Unsupported protocol version")
     kind = message.get("kind")
-    if kind not in REQUEST_KINDS | {"reply", "bind_requested"}:
+    if kind not in REQUEST_KINDS | {"reply", "bind_requested", "hex_review_approved", "panel_action"}:
         raise ValueError("Unsupported message kind")
     if not isinstance(message.get("request_id"), str) or not message["request_id"]:
         raise ValueError("Missing request ID")

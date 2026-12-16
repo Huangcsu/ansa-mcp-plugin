@@ -155,6 +155,12 @@ class MapBlockInspectionTests(unittest.TestCase):
         self.assertNotEqual(row["status"], "blocked")
         self.assertEqual(row["native_state_reason_codes"], [])
 
+        tiled = dict(volumes[0], face_ids=list(range(1, 11)), caps={
+            "master": [1, 5], "slave": [3, 6], "round": [2, 4, 7, 8, 9, 10]})
+        candidate = operation._fill_diagnosis([tiled])["fill_support"][0]
+        self.assertEqual(candidate["route_candidates"], ["ansa_mesh_map_block_fill:volume_id"])
+        self.assertFalse(candidate["preflight_evaluated"])
+
         single_caps = dict(volumes[0], caps={"master": [1], "slave": [3], "round": [2, 4, 5, 6, 7]})
         row = operation._fill_diagnosis([single_caps])["fill_support"][0]
         self.assertEqual(row["shape"], "unsupported_shape")

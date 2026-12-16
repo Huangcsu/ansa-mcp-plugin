@@ -116,6 +116,9 @@ class SharedRpcTests(unittest.TestCase):
         self.assertEqual((value['status'], value['error']['code']), ('unknown', 'TASK_UNKNOWN'))
         self.assertEqual(value['operation_id'], 'original-operation')
         self.assertIsNone(value['task_id'])
+        self.assertFalse(value['recovery']['replay_allowed'])
+        self.assertEqual(value['recovery']['next_call'], {
+            'tool': 'ansa_task_query', 'arguments': {'operation_id': 'original-operation', 'wait_ms': 0}})
         self.assertEqual((value['target'], value['model']), (target, model))
         self.assertIn('原 operation_id', value['warnings'][0])
         queried = asyncio.run(server.call_tool('ansa_task_query', {'operation_id': value['operation_id']}))
@@ -124,13 +127,15 @@ class SharedRpcTests(unittest.TestCase):
         self.service.submit_task.assert_called_once()
 
     def test_definite_backend_rejection_keeps_failed_semantics(self):
-        self.service.submit_task.side_effect = ValueError('stale model')
+        self.service.submit_task.side_effect = RuntimeError('Model context is missing or stale')
         response = asyncio.run(self.frontend().call_tool('ansa_grid_create', {
             'operation_id': 'rejected', 'expected_target': {
                 'backend_id': 'shared', 'instance_id': 'ansa', 'session_id': 'session', 'generation': 1},
             'expected_model': {'epoch': 1}, 'position': [0, 0, 0]}))
         self.assertEqual(response.structuredContent['status'], 'failed')
         self.assertEqual(response.structuredContent['error']['code'], 'TASK_REJECTED')
+        self.assertEqual(response.structuredContent['recovery']['next_call'], {
+            'tool': 'ansa_model_snapshot', 'arguments': {'expected_target': response.structuredContent['target']}})
 
     def test_large_history_is_summarized_before_transport(self):
         large = 'PRIVATE_BODY' + 'x' * (600 * 1024)
@@ -200,7 +205,7 @@ class SharedRpcTests(unittest.TestCase):
         record = {"state": "unknown", "dispatch": "sent", "cancel_pending": True,
                   "task": {"identity": {"pid": 42, "process_start": "123"}}}
         self.service.tasks.pending.return_value = [record]
-        with patch.object(daemon, "same_process_alive") as alive:
+        with patch("ansa_mcp_plugin.backend.tasks.same_process_alive") as alive:
             alive.return_value = True
             with self.assertRaisesRegex(client.BackendUnavailableError, "pending tasks"):
                 self.request("daemon.shutdown")

@@ -28,7 +28,8 @@ class NativePanelGui:
         self.stop_count = 0
         self._timer_id = 0
         self.constants = types.SimpleNamespace(BCOnExitHide=1, BCOnExitDestroy=2,
-                                              BCHorizontal=3, BCVertical=4,
+                                              BCHorizontal=3, BCVertical=4, BCAllColumns=5,
+                                              BCLastColumn=6, BCNoSelection=7, BCMaximumMode=8, BCAlignRight=9,
                                               BCAlignLeft=5, BCWidgetWidth=6,
                                               BCWrapAtWordBoundaryOrAnywhere=7,
                                               BCMinimizeButton=8, BCMaximizeButton=16, BCCloseButton=32)
@@ -47,6 +48,26 @@ class NativePanelGui:
             BCLabelCreate=Mock(side_effect=lambda parent, text: {"parent": parent, "text": text}),
             BCLabelSetText=Mock(side_effect=lambda label, text: label.update(text=text)),
             BCBoxLayoutCreate=lambda parent, *_: {"window": parent.get("window", parent)},
+            BCBoxLayoutSetMargin=Mock(),
+            BCBoxLayoutSetSpacing=Mock(),
+            BCComboBoxCreate=lambda *_: {},
+            BCComboBoxSetActivatedFunction=Mock(),
+            BCSplitterCreate=lambda *_: {},
+            BCListViewCreate=lambda *_: {"rows": []},
+            BCListViewSetSelectionMode=Mock(),
+            BCListViewSetSelectionChangedFunction=Mock(),
+            BCListViewSetColumnResizeMode=Mock(),
+            BCListViewSetColumnWidthMode=Mock(),
+            BCListViewSetColumnAlignment=Mock(),
+            BCListViewSetViewportText=lambda view, text: view.update(overlay=text),
+            BCListViewClear=lambda view: view["rows"].clear(),
+            BCListViewAddTopLevelItem=self.add_row,
+            BCListViewItemSetText=lambda item, col, text: item.update({col: text}),
+            BCListViewItemSetToolTip=Mock(),
+            BCListViewItemSetUserData=lambda item, key: item.update(key=key),
+            BCListViewItemGetUserData=lambda item: item["key"],
+            BCListViewSetSelected=lambda view, item, _: view.update(selected=item),
+            BCListViewGetSelectedItem=lambda view: view.get("selected"),
             BCGridLayoutCreate=lambda parent: {"parent": parent},
             BCGridLayoutAddWidget=Mock(),
             BCGridLayoutSetMargin=Mock(),
@@ -54,16 +75,14 @@ class NativePanelGui:
             BCGridLayoutSetColStretch=Mock(),
             BCSpacerCreate=Mock(),
             BCSetVisible=lambda widget, visible: widget.update(visible=visible),
+            BCSetEnabled=Mock(),
             BCPushButtonCreate=Mock(),
-            BCTabWidgetCreate=self.create_tabs,
-            BCFrameCreate=Mock(side_effect=lambda *_: {}),
+            BCFrameCreate=Mock(side_effect=lambda parent: {"window": parent.get("window", parent)}),
             BCTextEditCreate=Mock(side_effect=lambda *_: {}),
             BCTextEditSetReadOnly=Mock(),
             BCTextEditSetWordWrap=Mock(),
             BCTextEditSetWrapPolicy=Mock(),
             BCTextEditSetText=Mock(),
-            BCTabWidgetAddTab=Mock(),
-            BCTabWidgetSetCurrentTab=lambda tabs, page: tabs.update(current=page),
             BCWindowSetInitSize=Mock(),
             BCWindowSetSize=Mock(),
             BCWindowSetPosition=Mock(),
@@ -79,6 +98,12 @@ class NativePanelGui:
                 setattr(guitk, name, self._track_api(name, callback))
         return guitk
 
+    @staticmethod
+    def add_row(view):
+        item = {}
+        view["rows"].append(item)
+        return item
+
     def _track_api(self, name, callback):
         def tracked(*args, **kwargs):
             self.api_calls.append(name)
@@ -88,19 +113,13 @@ class NativePanelGui:
     def get_top_level(self, title):
         return self.proxy if title in self.registry else None
 
-    def get_top_widget(self, tabs):
-        return tabs["window"]
+    def get_top_widget(self, anchor):
+        return anchor["window"]
 
     def create_window(self, title, exit_action):
         window = {"title": title, "exit_action": exit_action}
         self.windows.append(window)
         return window
-
-    def create_tabs(self, window):
-        window = window.get("window", window)
-        tabs = {"window": window}
-        window["tabs"] = tabs
-        return tabs
 
     @staticmethod
     def _set_callback(window, key, callback, data):
@@ -189,7 +208,9 @@ class NativePanelLifecycleChecks(unittest.TestCase):
         )
         return types.SimpleNamespace(
             state=state,
-            transport=types.SimpleNamespace(request_bind=Mock()),
+            transport=types.SimpleNamespace(
+                request_bind=Mock(), request_hex_review_approval=Mock()
+            ),
             executor=types.SimpleNamespace(ticks=12),
             timer=types.SimpleNamespace(_timer_id=7),
         )
@@ -203,14 +224,14 @@ class NativePanelLifecycleChecks(unittest.TestCase):
         self.assertIs(bridge._native_panel_context, context)
         self.assertIs(native_panel.GUI_HANDLES.get(native_panel._PANEL_KEY), context)
 
-    def assert_detached_and_anchored(self, context, window, tabs, timer, widgets):
+    def assert_detached_and_anchored(self, context, window, anchor, timer, widgets):
         import ctypes
 
         self.assertFalse(context["alive"])
         self.assertFalse(context["visible"])
         self.assertFalse(context["timer_active"])
         self.assertIsNone(context["bridge"])
-        for key in ("window", "tabs", "timer", "control_status", "action_status"):
+        for key in ("window", "anchor", "timer", "control_status", "action_status"):
             self.assertIsNone(context[key])
         self.assertEqual(context["widgets"], {})
         self.assertIsNone(native_panel.GUI_HANDLES.get(native_panel._PANEL_KEY))
@@ -218,7 +239,7 @@ class NativePanelLifecycleChecks(unittest.TestCase):
         anchors = getattr(ctypes, "_ansa_mcp_plugin_native_panel_callbacks")
         retained = next(entry for entry in reversed(anchors) if entry[0] is context)
         self.assertIs(retained[1], window)
-        self.assertIs(retained[2], tabs)
+        self.assertIs(retained[2], anchor)
         self.assertIs(retained[3], timer)
         self.assertEqual(set(retained[4]), set(widgets))
         for key, widget in widgets.items():
@@ -283,6 +304,156 @@ class NativePanelLifecycleChecks(unittest.TestCase):
         self.assert_no_gui_api_after_show_return()
         bridge.state.probe.assert_not_called()
 
+    def test_preview_rejects_changed_image_and_drops_old_revision_without_approval(self):
+        from hashlib import sha256
+        bridge = self.make_bridge()
+        state = bridge.state
+        state.connected.set()
+        state.connected_backend_id = "backend"
+        state.authorization = {"active": True, "backend_id": "backend", "generation": 1}
+        path = Path(__file__).resolve().parents[2] / "docs/assets/ansa-control-panel.png"
+        review = dict(review_id="first", phase="partition", plan_revision=1, summary="分块",
+                      review_image=str(path), review_image_sha256="0" * 64)
+        state.backend_status = {"active_target": {**state.identity(), **state.authorization},
+                                "hex_review": review}
+        gui = self.ansa.guitk
+        gui.BCScrollAreaCreate = lambda parent: {}
+        gui.BCScrollAreaSetWidget = gui.BCScrollAreaSetWidgetResizable = Mock()
+        gui.BCIconIsValid = Mock(return_value=True)
+
+        def exercise(window):
+            context = window["on_close"][1]
+            native_panel._refresh(context)
+            native_panel._on_picture(None, context)
+            gui.BCIconIsValid.assert_not_called()
+            self.assertIn("无法预览", context["hex_review_feedback"])
+            review["review_image_sha256"] = sha256(path.read_bytes()).hexdigest()
+            native_panel._on_picture(None, context)
+            self.assertEqual(context["picture_id"], "first")
+            native_panel._on_original(None, context)
+            self.assertTrue(context["picture_original"])
+            preview = Path(context["picture_folder"].name)
+            review.update(review_id="second", plan_revision=2)
+            native_panel._refresh(context)
+            self.assertFalse(context["widgets"]["picture_area"]["visible"])
+            self.assertFalse(preview.exists())
+            bridge.transport.request_hex_review_approval.assert_not_called()
+
+        self.gui.show_scenarios.append(exercise)
+        native_panel.show_panel(bridge)
+
+    def test_finish_review_without_revision_uses_only_the_explicit_bound_action(self):
+        bridge = self.make_bridge()
+        state = bridge.state
+        state.connected.set()
+        state.connected_backend_id = "backend"
+        state.authorization = {"active": True, "backend_id": "backend", "generation": 1}
+        review_id = "11111111-1111-1111-1111-111111111111"
+        state.backend_status = {
+            "active_target": {
+                **state.identity(), "backend_id": "backend", "generation": 1,
+            },
+            "hex_review": {
+                "review_id": review_id,
+                "phase": "finish",
+                "summary": "解除本窗口六面体任务的写入检查",
+                "plan_revision": None,
+            },
+        }
+        set_enabled = Mock()
+        self.ansa.guitk.BCSetEnabled = set_enabled
+
+        def exercise(window):
+            context = window["on_close"][1]
+            native_panel._on_timer(context["timer"], context)
+            self.assertIn("结束流程", context["hex_review_status"]["text"])
+            self.assertNotIn("rNone", context["hex_review_status"]["text"])
+            self.assertIn("解除本窗口六面体任务", context["hex_review_summary"]["text"])
+            button = context["buttons"]["hex_review"]
+            set_enabled.assert_any_call(button, True)
+
+            native_panel._on_defer(None, context)
+            native_panel._on_hex_review_approve(None, context)
+            bridge.transport.request_hex_review_approval.assert_not_called()
+            native_panel._on_defer(None, context)
+            native_panel._on_hex_review_approve(None, context)
+            bridge.transport.request_hex_review_approval.assert_called_once_with(review_id)
+            self.assertEqual(context["hex_review_pending"], review_id)
+            self.assertIn("已发送", context["hex_review_feedback"])
+            native_panel._on_hex_review_approve(None, context)
+            self.assertEqual(bridge.transport.request_hex_review_approval.call_count, 1)
+            set_enabled.assert_any_call(button, False)
+
+            set_enabled.reset_mock()
+            state.backend_status["error"] = "review changed after action"
+            native_panel._on_timer(context["timer"], context)
+            self.assertIsNone(context["hex_review_pending"])
+            self.assertIn("后端未接受", context["hex_review_feedback"])
+            self.assertIn("review changed", context["hex_review_feedback"])
+            set_enabled.assert_any_call(button, True)
+
+            second_review = "22222222-2222-2222-2222-222222222222"
+            state.backend_status["hex_review"]["review_id"] = second_review
+            context["hex_review_id"] = second_review
+            context["hex_review_pending"] = None
+            context["hex_review_feedback"] = None
+            with patch.object(native_panel, "_refresh", side_effect=RuntimeError("status changed")):
+                native_panel._on_hex_review_approve(None, context)
+            self.assertEqual(context["hex_review_pending"], second_review)
+            self.assertIn("已发送", context["hex_review_feedback"])
+            self.assertNotIn("未发送", context["hex_review_feedback"])
+            self.assertEqual(bridge.transport.request_hex_review_approval.call_count, 2)
+            state.backend_status.pop("hex_review")
+            state.backend_status["hex_review_stale"] = "TARGET_CHANGED"
+            native_panel._refresh_hex_review(context, self.ansa.guitk)
+            set_enabled.assert_called_with(button, False)
+            self.assertIn("窗口绑定已变化", context["hex_review_status"]["text"])
+            self.assertIn("重新提交", context["hex_review_summary"]["text"])
+
+            checkpoint = r"F:\cases\meshed-checkpoint.ansa"
+            backup = r"F:\cases\before-restore.ansa"
+            checkpoint_digest = "a" * 64
+            state.backend_status.pop("hex_review_stale")
+            state.backend_status["hex_review"] = {
+                "review_id": "33333333-3333-3333-3333-333333333333",
+                "phase": "restore",
+                "summary": (f"目标窗口 instance · 当前模型 epoch 1\n先备份当前模型到 {backup}，再恢复 {checkpoint}\n"
+                            f"检查点 SHA-256 {checkpoint_digest}"),
+                "plan_revision": 3,
+                "approval_available": True,
+                "checkpoint_path": checkpoint,
+                "checkpoint_sha256": checkpoint_digest,
+                "backup_path": backup,
+            }
+            native_panel._refresh_hex_review(context, self.ansa.guitk)
+            self.assertIn("恢复检查点", context["hex_review_status"]["text"])
+            rendered_summary = (context["hex_review_summary"]["text"]
+                                .replace("<span>", "").replace("</span>", "").replace("<br>", ""))
+            for expected in (checkpoint, checkpoint_digest, backup):
+                self.assertIn(expected, rendered_summary)
+            set_enabled.assert_called_with(button, True)
+
+            state.backend_status["hex_review"]["approval_available"] = False
+            native_panel._refresh_hex_review(context, self.ansa.guitk)
+            self.assertIn("仅执行一次", context["hex_review_status"]["text"])
+            set_enabled.assert_called_with(button, False)
+            native_panel._on_hex_review_approve(None, context)
+            self.assertIn("不能重复确认", context["hex_review_feedback"])
+            self.assertEqual(bridge.transport.request_hex_review_approval.call_count, 2)
+
+        self.gui.show_scenarios.append(exercise)
+        with patch.object(panel, "_render", return_value={}):
+            native_panel.show_panel(bridge)
+        self.assert_no_gui_api_after_show_return()
+
+        invalid = types.SimpleNamespace(backend_status={"hex_review": {
+            "review_id": review_id, "phase": "mesh", "summary": "missing revision",
+            "plan_revision": None,
+        }})
+        record, malformed = native_panel._hex_review_record(invalid)
+        self.assertIsNone(record)
+        self.assertIn("不完整", malformed)
+
     def test_binding_failure_and_disconnect_remain_visible_without_retry(self):
         bridge = self.make_bridge()
         bridge.state.connected.set()
@@ -333,7 +504,7 @@ class NativePanelLifecycleChecks(unittest.TestCase):
             scenario_state.update(
                 context=context,
                 window=window,
-                tabs=context["tabs"],
+                anchor=context["anchor"],
                 timer=timer,
                 widgets=dict(context["widgets"]),
             )
@@ -352,7 +523,7 @@ class NativePanelLifecycleChecks(unittest.TestCase):
             },
             "authorization": bridge.state.authorization,
         }
-        self.assertEqual(rendered_snapshots, [expected])
+        self.assertEqual(rendered_snapshots, [])
         self.assertEqual(len(rendered_snapshots), scenario_state["render_count_at_return"])
         self.assert_no_gui_api_after_show_return()
         status_text = panel._model_text(expected["model"])
@@ -363,7 +534,7 @@ class NativePanelLifecycleChecks(unittest.TestCase):
         self.assertEqual(bridge.state.panel_info["session_id"], bridge.state.session_id)
         saved = scenario_state
         self.assert_detached_and_anchored(
-            saved["context"], saved["window"], saved["tabs"], saved["timer"], saved["widgets"]
+            saved["context"], saved["window"], saved["anchor"], saved["timer"], saved["widgets"]
         )
         with patch.object(native_panel, "_guitk", side_effect=AssertionError("late timer called guitk")):
             self.assertEqual(saved["timer"]["callback"](saved["timer"], saved["timer"]["data"]), 0)
@@ -396,7 +567,7 @@ class NativePanelLifecycleChecks(unittest.TestCase):
             }
             native_panel._on_timer(context["timer"], context)
             self.assertIn("模型：读取失败", context["info"]["control_status"])
-            self.assertIn("诊断日志", context["info"]["last_action"])
+            self.assertIn("诊断", context["info"]["last_action"])
             bridge.state.probe.assert_not_called()
 
         self.gui.show_scenarios.append(exercise)
@@ -450,9 +621,34 @@ class NativePanelLifecycleChecks(unittest.TestCase):
 
         def exercise(window):
             context = window["on_close"][1]
+            def snapshot(current):
+                overview["rows"] = [
+                    dict(id=k, cells=(k, "整件", "完成", "5 ms"), details=[("名称", k)],
+                         access="读取" if k != "old" else "写入", attention=False, action=None)
+                    for k in (current, "old")
+                ]
+                overview["current_id"] = current
+            snapshot("now")
             native_panel._on_timer(context["timer"], context)
+            view = context["widgets"]["operations"]
+            props = context["widgets"]["properties"]
+            self.assertEqual(props["rows"][0][1], "now")
+            view["selected"] = view["rows"][1]
+            native_panel._on_selection(view, context)
+            snapshot("new")
+            native_panel._on_timer(context["timer"], context)
+            self.assertEqual(props["rows"][0][1], "old")
+            native_panel._on_filter(None, 1, context)
+            self.assertEqual(props["rows"][0][1], "new")
+            self.assertEqual(len(view["rows"]), 1)
+            native_panel._on_filter(None, 3, context)
+            self.assertTrue(view["overlay"])
+            self.assertEqual(props["rows"], [])
+            native_panel._on_filter(None, 0, context)
+            self.assertEqual(view["overlay"], "")
+            self.assertEqual(context["info"]["overview_data"]["current_id"], "new")
             self.assertNotIn("overview", context["widgets"])
-            self.assertEqual(set(context["pages"]), {"overview", "commands", "diagnostics", "settings"})
+            self.assertEqual(set(context["pages"]), {"recent"})
             self.assertIn("&lt;模型&gt;&amp;", context["overview_widgets"]["model_name"]["text"])
             self.assertIn("<br>", context["overview_widgets"]["model_name"]["text"])
             self.assertFalse(context["other_target_frame"]["visible"])
@@ -463,7 +659,10 @@ class NativePanelLifecycleChecks(unittest.TestCase):
             self.assertTrue(context["other_target_frame"]["visible"])
             self.assertIn("other.ansa", context["overview_widgets"]["other_model_name"]["text"])
             native_panel._on_diagnostics(None, context)
-            self.assertIs(context["tabs"]["current"], context["pages"]["diagnostics"])
+            self.assertTrue(context["widgets"]["detail"]["visible"])
+            native_panel._on_compact(None, context)
+            self.assertFalse(context["widgets"]["detail"]["visible"])
+            self.assertFalse(context["pages"]["recent"]["visible"])
             bridge.state.probe.assert_not_called()
 
         self.gui.show_scenarios.append(exercise)
@@ -499,7 +698,7 @@ class NativePanelLifecycleChecks(unittest.TestCase):
                 saved.update(
                     context=context,
                     window=window,
-                    tabs=context["tabs"],
+                    anchor=context["anchor"],
                     timer=timer,
                     widgets=dict(context["widgets"]),
                 )
@@ -530,7 +729,7 @@ class NativePanelLifecycleChecks(unittest.TestCase):
             self.assertEqual(len(self.gui.windows), len(saved_contexts) + 1)
             self.assertEqual(len(self.gui.timers), len(saved_contexts) + 1)
             self.assert_detached_and_anchored(
-                saved["context"], saved["window"], saved["tabs"], saved["timer"], saved["widgets"]
+                saved["context"], saved["window"], saved["anchor"], saved["timer"], saved["widgets"]
             )
             self.assertIs(bridge.executor, executor)
             self.assertIs(bridge.timer, kernel_timer)
@@ -550,11 +749,23 @@ class NativePanelLifecycleChecks(unittest.TestCase):
     def test_show_reentry_and_bridge_close_wait_for_bcshow_return(self):
         bridge = self.make_bridge()
         saved = {}
+        gui = self.ansa.guitk
+        gui.constants.BCRightSide = 1
+        gui.BCWindowSetOnPlaceChangedFunction = Mock()
+        gui.BCWindowSetInitTabbedPosition = Mock()
+        gui.BCWindowIsDocked = Mock(return_value=True)
+        gui.BCTimerSingleShot = Mock()
 
         def request_close_inside_bcshow(window):
             context = window["on_close"][1]
+            delay, callback, data = gui.BCTimerSingleShot.call_args.args
+            self.assertEqual(delay, 0)
+            callback(data)
+            gui.BCWindowSetInitTabbedPosition.assert_called_once_with(window, "Database", 1)
+            self.gui.registry.pop(window["title"])
+            self.assertIs(native_panel._registered_window(context, gui), window)
             timer = context["timer"]
-            saved.update(context=context, window=window, tabs=context["tabs"], timer=timer,
+            saved.update(context=context, window=window, anchor=context["anchor"], timer=timer,
                          widgets=dict(context["widgets"]))
 
             self.assertIs(native_panel.show_panel(bridge), window)
@@ -580,7 +791,7 @@ class NativePanelLifecycleChecks(unittest.TestCase):
         self.assertTrue(native_panel.close_panel(bridge))
         self.assertEqual(self.gui.show_count, 1)
         self.assert_detached_and_anchored(
-            saved["context"], saved["window"], saved["tabs"], saved["timer"], saved["widgets"]
+            saved["context"], saved["window"], saved["anchor"], saved["timer"], saved["widgets"]
         )
 
     def test_destroyed_context_detaches_only_after_bcshow_returns(self):
@@ -590,7 +801,7 @@ class NativePanelLifecycleChecks(unittest.TestCase):
         def destroy_inside_bcshow(window):
             context = window["on_close"][1]
             timer = context["timer"]
-            saved.update(context=context, window=window, tabs=context["tabs"], timer=timer,
+            saved.update(context=context, window=window, anchor=context["anchor"], timer=timer,
                          widgets=dict(context["widgets"]))
             self.gui.registry.pop(window["title"])
             self.assertEqual(timer["callback"](timer, timer["data"]), 0)
@@ -605,7 +816,7 @@ class NativePanelLifecycleChecks(unittest.TestCase):
             self.assertIsNone(native_panel.show_panel(bridge))
         self.assert_no_gui_api_after_show_return()
         self.assert_detached_and_anchored(
-            saved["context"], saved["window"], saved["tabs"], saved["timer"], saved["widgets"]
+            saved["context"], saved["window"], saved["anchor"], saved["timer"], saved["widgets"]
         )
 
 

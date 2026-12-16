@@ -6,10 +6,14 @@
 
 `ansa_connection_status` 区分共享后端不可用、桥接失败、主线程未响应和未绑定目标：
 
+- 当前源码的 `data.tool_profile` 和 `data.frontend_revision` 由实际 MCP 前端报告，`data.backend_revision` 来自后端，`data.instances[].bridge_revision` 来自对应窗口的主线程探测。窗口的 `version` 仍为 ANSA 版本。新版前端对没有报告修订号或修订号不匹配的后端和就绪桥接返回 `warnings`，不改变目标授权或任务状态。
+
 - 后端未就绪时返回 `status=blocked`，错误码为 `BACKEND_STARTING`、`BACKEND_BUSY`、`BACKEND_OFFLINE` 或 `BACKEND_AUTH`；`data.retryable` 表示是否适合稍后重试状态查询。认证或私有目录校验失败需先检查配置与权限。
 - 后端就绪时，`data.instances[].connection_state` 为 `bound`、`unbound` 或 `unavailable`；失败实例同时返回 `failure_stage`（`connect` 或 `main_thread_probe`）与 `error`。主线程探测超时不证明 ANSA 进程断开。
 - `data.connection_diagnostics` 按实例保留当前连接失败阶段、原因、次数和 `retry_in_seconds`。连接超时为2秒，认证超时为5秒，失败退避为1、2、4、8、15秒，之后上限15秒；连接恢复或实例失效后清除该记录。
-- 共享后端重启会改变 `backend_id`，旧目标上下文不能继续用于新操作；先在所属 ANSA 面板重新绑定，再获取模型快照。传输失败不自动重发模型请求，须用原 `operation_id` 查询任务。
+- `data.tasks` 列出仍需处理的任务。`data.historical_unknown` 单列已派发、结果未知且通过 PID 与创建时间确认原执行进程已退出或 PID 被复用的记录。保留原任务编号、取消请求及幂等记录，不重新派发，也不将其视作成功、失败或已取消。用原 ID 仍可查询，继续处理原文件前须核对实际保存结果。
+- `data.previous_target_exited=true` 表示失效绑定的原进程已确认退出。仅剩上述历史记录时无需恢复旧绑定，可自动选定唯一合格交互窗口。仍有未决操作、进程身份缺失、权限不足或原进程仍在时不自动交接。多个候选仍需用户选择。
+- 共享后端重启会改变 `backend_id`，旧目标上下文不能继续用于新操作；原进程仍在时从所属 ANSA 面板重新绑定，然后获取模型快照。传输失败不自动重发模型请求，须用原 `operation_id` 查询任务。
 
 ## 任务回包
 
@@ -56,6 +60,20 @@
 `wait_ms` 为 0–10000 的整数。短任务提交后可用 `ansa_task_query(task_id=..., wait_ms=5000)` 等待后台同步的结果。到期时返回任务的当前状态。收到 `unknown` 时，用默认查询按原 ID 核对，保留原任务与写入现场。等待和超时均不取消任务。
 
 新任务回执的 `data.timing` 提供后端受理、派发和记录终态的时间戳及可计算的毫秒耗时，历史任务或尚未到达的阶段可返回空值。后端耗时包含调度与结果同步，原生网格划分耗时见 Batch 运行回执。
+
+在 `running` 状态下，`ansa_task_query` 可返回 `data.progress`。其中 `entered_at_ms` 是执行器进入最近一次观测阶段时的 Unix 毫秒时间戳，`stage` 取值如下。
+
+| 阶段 | 含义 |
+| --- | --- |
+| `execute` | 主线程已领取任务，进入处理器 |
+| `backup` | 备份及相关校验 |
+| `cad_open` | CAD 替换导入调用 `base.Open` |
+| `batch_run` | 执行 `batchmesh.RunSession` |
+| `volume_mesh`、`volume_map` | 体网格生成 `VolumesMeshV`、六面体映射 `VolumesMap` |
+| `readback` | 回读操作结果，仍可能失败 |
+| `verify_model` | 处理器返回，执行器核对结果和模型 |
+
+阶段只保留在内存中。短阶段可能漏采，原生调用阻塞期间可能无法刷新，重启后需重新观测。阶段不代表完成比例、剩余时间或成功凭据。没有阶段时按原任务状态处理，结果未知时沿用原编号核查，禁止换键重放。
 
 `ansa_task_cancel(task_id=...)` 对未发送的 `queued` 任务立即取消；对已发送的 `queued/unknown` 任务写入 `cancel_pending`，等待执行器确认。`running` 任务明确拒绝取消。待取消不等于已取消。
 

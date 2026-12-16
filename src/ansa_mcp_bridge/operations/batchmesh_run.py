@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from ansa_mcp_shared.progress import mark
 import os
 import re
 import stat
@@ -1300,6 +1301,7 @@ def _apply_prepared(
         else:
             backup_started = time.monotonic()
             try:
+                mark(state, "backup")
                 backup_path, current_path, fingerprint = native._backup_preflight(base, params)
                 volume._same_context(state, clean["deck"], prepared["context"])
                 result["backup"] = native._verify_backup(
@@ -1328,6 +1330,7 @@ def _apply_prepared(
         result["possible_effects"] = True
         native_started = time.monotonic()
         try:
+            mark(state, "batch_run")
             native_result = batchmesh.RunSession(
                 prepared["session"]["session"],
                 time_limit=clean["time_limit_minutes"],
@@ -1359,6 +1362,7 @@ def _apply_prepared(
                     (time.monotonic() - native_started) * 1000.0, 3
                 )
 
+        mark(state, "readback")
         readback_started = time.monotonic()
         try:
             volume._same_context(state, clean["deck"], prepared["context"])

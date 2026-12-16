@@ -12,7 +12,7 @@ import sys
 import threading
 import traceback
 
-from ansa_mcp_shared.identity import same_process_alive
+from .tasks import historical_unknown
 
 from .shared_client import (
     BackendUnavailableError,
@@ -31,7 +31,10 @@ _RPC_METHODS = frozenset({
     "status",
     "model_snapshot",
     "panel_show",
+    "instance_launch",
+    "target_select",
     "submit_task",
+    "hex_workflow",
     "query_task",
     "cancel_task",
     "tasks.history_page",
@@ -40,20 +43,6 @@ _RPC_METHODS = frozenset({
     "log_reader.read",
 })
 _CONTROL_METHODS = frozenset({"daemon.ping", "daemon.shutdown"})
-
-
-def _blocks_shutdown(record):
-    if record.get("state") != "unknown" or record.get("dispatch") != "sent":
-        return True
-    identity = record.get("task", {}).get("identity", {})
-    pid = identity.get("pid")
-    process_start = identity.get("process_start")
-    if type(pid) is not int or pid <= 0 or not isinstance(process_start, str) or not process_start.isdecimal():
-        return True
-    try:
-        return same_process_alive(pid, process_start) is not False
-    except (OSError, ValueError):
-        return True
 
 
 class _DaemonState:
@@ -82,7 +71,7 @@ class _DaemonState:
                 if self.active_queries:
                     raise BackendUnavailableError("BUSY", "Backend has active task queries and cannot stop safely")
                 pending = self.service.tasks.pending()
-                if any(_blocks_shutdown(record) for record in pending):
+                if any(not historical_unknown(record) for record in pending):
                     raise BackendUnavailableError("BUSY", "Backend has pending tasks and cannot stop safely")
                 # Persisted unknown outcomes remain queryable by their original IDs.
                 self.accepting = False
@@ -108,7 +97,10 @@ class _DaemonState:
                 "status": self.service.status,
                 "model_snapshot": self.service.model_snapshot,
                 "panel_show": self.service.panel_show,
+                "instance_launch": lambda **kw: self.service.instance_launch(**kw),
+                "target_select": lambda **kw: self.service.target_select(**kw),
                 "submit_task": self.service.submit_task,
+                "hex_workflow": lambda *args, **kwargs: self.service.hex_workflow(*args, **kwargs),
                 "cancel_task": self.service.cancel_task,
                 "tasks.history_page": self.service.tasks.history_page,
                 "memory.read": self.service.memory.read,

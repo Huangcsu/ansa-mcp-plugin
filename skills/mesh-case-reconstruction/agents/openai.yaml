@@ -1,0 +1,4 @@
+interface:
+  display_name: "网格案例深度重建"
+  short_description: "从教学关键帧重建参数化几何，验证分区并编写独立网格案例"
+  default_prompt: "使用 $mesh-case-reconstruction 将指定一期网格教学资料制作成可复查的离线图文案例。"

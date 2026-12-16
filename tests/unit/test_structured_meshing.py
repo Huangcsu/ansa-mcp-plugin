@@ -16,7 +16,10 @@ from ansa_mcp_plugin.__main__ import create_server
 from ansa_mcp_shared.operations import READ_ONLY_TOOLS, writes_model
 
 
-NEW_TOOLS = {
+TOPOLOGY_TOOLS = {"ansa_geometry_remove_double", "ansa_mesh_circular", "ansa_mesh_regions"}
+NEW_TOOLS = TOPOLOGY_TOOLS | {
+    "ansa_mesh_map_block_caps", "ansa_mesh_interface_faces",
+    "ansa_mesh_solid_property", "ansa_mesh_map_block_compound",
     "ansa_mesh_seed_plan", "ansa_mesh_sweep_prepare",
     "ansa_mesh_interface_audit", "ansa_mesh_block_plan", "ansa_mesh_source_audit",
     "ansa_geometry_partition_plan", "ansa_geometry_partition_apply", "ansa_mesh_sweep",
@@ -318,8 +321,11 @@ class StructuredMeshingTests(unittest.TestCase):
         server = create_server(SimpleNamespace())
         tools = asyncio.run(server.list_tools())
         self.assertTrue(NEW_TOOLS <= {item.name for item in tools})
-        self.assertEqual(len(NEW_TOOLS), 23)
-        for name in NEW_TOOLS - {"ansa_mesh_cad_map", "ansa_mesh_map_block_prepare", "ansa_mesh_map_block_fill", "ansa_mesh_map_blocks_prepare", "ansa_mesh_annular_source_prepare", "ansa_mesh_map_block_rework"}:
+        self.assertEqual(len(NEW_TOOLS), 30)
+        for operation in (*(name[5:] for name in TOPOLOGY_TOOLS), "mesh_map_block_caps", "mesh_solid_property", "mesh_map_block"):
+            self.assertFalse(writes_model(operation + "_plan"))
+            self.assertTrue(writes_model(operation + "_apply"))
+        for name in NEW_TOOLS - TOPOLOGY_TOOLS - {"ansa_mesh_map_block_caps", "ansa_mesh_solid_property", "ansa_mesh_map_block_compound", "ansa_mesh_cad_map", "ansa_mesh_map_block_prepare", "ansa_mesh_map_block_fill", "ansa_mesh_map_blocks_prepare", "ansa_mesh_annular_source_prepare", "ansa_mesh_map_block_rework"}:
             self.assertEqual(writes_model(name.removeprefix("ansa_")),
                              name in {"ansa_geometry_partition_apply", "ansa_mesh_sweep",
                                       "ansa_geometry_boundary_prepare", "ansa_mesh_seed_apply", "ansa_mesh_mapped_surface"})

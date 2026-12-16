@@ -251,11 +251,13 @@ def register(server, submit):
         modelling: ModellingMode | None = None,
         input_kind: RecognitionInputKind = "cad",
     ) -> Annotated[CallToolResult, ToolResult]:
-        """受控规划或应用 NASTRAN、ABAQUS 或 LS-DYNA 显式 Part 的原生特征识别。
+        """受控规划或应用显式 Part 的 ANSA 原生特征识别。
+
+        调用按当前 NASTRAN、ABAQUS、LS-DYNA、ANSYS 或 OPTISTRUCT 模型及写入许可校验。
 
         action=plan 默认执行只读识别计划，用于核对所选类型、阈值和计划 SHA；不得携带
         expected_plan_sha256 或 backup_path。action=apply 必须同时携带计划 SHA 和新备份路径，
-        实际写入前核验备份，已有 Feature 保留。
+        实际写入前核验备份。计划和应用都会拒绝遗漏目标 Part 已有 Feature 类别的请求。
 
         共享契约覆盖 FILLET、CHAMFER、HOLE 2D、SPECIAL PERIMETER、STAMP、FLANGE 2D、
         RIB 2D、LOGO、HOLE 3D、FLANGE 3D、FASTENER 共 11 类。未提供 modelling 时仅接受

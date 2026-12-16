@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import math
+from ansa_mcp_shared.progress import mark
 import os
 import stat
 import time
@@ -30,6 +32,21 @@ _OUTPUT_SUFFIXES = {
     "ABAQUS": {".inp"},
     "LSDYNA": {".key", ".k", ".dyn", ".dat"},
     "STEP": {".step", ".stp"},
+    "IGES": {".igs", ".iges"},
+    "ACIS": {".sat"},
+    "JT": {".jt"},
+    "CGR": {".cgr"},
+}
+_CAD_EXPORT = {
+    "STEP": "SaveFileAsStep", "IGES": "SaveFileAsIGES", "ACIS": "SaveFileAsACIS",
+    "JT": "SaveFileAsJT", "CGR": "SaveFileAsCGR",
+}
+_CAD_INPUT = {
+    **{key: _OUTPUT_SUFFIXES[key] for key in ("STEP", "IGES", "ACIS", "JT")},
+    "PARASOLID": {".x_t", ".x_b"},
+    "CATIA": {".catpart", ".catproduct"},
+    "NX": {".prt"},
+    "SOLIDWORKS": {".sldprt", ".sldasm"},
 }
 
 
@@ -201,7 +218,7 @@ def _model_export(state, base, params):
     params = _params(params, ("format", "path"), ("overwrite", "scope"))
     file_format = params["format"]
     if type(file_format) is not str or file_format not in _OUTPUT_SUFFIXES:
-        raise ValueError("format must be NASTRAN, ABAQUS, LSDYNA, or STEP")
+        raise ValueError("unsupported solver or CAD format")
     scope = params.get("scope", "all")
     if scope not in ("all", "visible"):
         raise ValueError("scope must be 'all' or 'visible'")
@@ -228,36 +245,44 @@ def _model_export(state, base, params):
         record = _public_file_record(after)
         return {"format": file_format, "scope": "all", "return_code": status, **record}
 
-    if file_format != "STEP":
-        raise ValueError("format must be NASTRAN, ABAQUS, LSDYNA, or STEP")
-    if "scope" not in params or scope != "visible":
-        raise ValueError("STEP export requires scope='visible' explicitly")
-    if target.suffix.casefold() not in (".step", ".stp"):
-        raise ValueError("STEP path must use the .step or .stp extension")
+    if scope != "visible" and file_format not in ("JT", "ACIS"):
+        raise ValueError(f"{file_format} export requires scope='visible' explicitly")
+    api_name = _CAD_EXPORT[file_format]
     visible_cad = base.CollectEntities(
         base.CurrentDeck(), None, ("FACE", "CONS"), recursive=False,
-        filter_visible=True, hidden_entities=False,
+        filter_visible=scope == "visible", hidden_entities=scope == "all",
     )
     if visible_cad is None or type(visible_cad) not in (list, tuple) or not visible_cad:
-        raise ValueError("STEP export requires visible CAD FACE or CONS entities")
-    api = getattr(base, "SaveFileAsStep", None)
+        raise ValueError(f"{file_format} export requires CAD FACE or CONS entities in scope")
+    api = getattr(base, api_name, None)
     if not callable(api):
-        raise RuntimeError("documented ANSA API is unavailable: ansa.base.SaveFileAsStep")
+        raise RuntimeError(f"documented ANSA API is unavailable: ansa.base.{api_name}")
 
     before = _fingerprint(target, allow_empty=True) if prior_info is not None else None
     try:
-        status = api(str(target))  # Official API accepts filename only positionally.
+        if file_format == "JT":
+            status = api(str(target), outputmode=scope.upper(), write_mode="GEOMETRIC_AND_FACETTED_DATA")
+        elif file_format == "ACIS":
+            status = api(str(target), outputmode=scope.upper())
+        else:
+            status = api(str(target))
+        if file_format != "STEP" and (type(status) is not int or status != 1):
+            raise RuntimeError(f"{api_name} returned {status!r}")
     except Exception as exc:
-        raise RuntimeError(f"SaveFileAsStep raised; inspect any partial output at {target}: {exc}") from exc
+        raise RuntimeError(f"{api_name} raised; inspect any partial output at {target}: {exc}") from exc
     after = _fingerprint(target)
-    if not _step_file_is_valid(target):
+    if file_format == "STEP" and not _step_file_is_valid(target):
         raise RuntimeError("SaveFileAsStep did not produce a valid ISO-10303-21 STEP file")
     changed = before is None or any(
         after[key] != before[key] for key in ("size_bytes", "sha256", "mtime_ns")
     )
     if not changed:
-        raise RuntimeError("SaveFileAsStep left the existing target unchanged")
+        raise RuntimeError(f"{api_name} left the existing target unchanged")
     record = _public_file_record(after)
+    if file_format != "STEP":
+        return {"format": file_format, "scope": scope, "return_code": status, "api": api_name,
+                "cad_count": len(visible_cad), "verification": "native_success_and_file_fingerprint",
+                **record}
     return {
         "format": "STEP", "scope": "visible", "return_code": status,
         "return_code_is_diagnostic": False, "verified_format": "ISO-10303-21",
@@ -350,33 +375,96 @@ def _import_backup(base, constants, params, source):
     return _model_save(base, constants, {"path": str(backup_target), "overwrite": False})
 
 
-def _step_import(state, base, constants, params):
+def new_model_baseline(state, base):
+    """Capture only native empty-model defaults, never an arbitrary current model."""
+    try:
+        deck = base.CurrentDeck()
+        model = base.GetCurrentAnsaModel()
+        if not model.is_usable():
+            return None
+        entities = base.CollectEntities(deck, None, "__ALL_ENTITIES__", False)
+        if type(entities) not in (list, tuple) or not 1 <= len(entities) <= 4:
+            return None
+        cards = {}
+        for entity in entities:
+            kind = entity.ansa_type(deck)
+            key = (kind, entity._id)
+            if key in cards or not entity.is_usable():
+                return None
+            if not ((kind == "WPLANE" and entity._id in (1, 2, 3))
+                    or (kind == "ANSAPART" and entity._id == 1)):
+                return None
+            fields = entity.card_fields(deck)
+            if not fields:
+                return None
+            values = base.GetEntityCardValues(deck, entity, fields)
+            if not isinstance(values, dict) or set(values) != set(fields):
+                return None
+            if kind == "ANSAPART" and values.get("Is Empty") != "YES":
+                return None
+            cards[key] = (entity, json.dumps(values, sort_keys=True, allow_nan=False))
+        return (state.model_epoch, dict(state.authorization), deck, base.DataBaseName(), model, cards)
+    except Exception:
+        # A failed optional read must not turn a successful New into a retry.
+        return None
+
+
+def _matches_new_model(state, base):
+    original = getattr(state, "new_model_baseline", None)
+    if original is None:
+        return False
+    current = new_model_baseline(state, base)
+    return (current is not None and original[4].is_usable()
+            and all(entity.is_usable() for entity, _ in original[5].values())
+            and original == current)
+
+
+def _cad_import(state, base, constants, params):
+    fmt = params["format"]
     if params.get("mode", "merge") != "replace":
-        raise ValueError("STEP import requires mode='replace' explicitly; CAD merge is not supported")
+        raise ValueError(f"{fmt} import requires mode='replace' explicitly; CAD merge is not supported")
     source = _input_path(params["path"])
-    if source.suffix.casefold() not in _OUTPUT_SUFFIXES["STEP"]:
-        raise ValueError("STEP path must use the .step or .stp extension")
-    if not _step_file_is_valid(source):
+    if source.suffix.casefold() not in _CAD_INPUT[fmt]:
+        raise ValueError(f"source extension does not match {fmt}")
+    if fmt == "STEP" and not _step_file_is_valid(source):
         raise ValueError("source is not an ISO-10303-21 STEP container")
     api = getattr(base, "Open", None)
     if not callable(api) or not callable(getattr(base, "GetFaceArea", None)):
         raise RuntimeError("documented ANSA Open/GetFaceArea APIs are unavailable")
     source_before = _fingerprint(source)
     before = _cad_summary(base)
+    if ("expected_source_sha256" in params
+            and params["expected_source_sha256"] != source_before["sha256"]):
+        raise ValueError(f"{fmt} source SHA-256 differs from the approved file")
+    if "require_empty" in params:
+        if (params["require_empty"] is not True or params.get("preservation") != "discard"
+                or before["face_count"]):
+            raise ValueError(f"Reviewed {fmt} import requires an empty model and explicit discard")
+        if before["entity_count"] or getattr(state, "new_model_baseline", None) is not None:
+            if (fmt != "STEP" or not params.get("expected_source_sha256")
+                    or not _matches_new_model(state, base)):
+                raise ValueError(f"Reviewed {fmt} import requires an empty model or unchanged backed-up New defaults")
+        geometry = base.CollectEntities(before["deck"], None, ("CONS", "HOT POINT", "VOLUME"), False)
+        if type(geometry) not in (list, tuple) or geometry:
+            raise ValueError(f"Reviewed {fmt} import requires empty CAD topology")
+    if params.get("preservation", "backup") == "backup":
+        mark(state, "backup")
     backup = _import_backup(base, constants, params, source)
     if backup is not None:
         backup.update(_public_file_record(_fingerprint(Path(backup["path"]))))
     # Backup can be slow. Recheck the source before invalidating model context.
     if _fingerprint(source) != source_before:
-        raise ValueError("STEP source changed before import; model was not replaced")
+        raise ValueError(f"{fmt} source changed before import; model was not replaced")
 
     state.invalidate_model()
     api_result = api_error = None
     try:
+        mark(state, "cad_open")
         api_result = api(str(source))
     except Exception as exc:
         api_error = _error_text(exc)
     try:
+        mark(state, "readback")
         after = _cad_summary(base)
     except Exception as exc:
         after = {"error": _error_text(exc)}
@@ -398,7 +486,7 @@ def _step_import(state, base, constants, params):
     result = {
         "ok": (api_succeeded and geometry_verified and path_verified
                and source_unchanged and "error" not in model_after),
-        "format": "STEP", "mode": "replace", "imported": api_succeeded,
+        "format": fmt, "mode": "replace", "imported": api_succeeded,
         "return_code": api_result if type(api_result) is int else None,
         "before": before, "after": after, "geometry_verified": geometry_verified,
         "current_model_path_verified": path_verified,
@@ -412,19 +500,22 @@ def _step_import(state, base, constants, params):
     elif not api_succeeded:
         result["error"] = f"Open returned {api_result!r}; inspect model_after before any retry"
     elif not result["ok"]:
-        result["error"] = "STEP Open returned success but geometry, path, source, or model readback was not verified"
+        result["error"] = f"{fmt} Open returned success but geometry, path, source, or model readback was not verified"
     if source_error is not None:
         result["source_error"] = source_error
     return result
 
 
 def _model_import(state, base, constants, params):
-    params = _params(params, ("format", "path"), ("mode", "preservation", "backup_path"))
+    params = _params(params, ("format", "path"),
+                     ("mode", "preservation", "backup_path", "expected_source_sha256", "require_empty"))
     file_format = params["format"]
-    if file_format == "STEP":
-        return _step_import(state, base, constants, params)
+    if isinstance(file_format, str) and file_format in _CAD_INPUT:
+        return _cad_import(state, base, constants, params)
+    if "expected_source_sha256" in params or "require_empty" in params:
+        raise ValueError("CAD-only import options are not supported for solver files")
     if type(file_format) is not str or file_format not in _INPUT_APIS:
-        raise ValueError("format must be NASTRAN, ABAQUS, LSDYNA, or STEP")
+        raise ValueError("unsupported solver or CAD format")
     if params.get("mode", "merge") != "merge":
         raise ValueError("solver import supports mode='merge' only")
     source = _input_path(params["path"])
@@ -501,6 +592,40 @@ def _model_import(state, base, constants, params):
     elif not result["ok"]:
         result["error"] = "Import returned success but independent model readback is unavailable"
     return result
+
+
+def exit_directory(state, params):
+    _params(params, ("launch_id", "backup_path"))
+    marker = os.environ.get("ANSA_MCP_LAUNCH_ID")
+    folder = Path(os.environ.get("ANSA_MCP_LAUNCH_DIR", "")).resolve()
+    if (not marker or not getattr(state, "interactive", False) or params["launch_id"] != marker
+            or folder.parent != state.runtime_home / "launches"):
+        raise ValueError("Only a matching MCP-launched instance may exit")
+    intent = json.loads((folder / "intent.json").read_text(encoding="utf-8"))
+    if intent["launch_id"] != marker or (folder / "exit.json").exists():
+        raise ValueError("Launch identity mismatch or exit already requested")
+    _save_path(params["backup_path"], False)
+    return folder
+
+
+def quit_owned_instance(state, task):
+    """After durable acknowledgement, preserve the current model and quit in one main-thread callback."""
+    from ansa import base, constants, session
+
+    state.assert_main()
+    folder = exit_directory(state, task["params"])
+    backup = Path(task["params"]["backup_path"])
+    _model_save(base, constants, {"path": str(backup), "overwrite": False})
+    evidence = _public_file_record(_fingerprint(backup))
+    state.validate_task(task)
+    if state.journal.busy():
+        raise RuntimeError("Another task appeared during backup")
+    receipt = {**state.identity(), "backup": evidence, "launch_id": task["params"]["launch_id"],
+               "operation_id": task["operation_id"]}
+    with (folder / "exit.json").open("x", encoding="utf-8") as stream:
+        json.dump(receipt, stream)
+    state.stopped.set()
+    session.Quit(0)
 
 
 def _model_autosave(base, constants, params):

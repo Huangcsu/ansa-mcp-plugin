@@ -199,6 +199,10 @@ def write_shared_step(shape, path):
     from OCP.STEPControl import STEPControl_AsIs, STEPControl_Writer
 
     writer = STEPControl_Writer()
+    # A partition is one part. ANSA can open an assembly wrapper around
+    # non-manifold shells successfully but import no faces.
+    if not Interface_Static.SetIVal_s("write.step.assembly", 0):
+        raise RuntimeError("Cannot disable the STEP assembly wrapper")
     if not Interface_Static.SetIVal_s("write.step.nonmanifold", 1):
         raise RuntimeError("Cannot enable shared topology in the STEP writer")
     if writer.Transfer(shape.wrapped, STEPControl_AsIs) != IFSelect_RetDone or writer.Write(str(path)) != IFSelect_RetDone:
@@ -643,6 +647,7 @@ def symmetry(request, *, source_path=None):
 def partition(request):
     import cadquery as cq
     from OCP.BOPAlgo import BOPAlgo_Splitter
+    from OCP.Message import Message_Fail, Message_Warning
 
     # Bind the exact staged bytes, normalized tool input and geometry runtime.
     kernel = {package: version(package) for package in ("cadquery", "cadquery-ocp")}
@@ -664,7 +669,19 @@ def partition(request):
         splitter.AddTool(make_cutter(cut))
     splitter.Perform()
     if splitter.HasErrors() or splitter.HasWarnings():
-        raise ValueError("OpenCascade reported errors or warnings during solid partition")
+        report = splitter.GetReport()
+        diagnostics = []
+        for label, gravity in (("errors", Message_Fail), ("warnings", Message_Warning)):
+            keys = sorted({alert.GetMessageKey() for alert in report.GetAlerts(gravity)})
+            if keys:
+                visible_keys = ", ".join(keys[:8])
+                if len(keys) > 8:
+                    visible_keys += f" (+{len(keys) - 8} more)"
+                diagnostics.append(f"{label}: {visible_keys}")
+        detail = f" ({' | '.join(diagnostics)})" if diagnostics else ""
+        raise ValueError(
+            f"OpenCascade rejected solid partition with {len(request['cuts'])} cutter(s){detail}"
+        )
     shape = cq.Shape.cast(splitter.Shape())
     _, rows, owners = solid_rows(shape, 128)
     if len(rows) < 2:

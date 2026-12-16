@@ -128,6 +128,18 @@ def execute(state, tool, params):
 
     if type(tool) is not str:
         raise TypeError("tool must be a string")
+    if tool == "instance_exit":
+        from .model_files import exit_directory
+        exit_directory(state, params)
+        return {"exit_scheduled": True, "launch_id": params["launch_id"]}
+    if tool == "view_capture":
+        from ansa import utils
+        from .view_capture import capture
+
+        windows = base.GetAllAnsaWindows()
+        if len(windows) != 1 or len(base.GetAnsaModelsOfAnsaWindow(windows[0])) != 1:
+            raise RuntimeError("View capture requires one ANSA graphics window and one model")
+        return capture(base, utils, params)
     if tool in {"grid_create", "grid_read", "grid_update", "grid_delete"}:
         return entities.execute(base, constants, tool, params)
     if tool == "model_save":
@@ -145,6 +157,10 @@ def execute(state, tool, params):
     if tool == "mesh_surface_remesh":
         from . import surface_remesh
         return surface_remesh.execute(state, tool, params)
+    if tool in {"geometry_remove_double_plan", "geometry_remove_double_apply",
+                "mesh_circular_plan", "mesh_circular_apply", "mesh_regions_plan", "mesh_regions_apply"}:
+        from . import native_topology
+        return native_topology.execute(state, tool, params)
     if tool == "mesh_mapped_surface":
         from . import mapped_surface
         return mapped_surface.mapped_surface(state, params)
@@ -152,7 +168,7 @@ def execute(state, tool, params):
         validate_surface_mesh_request(tool, params)
         from . import meshing
         return meshing.execute(state, tool, params)
-    if tool in {"mesh_scope_read", "mesh_freeze"}:
+    if tool in {"mesh_scope_read", "mesh_freeze", "panel_scope_locate"}:
         from . import mesh_scope
         return mesh_scope.execute(state, tool, params)
     if tool in {"model_features_status", "model_features_list"}:
@@ -247,6 +263,7 @@ def execute(state, tool, params):
                 "mesh_provenance", "mesh_evidence_page", "geometry_features", "geometry_sweep_candidates",
                 "geometry_boundary_prepare", "mesh_seed_read", "mesh_seed_apply",
                 "mesh_cad_map_plan", "mesh_cad_map_apply", "mesh_map_block_inspect",
+                "mesh_interface_faces", "mesh_solid_property_plan", "mesh_solid_property_apply",
                 "mesh_map_block_plan", "mesh_map_block_apply",
                 "mesh_map_block_fill_plan", "mesh_map_block_fill_apply",
                 "mesh_map_block_caps_plan", "mesh_map_block_caps_apply",

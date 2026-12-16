@@ -3,8 +3,8 @@ import json
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-MAPPING_DATE = "2026-12-08"
-CURRENT_MCP_TOOL_COUNT = 105
+MAPPING_DATE = "2026-12-15"
+CURRENT_MCP_TOOL_COUNT = 117
 
 MAPPING = {
     "ping": ("ansa_connection_status", "只读", "已验收"),

@@ -29,8 +29,7 @@ def register(server, submit):
     ) -> Annotated[CallToolResult, ToolResult]:
         """Check 1-200 explicit native node IDs for free nodes in NASTRAN, ABAQUS or LS-DYNA.
 
-        Use ansa_mesh_quality_report for general quality scoring and ansa_mesh_check
-        for sharp edges.
+        自由节点检查使用 free_nodes。通用质量评分用 ansa_mesh_quality_report。
         Whole-model and implicit visible scopes are not accepted. A connection to a hidden element
         still counts as a connection. NodesToElements supplies attached elements/BCs and their node
         context (at most 10,000 entities); reports retain requested nodes and their related entities.

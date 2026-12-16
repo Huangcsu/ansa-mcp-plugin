@@ -5,7 +5,8 @@ import threading
 import sqlite3
 import time
 
-from .tasks import TaskStore, task_query_wait_complete, task_result_persisted
+from .tasks import TaskStore, historical_unknown, task_query_wait_complete, task_result_persisted
+from .hex_workflow import HexWorkflow
 from ansa_mcp_shared.operations import (
     TASK_TOOLS, model_write_allowed, validate_surface_mesh_request, writes_model,
 )
@@ -30,6 +31,7 @@ def validate_wait_ms(value):
 class TaskScheduler:
     def start_scheduler(self):
         self.tasks = TaskStore(self.runtime_home / "state.sqlite3")
+        self._hex_workflows = {}
         self.dispatch_blocked = False
         self._stop_scheduler = threading.Event()
         self._scheduler = threading.Thread(target=self._schedule_loop, name="ansa-mcp-scheduler", daemon=True)
@@ -48,6 +50,11 @@ class TaskScheduler:
                 raise ValueError("Unsupported controlled operation")
             validate_surface_mesh_request(tool, params)
             snapshot = self.model_snapshot(expected_target)
+            if snapshot.get("exit_pending"):
+                raise RuntimeError("Native exit pending; query the launch status")
+            busy = self.tasks.busy(*self._hex_key(expected_target))
+            if (tool == "instance_exit" and busy) or any(r["task"]["tool"] == "instance_exit" for r in busy):
+                raise RuntimeError("Reconcile all original tasks before requesting exit")
             if snapshot.get("stopped"):
                 raise RuntimeError("The ANSA panel has stopped task admission")
             if snapshot.get("persistence_blocked"):
@@ -56,12 +63,94 @@ class TaskScheduler:
                 raise RuntimeError("Model context is missing or stale")
             if writes_model(tool) and not model_write_allowed(snapshot["model"], tool):
                 raise RuntimeError("Model replacement guard is unavailable; writes are closed")
+            workflow = self._hex_workflow(expected_target)
+            if workflow is not None:
+                workflow.reconcile_restore(self.tasks, expected_model)
+                if workflow.guards(tool):
+                    self._require_idle_hex_writes(expected_target)
+                workflow.check(self.tasks, tool, params, expected_target, expected_model)
             identity = {k: snapshot[k] for k in ("pid", "process_start", "instance_id", "session_id")}
             try:
-                return self.tasks.create(operation_id, request, identity, ttl_seconds)
+                record = self.tasks.create(operation_id, request, identity, ttl_seconds)
+                if workflow is not None:
+                    workflow.admitted(record)
+                return record
             except sqlite3.Error:
                 self.dispatch_blocked = True
                 raise
+
+    @staticmethod
+    def _hex_key(target):
+        return target["instance_id"], target["session_id"]
+
+    def _hex_workflow(self, target):
+        workflows = getattr(self, "_hex_workflows", None)
+        if workflows is None:
+            return None
+        key = self._hex_key(target)
+        if key in workflows:
+            return workflows[key]
+        if self.store.hex_workflow_enabled(key):
+            return workflows.setdefault(key, HexWorkflow(target, int(time.time() * 1000)))
+        return None
+
+    def _require_idle_hex_writes(self, target):
+        if any(writes_model(record["task"]["tool"])
+               for record in self.tasks.busy(*self._hex_key(target))):
+            raise ValueError("Reconcile the original model write before proceeding with hex workflow")
+
+    def hex_workflow(self, action, target, model, review=None):
+        with self._lock:
+            snapshot = self.model_snapshot(target)
+            if {"epoch": snapshot["model"]["epoch"]} != model:
+                raise ValueError("Hex workflow model context is stale")
+            workflow = self._hex_workflow(target)
+            if action == "status":
+                if not workflow:
+                    return {"protected": False, "state": "inactive"}
+                result = workflow.status(self.tasks, model, target)
+                if result["state"] == "pending":
+                    connection = self.connections.get(target["instance_id"])
+                    result["review_delivered"] = (
+                        connection is not None and not getattr(connection, "closed", False)
+                        and getattr(connection, "panel_review_id", None) == result["review_id"]
+                    )
+                return result
+            if self.closed or self.dispatch_blocked or snapshot.get("stopped") or snapshot.get("persistence_blocked"):
+                raise ValueError("The current binding is not available for a hex workflow review")
+            self._require_idle_hex_writes(target)
+            if action == "begin":
+                if workflow is None:
+                    workflow = HexWorkflow(target, int(time.time() * 1000))
+                    self.store.set_hex_workflow(self._hex_key(target), True)
+                    self._hex_workflows[self._hex_key(target)] = workflow
+                return workflow.status(self.tasks, model, target)
+            if action != "propose" or workflow is None or not isinstance(review, dict):
+                raise ValueError("Begin the protected hex workflow before proposing a review")
+            return workflow.propose(self.tasks, target, model, dict(review))
+
+    def _panel_hex_review(self, connection, review_id):
+        with self._lock:
+            registered = connection.registration
+            current = self.store.current()
+            if (not current or current["state"] != "active"
+                    or self.connections.get(registered["instance_id"]) is not connection
+                    or any(current[k] != registered[k] for k in ("instance_id", "session_id", "pid", "process_start"))):
+                raise ValueError("Review was not confirmed by the current bound panel")
+            target = {key: current[key] for key in ("backend_id", "instance_id", "session_id", "generation")}
+            workflow = self._hex_workflow(target)
+            if not workflow or workflow.target != target:
+                raise ValueError("The review belongs to a different binding")
+            snapshot = self.model_snapshot(target)
+            if self.closed or self.dispatch_blocked or snapshot.get("stopped") or snapshot.get("persistence_blocked"):
+                raise ValueError("The current binding is not available for a hex workflow review")
+            self._require_idle_hex_writes(target)
+            pending = workflow.pending
+            if pending and pending["review_id"] == review_id and pending["phase"] != "finish":
+                workflow.check_files(pending)
+            if workflow.approve(review_id, {"epoch": snapshot["model"]["epoch"]}):
+                self.store.set_hex_workflow(self._hex_key(target), False)
+                self._hex_workflows.pop(self._hex_key(target))
 
     def query_task(self, task_id=None, operation_id=None, wait_ms=0):
         """Read a task and optionally wait for scheduler-driven persisted progress."""
@@ -123,6 +212,8 @@ class TaskScheduler:
         return self.tasks.merge(received)
 
     def _sync_task(self, record):
+        if historical_unknown(record):
+            return
         try:
             connection = self._task_connection(record["task"])
             received = connection.call("task_query", task_id=record["task_id"])
@@ -179,7 +270,7 @@ class TaskScheduler:
                     task = record["task"]
                     try:
                         snapshot = self.model_snapshot(task["target"])
-                        if snapshot.get("stopped"):
+                        if snapshot.get("exit_pending") or snapshot.get("stopped"):
                             continue
                         if snapshot.get("persistence_blocked"):
                             continue
@@ -191,6 +282,15 @@ class TaskScheduler:
                     except (RuntimeError, OSError, ValueError) as exc:
                         self.last_error = "Waiting for authoritative main-thread context: " + str(exc)
                         continue
+                    workflow = self._hex_workflow(task["target"])
+                    if workflow and workflow.guards(task["tool"]):
+                        try:
+                            if workflow.last_write != record["task_id"] or not workflow.approved:
+                                raise ValueError("The protected write has no current review")
+                            workflow.check_files(workflow.approved)
+                        except (OSError, ValueError) as exc:
+                            self.tasks.merge({"task_id": record["task_id"], "state": "expired", "error": str(exc)})
+                            continue
                     record = self.tasks.dispatch(record["task_id"])
                     if record["state"] != "queued":
                         continue

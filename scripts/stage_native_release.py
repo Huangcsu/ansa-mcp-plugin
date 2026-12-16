@@ -11,7 +11,7 @@ from pathlib import Path
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-VERSION = "0.2.0"
+VERSION = "0.3.1"
 DEFAULT_OUTPUT_DIR = PROJECT_ROOT / "build" / f"native-{VERSION}"
 PACKAGE_ROOT = "AnsaMcpPlugin_root"
 PPL_SOURCE = Path("packaging/ansa/AnsaMcpPlugin.ppl")
@@ -33,7 +33,9 @@ SOURCE_FILES = (
     "ansa_mcp_bridge/operations/api_catalog.py",
     "ansa_mcp_bridge/operations/api_documentation.py",
     "ansa_mcp_bridge/operations/benchmark.py",
+    "ansa_mcp_bridge/operations/block_coordination.py",
     "ansa_mcp_bridge/operations/checks.py",
+    "ansa_mcp_bridge/operations/compound_caps.py",
     "ansa_mcp_bridge/operations/connection_apply.py",
     "ansa_mcp_bridge/operations/connection_checks.py",
     "ansa_mcp_bridge/operations/connections.py",
@@ -46,6 +48,7 @@ SOURCE_FILES = (
     "ansa_mcp_bridge/operations/geometry_features_iges.py",
     "ansa_mcp_bridge/operations/geometry_contours.py",
     "ansa_mcp_bridge/operations/cad_map.py",
+    "ansa_mcp_bridge/operations/interface_faces.py",
     "ansa_mcp_bridge/operations/map_block_inspection.py",
     "ansa_mcp_bridge/operations/map_block_caps.py",
     "ansa_mcp_bridge/operations/map_block_local_prepare.py",
@@ -53,6 +56,10 @@ SOURCE_FILES = (
     "ansa_mcp_bridge/operations/map_block_prepare.py",
     "ansa_mcp_bridge/operations/map_block_fill.py",
     "ansa_mcp_bridge/operations/map_block_batch.py",
+    "ansa_mcp_bridge/operations/native_circular.py",
+    "ansa_mcp_bridge/operations/native_duplicates.py",
+    "ansa_mcp_bridge/operations/native_regions.py",
+    "ansa_mcp_bridge/operations/native_topology.py",
     "ansa_mcp_bridge/operations/rectangular_coverage.py",
     "ansa_mcp_bridge/operations/rectangular_candidates.py",
     "ansa_mcp_bridge/operations/annular_source.py",
@@ -86,6 +93,7 @@ SOURCE_FILES = (
     "ansa_mcp_bridge/operations/mesh_planning.py",
     "ansa_mcp_bridge/operations/mesh_seed.py",
     "ansa_mcp_bridge/operations/cons_seed.py",
+    "ansa_mcp_bridge/operations/solid_property.py",
     "ansa_mcp_bridge/operations/structured_batch.py",
     "ansa_mcp_bridge/operations/mesh_provenance.py",
     "ansa_mcp_bridge/operations/structured_evidence.py",
@@ -123,6 +131,8 @@ SOURCE_FILES = (
     "ansa_mcp_bridge/operations/rigid_dependencies.py",
     "ansa_mcp_bridge/operations/scripts.py",
     "ansa_mcp_bridge/operations/structures.py",
+    "ansa_mcp_bridge/operations/sweep_hints.py",
+    "ansa_mcp_bridge/operations/view_capture.py",
     "ansa_mcp_bridge/operations/visibility.py",
     "ansa_mcp_bridge/operations/volume_meshing.py",
     "ansa_mcp_bridge/platform/__init__.py",
@@ -131,10 +141,13 @@ SOURCE_FILES = (
     "ansa_mcp_bridge/platform/timer.py",
     "ansa_mcp_bridge/ui/__init__.py",
     "ansa_mcp_bridge/ui/native_panel.py",
+    "ansa_mcp_bridge/ui/operation_list.py",
     "ansa_mcp_bridge/ui/panel.py",
     "ansa_mcp_shared/__init__.py",
     "ansa_mcp_shared/framing.py",
+    "ansa_mcp_shared/progress.py",
     "ansa_mcp_shared/feature_recognition.py",
+    "ansa_mcp_shared/grid_merge.py",
     "ansa_mcp_shared/identity.py",
     "ansa_mcp_shared/mesh_quality.py",
     "ansa_mcp_shared/quality_templates.py",

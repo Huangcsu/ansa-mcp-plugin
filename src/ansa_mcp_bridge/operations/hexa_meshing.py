@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from ansa_mcp_shared.progress import mark
 from pathlib import Path
 
 from ansa_mcp_shared.framing import MAX_FRAME_BYTES
@@ -1381,6 +1382,7 @@ def execute(state, tool, params):
 
     backup = None
     try:
+        mark(state, "backup")
         backup = element_types._verify_backup(
             base,
             constants,
@@ -1507,6 +1509,7 @@ def execute(state, tool, params):
     api_status = None
     api_error = None
     try:
+        mark(state, "volume_map")
         api_status = mesh.VolumesMap(
             master_entities,
             slave_entities,
@@ -1517,6 +1520,7 @@ def execute(state, tool, params):
         api_error = _error(exc)
 
     try:
+        mark(state, "readback")
         after = _capture_snapshot(base, deck, cards)
     except Exception as exc:
         after = None

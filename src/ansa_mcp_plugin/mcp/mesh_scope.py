@@ -3,7 +3,7 @@
 from typing import Annotated, Literal
 
 from mcp.types import CallToolResult
-from pydantic import AfterValidator, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
 from .schemas import ExpectedModel, ExpectedTarget, ToolResult, _forbid_extra_arguments
 
@@ -28,6 +28,13 @@ Action = Literal["freeze", "unfreeze"]
 ScopeSha256 = Annotated[str, Field(strict=True, pattern=r"^[0-9a-f]{64}$")]
 BackupPath = Annotated[str, Field(strict=True, min_length=1)]
 TTL = Annotated[int, Field(strict=True, ge=0, le=86400)]
+
+
+class ViewFocus(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    deck: Deck
+    entity_type: Literal["FACE", "SHELL", "SOLID"]
+    entity_ids: EntityIds
 
 
 def register(server, submit):

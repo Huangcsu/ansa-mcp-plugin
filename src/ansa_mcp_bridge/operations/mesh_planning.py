@@ -10,6 +10,8 @@ from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 import math
 
+from .cad_sweep_topology import _cross
+
 
 _MAX_BLOCKS = 128
 _MAX_INTERFACES = 512
@@ -652,6 +654,7 @@ def audit_source(snapshot, *, source_ids, target_ids=None, direction, layers, ta
     angle_issue_count = 0
     for element in source_elements:
         node_ids = element["node_ids"]
+        turns = []
         for index, node_id in enumerate(node_ids):
             center = nodes[node_id]
             previous = nodes[node_ids[index - 1]]
@@ -664,6 +667,7 @@ def audit_source(snapshot, *, source_ids, target_ids=None, direction, layers, ta
                 issues.append({"code": "degenerate_source_face_angle",
                                "message": f"source element {element['id']} has a degenerate corner at node {node_id}"})
                 continue
+            turns.append(_dot(_cross(left, right), direction_vector))
             cosine = max(-1.0, min(1.0, _dot(left, right) / (left_length * right_length)))
             angle = math.degrees(math.acos(cosine))
             face_angles.append(angle)
@@ -671,6 +675,12 @@ def audit_source(snapshot, *, source_ids, target_ids=None, direction, layers, ta
                 angle_issue_count += 1
                 issues.append({"code": "source_face_angle_out_of_range",
                                "message": f"source element {element['id']} corner angle {angle:.6g} is outside the configured range"})
+        # Unsigned angles can hide a reflex corner. Either winding is valid,
+        # but a translational sweep cannot change orientation inside a quad.
+        if len(turns) == 4 and min(turns) <= 0 <= max(turns):
+            angle_issue_count += 1
+            issues.append({"code": "folded_source_quad",
+                           "message": f"source element {element['id']} folds or collapses along the sweep direction"})
     checks["source_face_angles"] = angle_issue_count == 0
 
     mapping = {}

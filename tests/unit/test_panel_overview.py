@@ -98,6 +98,19 @@ def _fixture():
 
 
 class PanelOverviewTests(unittest.TestCase):
+    def test_running_stage_shows_observed_phase_without_estimated_percentage(self):
+        from ansa_mcp_bridge.ui.panel import _overview_data
+        bridge, snapshot = _fixture()
+        bridge.state.backend_status["tasks"] = [{
+            "target": bridge.state.identity(), "epoch": 12, "state": "running",
+            "task_id": "task", "tool": "mesh_hex_map",
+            "progress": {"stage": "volume_map", "entered_at_ms": 123},
+        }]
+        overview = _overview_data(bridge, snapshot)
+        self.assertIn("原生映射网格生成", overview["activity"])
+        self.assertIn("本阶段", overview["rows"][0]["cells"][3])
+        self.assertNotIn("%", overview["activity"])
+
     def test_published_remote_context_keeps_solver_and_version_without_local_authorization(self):
         from ansa_mcp_plugin.backend.service import Service
 
@@ -130,9 +143,17 @@ class PanelOverviewTests(unittest.TestCase):
 
     def test_same_window_is_merged_and_diagnostics_keep_traceable_identity(self):
         bridge, snapshot = _fixture()
+        task = {"target": bridge.state.identity(), "epoch": 12, "state": "running", "tool": "model_save"}
+        bridge.state.backend_status["tasks"] = [
+            dict(task, target={"instance_id": "other", "session_id": "other"}),
+            dict(task, epoch=11),
+            dict(task, state="queued"),
+            dict(task, tool="model_export"),
+        ]
 
         rendered = _render(bridge, None, snapshot)
         overview = rendered["overview"]
+        self.assertIn("导出模型 · 执行中", overview)
         diagnostics = rendered["diagnostics"]
 
         self.assertEqual(set(rendered), {"overview", "commands", "diagnostics", "settings"})

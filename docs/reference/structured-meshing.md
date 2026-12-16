@@ -1,6 +1,6 @@
 # 结构化网格工具契约
 
-本文描述当前工作源码的 24 个结构化网格工具。首期 8 个工具后增加尺寸/曲率种子规划、多块合批预检、显式 CAD 特征读取、受控 CONS 辅助曲线转换、原生 CONS 分段读取和写入，以及有限六面 CAD Map、只读扫掠候选分类、原生 MapBlock 准备与填充、端盖编辑、块组返工、四边映射源面和有限孔环源面准备。各阶段受限验收及未覆盖范围见[验收记录](../acceptance.md)。
+本文描述当前工作源码的 30 个结构化网格工具。首期 8 个工具后增加尺寸/曲率种子规划、多块合批预检、显式 CAD 特征读取、受控 CONS 辅助曲线转换、原生 CONS 分段读取和写入，以及有限六面 CAD Map、只读扫掠候选分类、原生 MapBlock 准备与填充、端盖编辑、块组返工、四边映射源面、有限孔环源面准备、接口检查、实体属性创建与复合端盖单块准备。各阶段受限验收及未覆盖范围见[验收记录](../acceptance.md)。
 
 ## 通用调用约定
 
@@ -35,6 +35,12 @@
 | --- | --- | --- |
 | ansa_mesh_annular_source_prepare | 显式四块孔环源面计划 / 原生准备 | 已保存毫米模型，完整单 Part 未划分局部域。最多 64 个 `face_ids`、恰好 4 个 `source_face_ids`、显式环带参数及既有实体属性。一次 MapBlock 生成四个待填块，检查不超过 200 个源面单元。 |
 | ansa_mesh_map_block_fill | 已有 MapBlock 计划 / 受控实体填充 | `volume_id` 和矩形组合 `volume_ids` 支持 NASTRAN、LS-DYNA、ABAQUS、ANSYS 和 OPTISTRUCT。矩形组允许存在已填块，边界总计≤400 个四边形，全部实体≤5000。一次 VolumesRemesh，保护旧块和共享节点。 |
+| ansa_geometry_remove_double | 重复面处理 | 显式同边界 FACE 对，逐对隔离并去重。 |
+| ansa_mesh_circular | 圆面 O-grid | 一个四弧实心圆面，各弧等分。 |
+| ansa_mesh_regions | 体域检查与识别 | 完整面网格和分块边界，按块核对公共面。 |
+| ansa_mesh_interface_faces | 分块接口检查 | 显式选定 1–100 个 FACE，回读相同 CONS 集合、Macro 成员与壳数。 |
+| ansa_mesh_solid_property | 实体属性计划与创建 | NASTRAN 已有 MAT1、新 PID、用途 FACE 范围，独立备份与回读。 |
+| ansa_mesh_map_block_compound | 复合端盖单块准备 | 完整 10–16 个四边形 FACE，矩形拼接端盖与平移对应的侧面，核对后用单体填充。 |
 | ansa_mesh_map_block_prepare | 六面域计划 / 原生 MapBlock 受控准备 | `initial` 和 `adjacent` 支持 NASTRAN、LS-DYNA、ABAQUS、ANSYS 和 OPTISTRUCT。`initial` 用于完整未划六面域，`adjacent` 用于已有矩形 MapBlock 旁的一个共面邻块，继承边界间距并保护原有 FE。plan 绑定有限 CAD 导出域、卡片及配置，apply 备份并生成待填充块。 |
 | ansa_mesh_map_blocks_prepare | 矩形多块计划 / 联合 MapBlock 准备 | 2–20 个明确的六 FACE 分组，完整覆盖单 Part CAD，每组为坐标轴对齐矩形体。使用统一正 `target_length` 和既有实体属性，一次 MapBlock 生成共享面网格和未填充体。 |
 | ansa_mesh_map_block_inspect | 只读 Map Block 状态与边界回读 | 显式 1–20 个原生 Type=Map Block 的 VOLUME；100 FACE、5000 SHELL、10000 GRID、8 MiB 证据预算。回读 State/Status、端盖、侧壁、原生 FACE 宏网格及节点；原生 ready 不是独立几何/质量验收。 |
@@ -76,6 +82,13 @@ plan只读，绑定完整模型/CAD导出、配置及目标上下文，返回 `p
 
 该准备证明面网格来源及有限环带FE域，`continuous_CAD_coverage_proven=false`、`solid_mesh_generated=false`。原生Ready、面网格数量或成功回执不能替代最终实体覆盖、孔壁、质量和保存重开验收。
 
+## 多块直扫与接口回读
+
+1. 对已有源壳调用 `ansa_mesh_sweep_prepare`。使用 `ansa_mesh_evidence_page` 读取 `groups` 或 `issues`。合批后每组都要检查壳的原生 Macro 归属。独立壳与 Macro 壳混用会返回 `source_attachment_preflight_failed`，写入入口在备份和原生操作前也会拒绝。先重新组织一致且共节点的源面，不拆开必须同扫的共享边。
+2. 对没有几何 FACE 的纯 FE 数据库，预检的 `sweep_params.require_fe_only=true`。受保护直扫使用 `phase="mesh"`、计划、正式尺寸、完整 `shell_ids`、预检和对应的 groups 页回执，省略 `face_ids` 和冻结。面板批准后按原组传参，写前再次核实数据库无 FACE。带几何的模型仍须核对 FACE 范围及源壳归属。
+3. 每次直扫后保存 `new_solid_ids` 与 `new_volume_ids`。原体成员和定义不变时，派生字段 `Volume`、`Mass` 仅允许正有限值的相对差不超过 1e-13，回执 `recalculated_volume_ids` 标明涉及的既有体。其他几何、坐标、连接与属性仍独立核对。异常或任务状态未知时按原编号查回执，禁止重放。
+4. 直扫接口使用 `entity_ids` 指定两侧全部 SOLID，`interfaces[].blocks` 使用两个原生标识，例如 `["VOLUME:1","VOLUME:2"]`。工程块名只作为接口的 `id`。提供完整共享面片与独立预期外边界。检查 `topology_status`、`summary.boundary_comparison_complete`、质量及几何状态，分别报告未知项。单独的 `volume_ids` 入口用于已填充的 MapBlock。
+
 ## 扫掠前冻结源网格
 
 `ansa_mesh_sweep(freeze_source=true)` 在备份验证、模型绑定和源面指纹复核后，要求所选 SHELL 的 `FROZEN` 均明确为 `NO`，再调用原生 `base.FreezeElements`。独立回读必须确认返回成功、全部目标变为 `YES`、只有所选 SHELL 的冻结字段改变，且源 GRID 坐标与单元连接指纹精确不变；任一项异常就停止，不继续 Extrude。原生调用已发生而效果不明时保留恢复状态，查询原任务与现场，不自动重试。
@@ -88,13 +101,52 @@ plan只读，绑定完整模型/CAD导出、配置及目标上下文，返回 `p
 
 `ansa_mesh_map_block_inspect` 接受明确 `volume_ids`，只读取已有 `Type="Map Block"` 体，不调用 `mesh.MapBlock`、`VolumesMap` 或任何网格生成器。`GetVolumeBoundary` 与 `CollectEntities(VOLUME, FACE)` 的完整 FACE 清单须一致；`GetMapVolumeBoundaries` 的 master/slave/round 原样回读，缺项、重复或范围外边界不能算端盖完整。
 
-回执中的 `summary.fill_support` 基于同一次采集报告单面扫掠候选、复合端盖候选、未通过的原生状态和候选填充入口。可通过 `ansa_mesh_evidence_page(section="fill_diagnosis")` 读取各块的原因码。四体孔环的候选提示需要按原 `annular_options` 契约提供参数和完成预检。一般复合端盖的准备与填充仍缺少原生写入验收，本诊断只读取原生状态与边界证据。
+回执中的 `summary.fill_support` 基于同一次采集报告单面扫掠候选、复合端盖候选、未通过的原生状态和候选填充入口。可通过 `ansa_mesh_evidence_page(section="fill_diagnosis")` 读取各块的原因码。四体孔环的候选提示需要按原 `annular_options` 契约提供参数和完成预检。单个 10–16 面、两端片数相等的复合端盖块可提示单块填充候选，仍须通过平移、边链和格点预检。
 
 原生 `State="Ready to Mesh"` 且端盖/侧壁为完整不相交分组时报告 `native_ready`；`State="Non Mappable"` 始终报告 `native_non_mappable`，即使 MapBlock 曾成功返回 VOLUME。其余状态为 `incomplete`。这只是原生状态诊断，`usable_for_mutation=false`；不证明 CAD 连续覆盖、端盖节点一一对应、层数、块间共形、实体质量或可安全执行后续写操作。
 
 结果分开存储 `volumes`、`face_membership`、`surface_mesh` 及 `cad_witness`。单 FACE 宏才确认逐面 SHELL 归属，多 FACE 宏保留原始成员及歧义；全部宏 SHELL、连接、PID 和基本坐标 GRID 都纳入来源指纹。分页重新读取体卡片、分组、CAD 导出与实际面网格，不靠相同计数判定新鲜性。支持 NASTRAN、LS-DYNA、ABAQUS、ANSYS 和 OPTISTRUCT 的已保存毫米模型，体须为 FACE 定义的 MapBlock；普通 Type=Map 体不混用该契约。
 
 2026.1.0 原生探针表明，MapBlock 可在生成面网格的同时新增 PSOLID、MAT1 和 VOLUME，并改变源 CONS 种子、FACE 体计数、PSHELL 单元计数及源 Part 汇总量。仅凭“返回一个体”不足以确认生成正确。以下首版受控准备入口逐项核验这些副作用；通用复杂几何的自动分块尚未开放。
+
+## 多块协调与局部返工
+
+分块 STEP 导入后，给 `ansa_mesh_interface_faces` 同时传入 `face_ids`、`face_blocks` 和正数 `target_length`。按输入顺序编号，2–20 个块，每块至少 3 面，各面只分配一次，合计最多 100 面、500 条 CONS。适用于导入后接触处仍有两张不同 FACE 的模型。已有原生公共 FACE 的体块直接查 MapBlock。省略后两个参数仍只检查边界。
+
+- `coordination.interfaces` 的 `select_one_owner` 需要先确认曲面一致再指定唯一铺网侧。`preserve_existing` 保留已有网格，继承关联分段。双侧都有壳或 Macro 归属不清时先查明来源。不会复制壳、合并节点或将不同 FACE 自动缝合。
+- `division_groups` 按四边环的对边关系和共享 CONS 传递整数约束。无固定边时按最长边与目标长度之比取近似整数。已有网格、冻结、范围外邻面及归属不明的边不可调整。`fixed_conflict` 或 `unsupported` 时回查端面与分段。非四边域、复合边链及内部过渡仍需专项设计。
+- `seed_read_proposal` 仅列需要改变的边与相邻面。先确认分组和方向，再用其中的 face_ids 和 assignments 的 cons_id 调用 `ansa_mesh_seed_read`。核对后按原审批和新备份要求用 `ansa_mesh_seed_apply`，每次改后重新读取。协调报告不授权写入。
+- 逐块查看 `unpaired_cons_ids`、`unmapped_face_ids` 和 `topological_cap_candidates`。候选端面无方向优先级，layers 是整数建议。`requires_cap_quad_layout` 表示还需设计全四边形端盖。缺少候选不等于几何无效。冻结及填充前必须另查实际 master/slave/round。
+- 填充后可用 `ansa_mesh_interface_audit(volume_ids=[…])`，不传 entity_ids 或任何手填面片。选中 2–20 个完整已填 MapBlock，至少有一个同一 FACE ID 的公共面。根据 FACE 壳连接构造预期外皮和每对块的接口，按 SOLID 的实际节点 ID、面片及原生归属核对。外皮相对于选定范围计算。接口看 `summary.interface_status`，同时核对拓扑、外皮及独立质量报告。无公共面、壳归属不全或单元归属不明时停止。
+- `summary.inspect_volume_ids` 只定位接口异常涉及的块。先查证据 `sections/interfaces`、块的邻接与备份。公共面正确且问题仅在块内时，用 `ansa_mesh_map_block_rework` 单独计划并按审批返工，回读组外网格和公共节点后再申请填充。公共面本身需改时，回到修改前的检查点或重建完整受影响组。禁止凭诊断列表自动撤回。
+
+### 复合端盖、三边域与疑似周期缝
+
+`coordination.blocks[].axis_sweep_candidates` 是基于 HOT POINT 与 CONS 的坐标轴候选。两端顶点分别在两个轴向平面，端面按共边连通，内边抵消后检查外环。侧面的两条扫掠边必须沿轴平移，端盖边链按投影端点与长度对应，多段链要求近似直线。端点与卡片不能证明整张曲面可平移，也未验证端盖内部网格。没有候选时保留原始诊断。
+
+- 先比较 `cap_face_groups`、`rail_cons_ids`、`layers` 与 `side_chains`。逐面查看 `chain_conflict_faces`，再检查 `even_boundary`。全四边形盘面外圈总段数必须为偶数，满足奇偶条件仍可能出现凹角或翻折。
+- 复合端盖的 `layout_review.side_totals_to_review` 优先保留多段链。若端盖总数为奇数，尝试对最长的可调单边对同时增加一段。须先重做端盖布局，核对所有邻块的共享约束。不得将该建议与原四边对边分段混合应用。
+- 三边域可先规划三个四边区。圆弧切点附近对交点位置敏感，逐片复核角点和共节点。`ansa_mesh_source_audit` 与直扫写前检查沿扫掠向量投影后的角点转向，四边形出现正负混合或零时报告 `folded_source_quad`。不会因单元类型全为 CQUAD4 而略过此项。
+- 单侧壁、单条跨端盖边且两端闭环时，若两圈原生离散长度相差在 1% 以内，标记 `possible_seam_cons_id`。这是候选筛选，不能认定已闭合。单顶点边保留 `unsupported`，不把内部点数加一作为段数。先核对解析几何、实心或中空、周期和接口归属，再从对侧可分段环规划，不能自动缝合或删除接缝。
+
+直扫后若唯一顶层 ANSAGROUP 的显示字段变化，只在新增实体可追溯到组内 Part、所有 Part 直接属于该组且前后质量与重心均可由子 Part 复算时，允许质量、重心、显示惯量和编辑时间变化。材料、名称、层级与其余定义仍须一致。嵌套组不走该分支。
+
+## 重复面、圆面和体域
+
+三个工具都使用 `action="plan"` 只读核对。先确认 apply_available 为真，再用新的 operation_id、原业务参数、计划返回的 `plan_sha256` 作为 `expected_plan_sha256`，以及未占用的绝对 `.ansa` 备份路径执行 `action="apply"`。当前模型须已保存。备份前后重新检查执行上下文与原生计划。失败或超时先核对原任务及已保存备份，不自动重放。大结果按 `report_id` 分页查证。
+
+在受保护的六面体任务中，每个计划单独做一次 mesh 阶段评审。readback_operations 仅引用该 plan，face_ids 必须与 review_face_ids 完全相同，volume_ids 和 shell_ids 留空，提供正式目标尺寸。批准仅适用于该操作及其参数一次。计划的文件摘要和原生回执摘要各自核对。
+
+- `ansa_geometry_remove_double` 输入 1–60 对互不重复的 `face_pairs`，每对两个 ID。仅用于无 FE 单元和 VOLUME 的模型。先自行确认两侧确实是同一接口，核对属性与需要保留的面。plan 校验边界、面积相似度、中心和包围盒，不执行会创建 SET 的原生命令。显式给出正距离 `tolerance`、百分比 `similarity` 和原生分组 `keep=positive|negative`，分组与输入顺序无关。apply 逐对隔离并执行 Same Side delete，最终恢复保留面的可见范围。逐对检查删除数量和剩余邻接关系，允许 CONS 重编号。结果 pairs 指出保留与删除的 FACE。中途失败可能已有部分删除。工具不做 Release、投影或自动缝合。
+- `ansa_mesh_circular` 指定未划单面 Macro 的 `face_id`、每弧 `edges_per_cons`（2–100）、半径容差百分比 `radius_tol`（大于 0 且不超过 100）。review_face_ids 包括共边邻面。仅支持四条未冻结、未折叠圆弧，先核对整圆和相邻分段。原生 NumberPerimeters 后调用 CreateCircularMesh，回读四边形、外围节点链及已有网格。不会生成实体或证明工程质量合格。
+- `ansa_mesh_regions` 传 1–20 组 `face_blocks`，每组最多 100 个 FACE，全模型合计最多 120 个不同 FACE。完整一阶三角形或四边形壳网格须覆盖全部面，不能有孤立节点或实体单元。公共面在两组中复用同一 ID。plan 检查各块和整件外皮、共用网格及现有 VOLUME。检查 ready、errors 和 volumes.status；已有体域只做核验。仅当 ready 为真且尚无 VOLUME 时 apply，调用 VolumesDetect 并按原生边界重新匹配。闭合检查不能排除几何自交，也不代表已完成体填充。
+
+## 接口、属性与复合端盖
+
+1. 对已保存的毫米模型调用 `ansa_mesh_interface_faces(face_ids=…)`。仅在指定面内按完整 CONS 标识集合分组。范围外邻面列在 `adjacent_outside_face_ids`，需要时补齐重读。相同边界可能对应不同曲面，不能据此合并、删除或断言共节点。独立审核曲面和网格归属后指定唯一铺网侧。`ansa_mesh_mapped_surface` 在备份前拒绝同组多面同时铺网，或对已有壳、Macro 归属不清的另一侧重复铺网。不同 CONS 标识的几何重叠仍须单独检查。
+2. 缺少 NASTRAN 实体属性时，`ansa_mesh_solid_property(action="plan", deck=1, face_ids=…, material_id=…, property_id=…)` 核实已有 MAT1、非负 RHO 和未使用 PID。受保护工作流只将本次计划的 operation_id 放入独立 mesh 评审的 readback_operations，指定完全相同的用途面。批准后以相同参数、计划哈希和新备份路径执行 apply 一次。复核只增加一张 PSOLID，不给几何面改属性。后续建块另行规划和评审。填充要求正密度，材料参数由工程任务提供。
+3. `ansa_mesh_map_block_compound` 采用与单块准备相同的 plan/apply、方向、距离、长度、属性、哈希及备份约定。用 `master_face_ids` 和 `slave_face_ids` 代替两个单面 ID。要求全模型单 Part、单壳属性、10–16 个独立四边形面，每个端盖至少两片相连且不重叠的同向矩形。按 HOT POINT 平移逐片配对，核对侧面、闭合邻接与每面有限 CAD 导出。按绝对长度重设局部 CONS 种子，Distort.Angle 归零。回读原生自动分组，必要时调用 DefineCaps，最终分组须与计划一致。
+4. 用 `ansa_mesh_map_block_inspect` 确认端盖、侧面、实体属性和实际面网格，然后以 `ansa_mesh_map_block_fill(action="plan", volume_id=…)` 复核平移、共有整数层数、格点和完整边界。仍限单个未填充块，边界最多 400 个四边形。apply 使用新备份，核对原生体单元、外皮及几何投影。该入口不能覆盖任意曲面、分支或多块接口，六面候选分类未命中也不能代替复合端盖预检。
 
 ## 受控 MapBlock 准备
 
@@ -126,9 +178,9 @@ Part 的 Mass、COG 和六项惯量由 `CalcElementMass(Part)` 独立回读。�
 
 `ansa_mesh_map_block_fill(action="plan"/"apply", deck, volume_id)` 填充当前已存在的块，不重新创建 MapBlock 或调用 VolumesMap。官方 `VolumesRemesh` 支持已定义体；2026.1.0 隔离探针确认 `VolumesRemesh([volume])` 在原 Type=Map Block/ID 上生成 CHEXA，返回 1，保留原有面网格与边界节点。`VolumesMeshV` 文档列出的生成器不包含 Map，本入口不猜测额外 mesh_type 字符串。
 
-首版接受保存的 NASTRAN 毫米模型：唯一 Part/唯一 MapBlock，Ready to Mesh、Unmeshed、未冻结；所有六个 FACE 均属于该块；原模型无 SOLID/CURVE，所有 SHELL 均为这六面完整、唯一归属的 CQUAD4 边界，最多400个。统一源 PSHELL、已有 PSOLID/已定义 MAT1 且 RHO>0。每面及十二条线性一阶非冻结 CONS 必须形成相容、均匀的规则格点；首版要求各边的目标长度设置一致。
+复合端盖单块见[接口、属性与复合端盖](#接口属性与复合端盖)。以下六面单块路径首版接受保存的 NASTRAN 毫米模型：唯一 Part/唯一 MapBlock，Ready to Mesh、Unmeshed、未冻结；所有六个 FACE 均属于该块；原模型无 SOLID/CURVE，所有 SHELL 均为这六面完整、唯一归属的 CQUAD4 边界，最多400个。统一源 PSHELL、已有 PSOLID/已定义 MAT1 且 RHO>0。每面及十二条线性一阶非冻结 CONS 必须形成相容、均匀的规则格点；首版要求各边的目标长度设置一致。
 
-端盖采用原生 master/slave/round 的实际分组，不假定全局轴或 FACE 编号；仅接受1/1/4完整分组，并独立验证它们是有限平面直扫域。纵向层数取四条连接 CONS 的共同整数，范围1–100；端盖分段与节点须一一平移对应。最多5000个预测实体、10000个输出节点、10000个受保护模型实体，并受既有快照及捕获字节预算限制。
+端盖采用原生 master/slave/round 的实际分组，不假定全局轴或 FACE 编号；六面单块路径仅接受 1/1/4 完整分组，并独立验证它们是有限平面直扫域。纵向层数取四条连接 CONS 的共同整数，范围1–100；端盖分段与节点须一一平移对应。最多5000个预测实体、10000个输出节点、10000个受保护模型实体，并受既有快照及捕获字节预算限制。
 
 `plan` 不生成实体，也不实例化 CONS 虚拟节点。`apply` 还须相同参数、计划哈希及新绝对备份路径。完整模型、有限 CAD 导出域、实际源面连接、种子及配置都绑定在计划内；备份后再次核验。只调用一次 VolumesRemesh，成功和异常均复用完整配置恢复；超时、原生返回失败或回读失败不能自动换键重放。失败观察也先验证原模型代次，防止把另一模型的实体归属到旧操作。
 

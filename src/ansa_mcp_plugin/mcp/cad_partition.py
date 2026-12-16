@@ -70,7 +70,39 @@ def _failure(code, message):
     return ToolResult(ok=False, status="failed", error=ToolError(code=code, message=message)).as_mcp()
 
 
-def _run(cad_python, source, output, request):
+def _review_plan(report, source, output, receipt):
+    # CAD reports one record per patch; the review template uses one ID per pair.
+    pairs = sorted({tuple(sorted(row["blocks"])) for row in report["interfaces"]})
+    return {
+        "plan_revision": 1,
+        "blocks": [
+            {"block_id": f"B{row['block_id']:02d}", "cad_block_id": row["block_id"],
+             "label": None, "sweep_direction": None, "center_mm": row["center_mm"],
+             "volume_mm3": row["volume_mm3"]}
+            for row in report["blocks"]
+        ],
+        "interfaces": [
+            {"interface_id": f"IF-{index:02d}", "blocks": [f"B{i:02d}" for i in pair]}
+            for index, pair in enumerate(pairs, 1)
+        ],
+        "review": {
+            "source_step": str(source), "partition_step": output.name,
+            "export_receipt": receipt.name, "plan_sha256": report["plan_sha256"],
+            "title": None, "question": None, "reason": None, "first_trial": [],
+            "key_interfaces": [], "camera": None,
+            "section": {"label": "A-A", "origin": None, "normal": None, "u": None},
+        },
+    }
+
+
+def _publish(staged, destination):
+    if os.name == "nt":
+        staged.rename(destination)
+    else:
+        os.link(staged, destination)
+
+
+def _run(cad_python, source, output, request, prepare_review=False):
     operation = "SYMMETRY" if request.get("action") == "symmetry" else "PARTITION"
 
     def code(name):
@@ -84,8 +116,11 @@ def _run(cad_python, source, output, request):
 
     if not cad_python.is_absolute() or not cad_python.is_file():
         return _failure("CAD_KERNEL_UNAVAILABLE", "Set --cad-python to an absolute Python executable with CadQuery and OCP")
-    if output is not None and (output.exists() or output.is_symlink()):
-        return _failure(code("OUTPUT_EXISTS"), "Choose a new STEP output path")
+    extras = []
+    if prepare_review:
+        extras = [output.with_suffix(".plan.yaml"), output.with_suffix(".export.json")]
+    if output is not None and any(p.exists() or p.is_symlink() for p in [output, *extras]):
+        return _failure(code("OUTPUT_EXISTS"), "Choose unused STEP and review output paths")
     try:
         with TemporaryDirectory(prefix="ansa-cad-", dir=output.parent if output else None) as temp:
             work = Path(temp)
@@ -120,13 +155,26 @@ def _run(cad_python, source, output, request):
             with staged_step.open("rb") as stream:
                 digest = hashlib.file_digest(stream, "sha256").hexdigest()
             artifact = {"kind": "partitioned_step", "path": str(output), "sha256": digest}
-            result = ToolResult(ok=True, status="exported", data=report, artifacts=[artifact], warnings=warnings).as_mcp()
-            # Publish a complete file atomically and handle races without replacing another file.
-            if os.name == "nt":
-                staged_step.rename(output)
-            else:
-                os.link(staged_step, output)
-            return result
+            result = ToolResult(ok=True, status="exported", data=report, artifacts=[artifact], warnings=warnings)
+            if extras:
+                plan, receipt = extras
+                result.artifacts.extend([{"kind": "review_plan_draft", "path": str(plan)},
+                                         {"kind": "export_receipt", "path": str(receipt)}])
+                draft = _review_plan(report, source, output, receipt)
+                # JSON is also YAML. Keep PyYAML and rendering dependencies outside the server.
+                for path, value in zip(extras, (draft, result.as_mcp().structuredContent)):
+                    (work / path.name).write_text(
+                        json.dumps(value, ensure_ascii=False, allow_nan=False, indent=2), encoding="utf-8")
+            _publish(staged_step, output)
+            for index, path in enumerate(extras):
+                try:
+                    _publish(work / path.name, path)
+                except OSError as exc:
+                    # Preserve the successful STEP and never claim unpublished files.
+                    result.artifacts = result.artifacts[:1 + index]
+                    result.warnings.append(f"STEP exported; review files incomplete at {path}: {exc}")
+                    break
+            return result.as_mcp()
     except FileExistsError:
         return _failure(code("OUTPUT_EXISTS"), "Choose a new STEP output path")
     except subprocess.TimeoutExpired:
@@ -156,11 +204,14 @@ def register(server, cad_python=None):
         expected_plan_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")] | None = None,
         fuzzy_tolerance_mm: Annotated[Scalar, Field(ge=0)] = 0.0,
         relative_volume_tolerance: Annotated[Scalar, Field(gt=0, lt=1)] = 1e-6,
+        prepare_review: Annotated[bool, Field(strict=True)] = False,
     ) -> Annotated[CallToolResult, ToolResult]:
         """用 CadQuery/OpenCascade 对单一 STEP 实体做外部分块或只读对称性预检。
 
         preview 在临时副本试切，返回体块、共享面、短边小面及 plan_sha256。
         export 使用相同输入、预览指纹和绝对新 STEP 路径，重读共享拓扑后发布。
+        评审时 export 加 prepare_review=true，按 artifacts 取同名 .export.json 回执和
+        .plan.yaml 草稿。补全工程选择后按 ansa-partition-review 出图，不自动审批。
         plane 指定原点和非零法向，sheet 指定按周界排序的四个共面角点，单位为 mm。
         symmetry 只读验证显式镜面/旋转候选，并可补充有限的 x/y/z 与几何轴候选；
         自动旋转只检查 180°，显式候选可指定任意非整周角度。
@@ -174,6 +225,8 @@ def register(server, cad_python=None):
             if not source.is_file():
                 raise ValueError("source_path must name an existing STEP file")
             output = None
+            if prepare_review and action != "export":
+                raise ValueError("prepare_review is only used by export")
             if action == "symmetry":
                 if cuts is not None:
                     raise ValueError("cuts is only used by preview and export")
@@ -220,4 +273,4 @@ def register(server, cad_python=None):
             "fuzzy_tolerance_mm": fuzzy_tolerance_mm,
             "relative_volume_tolerance": relative_volume_tolerance,
         }
-        return await asyncio.to_thread(_run, python, source, output, request)
+        return await asyncio.to_thread(_run, python, source, output, request, prepare_review)

@@ -11,6 +11,7 @@ import threading
 import time
 
 from ansa_mcp_shared.framing import recv_frame, send_frame
+from ansa_mcp_shared.progress import observed
 from ansa_mcp_shared.protocol import validate
 
 CONTROL_KINDS = frozenset({"probe", "grant", "revoke", "authorization", "model_snapshot", "panel_show"})
@@ -61,6 +62,10 @@ class BridgeTransport:
         value = {"version": 1, "host": "127.0.0.1", "port": self.port,
                  "pid": self.state.pid, "process_start": self.state.process_start,
                  "instance_id": self.state.instance_id, "session_id": self.state.session_id}
+        if getattr(self.state, "interactive", False):
+            value["purpose"] = "interactive"
+            if os.environ.get("ANSA_MCP_LAUNCH_ID"):
+                value["launch_id"] = os.environ["ANSA_MCP_LAUNCH_ID"]
         temp = path.with_suffix(".tmp")
         temp.write_text(json.dumps(value), encoding="utf-8")
         os.replace(temp, path)
@@ -70,6 +75,26 @@ class BridgeTransport:
             raise ConnectionError("MCP 后端未连接；请先在 MCP 客户端启动后端，再点击连接")
         self.outgoing.put_nowait({"version": 1, "kind": "bind_requested", "request_id": os.urandom(8).hex(),
                                  "instance_id": self.state.instance_id})
+
+    def request_panel_action(self, action, task_id):
+        if not self.state.connected.is_set():
+            raise ConnectionError("后端未连接")
+        self.outgoing.put_nowait({"version": 1, "kind": "panel_action", "request_id": os.urandom(8).hex(),
+                                 "instance_id": self.state.instance_id, "action": action, "task_id": task_id})
+
+    def request_hex_review_approval(self, review_id):
+        """Queue the user's explicit approval through the bound bridge channel."""
+        if not self.state.connected.is_set():
+            raise ConnectionError("MCP 后端未连接；无法确认六面体方案")
+        if not isinstance(review_id, str) or not review_id.strip():
+            raise ValueError("六面体方案缺少有效的 review_id")
+        self.outgoing.put_nowait({
+            "version": 1,
+            "kind": "hex_review_approved",
+            "request_id": os.urandom(8).hex(),
+            "instance_id": self.state.instance_id,
+            "review_id": review_id,
+        })
 
     def _accept_loop(self):
         while not self._stop.is_set():
@@ -280,6 +305,8 @@ class BridgeTransport:
                         value = journal.get(message["task_id"])
                         if value is not None:
                             value = {**value, "journal_blocked": journal.blocked}
+                            if value["state"] == "running":
+                                value["progress"] = observed(self.state, message["task_id"])
                     elif kind == "task_cancel":
                         value = journal.cancel(message["task"], state=message.get("state", "cancelled"))
                     elif kind == "result_ack":

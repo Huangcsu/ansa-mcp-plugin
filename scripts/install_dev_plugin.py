@@ -3,6 +3,7 @@
 import argparse
 from datetime import datetime
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -13,29 +14,73 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 
-def install(version_id, runtime_home, enable=False):
+NAMES = ("AnsaMcpPluginDev.ppl", "AnsaMcpPluginDev.py", "AnsaMcpPluginDev.svg")
+
+
+def _paths(version_id):
     if version_id != "26.10.000":
         raise ValueError("开发入口当前只验收 ANSA 2026.1.0 / 26.10.000")
-    user_home = Path.home().resolve()
-    home = Path(runtime_home).expanduser().resolve()
-    home.relative_to(user_home)
+    profile = Path.home().resolve() / ".BETA" / ("version_" + version_id) / "ANSA"
+    return profile, profile / "plugins/AnsaMcpPluginDev"
+
+
+def _configured_path(entry, config, key):
+    value = config.get(key) if isinstance(config, dict) else None
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("开发配置缺少有效路径：" + key)
+    return (entry / Path(os.path.expandvars(value.strip())).expanduser()).resolve()
+
+
+def _runtime(entry, requested):
+    config = entry / "development.json"
+    if requested is not None:
+        home = Path(requested).expanduser().resolve()
+    elif config.exists():
+        home = _configured_path(entry, json.loads(config.read_text(encoding="utf-8")), "runtime_home")
+    else:
+        home = (Path.home() / "ANSA-MCP-Plugin-Runtime/development").resolve()
+    home.relative_to(Path.home().resolve())
+    return home
+
+
+def check_install(version_id, runtime_home=None):
+    """只核对磁盘入口与配置，不创建目录、启动服务或改写 GUI。"""
+    from ansa_mcp_shared import COMPONENT_REVISION
+    profile, entry = _paths(version_id)
+    descriptor = entry.parent / NAMES[0]
+    installed = (descriptor, entry / NAMES[1], entry / NAMES[2])
+    config = json.loads((entry / "development.json").read_text(encoding="utf-8"))
+    gui = ET.parse(profile / "profiles/default/gui/ANSA.xml")
+    registrations = [node.get("loaded") for node in gui.iter("plugin")
+                     if node.get("name") == descriptor.as_posix()]
+    home = _runtime(entry, runtime_home)
+    checks = {p.name: p.is_file() and p.read_bytes() == (ROOT / "packaging/ansa" / p.name).read_bytes()
+              for p in installed}
+    checks.update(source_root=_configured_path(entry, config, "source_root") == ROOT,
+                  runtime_home=_configured_path(entry, config, "runtime_home") == home and home.is_dir(),
+                  enabled=registrations == ["1"])
+    return {"ok": all(checks.values()), "checks": checks, "runtime_home": str(home),
+            "source_revision": COMPONENT_REVISION, "python": sys.executable}
+
+
+def install(version_id, runtime_home=None, enable=False):
+    profile, entry_dir = _paths(version_id)
+    home = _runtime(entry_dir, runtime_home)
     from ansa_mcp_plugin.backend.service import Service
     Service(home).close()  # 初始化并核验私有运行目录、令牌及 SQLite，不启动常驻服务。
 
-    profile = user_home / ".BETA" / ("version_" + version_id) / "ANSA"
     gui = profile / "profiles/default/gui/ANSA.xml"
     if not gui.is_file():
         raise FileNotFoundError("找不到当前 default ANSA GUI 配置：" + str(gui))
     original = gui.read_bytes()
     ET.fromstring(original)
     source = ROOT / "packaging/ansa"
-    names = ("AnsaMcpPluginDev.ppl", "AnsaMcpPluginDev.py", "AnsaMcpPluginDev.svg")
+    names = NAMES
     for name in names:
         if not (source / name).is_file():
             raise FileNotFoundError(source / name)
 
     destination = profile / "plugins"
-    entry_dir = destination / "AnsaMcpPluginDev"
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     backup_dir = profile / ("ansa-mcp-plugin-backup-" + stamp)
     backup_dir.mkdir(parents=True)
@@ -88,7 +133,16 @@ def install(version_id, runtime_home, enable=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version-id", default="26.10.000")
-    parser.add_argument("--runtime-home", default=str(Path.home() / "ANSA-MCP-Plugin-Runtime/development"))
-    parser.add_argument("--enable", action="store_true", help="启用已经完成原生验收的开发入口")
+    parser.add_argument("--runtime-home", help="升级时默认保留现有运行目录，首次安装默认使用 development")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--enable", action="store_true", help="启用已经完成原生验收的开发入口")
+    mode.add_argument("--check", action="store_true", help="只读核对开发入口、源码路径、运行目录和启用状态")
     args = parser.parse_args()
+    if args.check:
+        try:
+            result = check_install(args.version_id, args.runtime_home)
+        except (OSError, ValueError, ET.ParseError) as exc:
+            result = {"ok": False, "error": str(exc)}
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        sys.exit(0 if result["ok"] else 1)
     print(json.dumps(install(args.version_id, args.runtime_home, enable=args.enable), ensure_ascii=False, indent=2))

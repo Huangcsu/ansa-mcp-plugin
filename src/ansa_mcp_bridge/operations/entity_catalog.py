@@ -590,6 +590,10 @@ def _entity_bounds(base, deck, params):
         entity, reference = _get_entity(base, deck, entity_type, entity_id)
         entities.append(entity)
         references.append(reference)
+    return {"entities": references, "bounds": resolved_bounds(base, entities)}
+
+
+def resolved_bounds(base, entities):
     raw = base.BoundBox(entities)
     if type(raw) not in (list, tuple) or len(raw) != 6:
         raise ValueError("BoundBox is unsupported for the requested entity set")
@@ -598,8 +602,7 @@ def _entity_bounds(base, deck, params):
         if isinstance(value, bool) or type(value) not in (int, float) or not math.isfinite(float(value)):
             raise ValueError("BoundBox returned a non-finite or non-numeric coordinate")
         bounds.append(float(value))
-    return {"entities": references,
-            "bounds": {"min": bounds[:3], "max": bounds[3:]}}
+    return {"min": bounds[:3], "max": bounds[3:]}
 
 
 def _node_coordinates(base, constants, deck, params):

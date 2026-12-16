@@ -1,4 +1,4 @@
-"""Controlled native filling of an existing, unmeshed six-face Map Block."""
+"""Controlled native filling of an existing, unmeshed single or composite-cap Map Block."""
 import math
 
 from ..deck_adapter import mesh_cards
@@ -31,6 +31,29 @@ def normalize(params, applying=False):
 
 def _topology(block):
     volume = block['volumes'][0]; caps = volume['caps']
+    if len(caps['master']) > 1:
+        from . import compound_caps
+        master, slave = set(caps['master']), set(caps['slave'])
+        if (not volume['caps_match_complete_boundary'] or master & slave or len(master) != len(slave)
+                or not 10 <= len(volume['face_ids']) <= 16):
+            raise ValueError('incomplete compound MapBlock caps')
+        witness = block['cad_witness']
+        points = {r['id']: r['position'] for r in witness['vertices']}
+        endpoints = {r['id']: r['endpoint_topology']['hot_point_ids'] for r in witness['boundaries']}
+
+        def center(group):
+            ids = {i for f in witness['face_boundaries'] if f['face_id'] in group
+                   for edge in f['cons_ids'] for i in endpoints[edge]}
+            return [math.fsum(points[i][k] for i in ids) / len(ids) for k in range(3)]
+
+        delta = [b-a for a, b in zip(center(master), center(slave))]
+        requested = {'master_face_ids': sorted(master), 'slave_face_ids': sorted(slave),
+                     'face_ids': volume['face_ids'], 'direction': native._unit_vector(delta, 'cap direction'),
+                     'distance': math.hypot(*delta)}
+        topology = compound_caps.plan(witness, requested, cad_map.TOLERANCE)
+        if topology['round_face_ids'] != caps['round']:
+            raise ValueError('compound side FACE mismatch')
+        return topology, master, slave
     if not (volume['caps_match_complete_boundary'] and len(caps['master']) == 1
             and len(caps['slave']) == 1 and len(caps['round']) == 4):
         raise ValueError('MapBlock requires one master, one slave and four distinct side FACEs')
@@ -84,8 +107,11 @@ def _boundary(base, constants, deck, block, seed, topology, master, slave, *, bo
     steps = next(iter(longitudinal))
     if any(counts[row['source_cons_id']] != counts[row['target_cons_id']] for row in topology['side_pairs']):
         raise ValueError('master/slave CONS counts differ')
-    source = source_subset(boundary, next(row['macro_shell_ids'] for row in members if row['face_id'] == master))
-    target = source_subset(boundary, next(row['macro_shell_ids'] for row in members if row['face_id'] == slave))
+    def cap_subset(cap):
+        ids = cap if isinstance(cap, set) else {cap}
+        return source_subset(boundary, sorted(i for row in members if row['face_id'] in ids
+                                              for i in row['macro_shell_ids']))
+    source, target = cap_subset(master), cap_subset(slave)
     index = cad_map._SpatialIndex(cad_map.TOLERANCE)
     for row in target['nodes']:
         index.add_unique(tuple(row['xyz']), row['id'], 'MapBlock target nodes')
@@ -129,10 +155,10 @@ def preflight(state, base, mesh, constants, params):
     volume = block['volumes'][0]; fields = volume['card']['fields']
     if volume['native_mapping_status'] != 'native_ready' or fields.get('Status') != 'Unmeshed' or fields.get('Frozen') != 'NO':
         raise ValueError('MapBlock must be ready, unmeshed and unfrozen')
-    if len(volume['face_ids']) != 6 or sorted(e._id for e in seeds._collect(base, deck, None, 'FACE')) != volume['face_ids']:
-        raise ValueError('first MapBlock fill contract requires the complete six-FACE model')
+    if not 6 <= len(volume['face_ids']) <= 16 or sorted(e._id for e in seeds._collect(base, deck, None, 'FACE')) != volume['face_ids']:
+        raise ValueError('first MapBlock fill contract requires the complete single-block model')
     if sorted(e._id for e in seeds._collect(base, deck, None, shell_kind)) != volume['surface_shell_ids']:
-        raise ValueError('all existing shell elements must belong to the six-FACE boundary')
+        raise ValueError('all existing shell elements must belong to the MapBlock boundary')
     parts = seeds._collect(base, deck, None, 'ANSAPART')
     if len(parts) != 1 or parts[0]._id != volume['part_id']:
         raise ValueError('first MapBlock fill contract requires one complete source Part')
@@ -143,9 +169,9 @@ def preflight(state, base, mesh, constants, params):
     seed = seeds.capture(state, base, deck, volume['face_ids'], [r['id'] for r in block['cad_witness']['boundaries']])
     if seed['geometry_witness']['source_snapshot_sha256'] != block['cad_witness']['source_snapshot_sha256']:
         raise RuntimeError('MapBlock CAD source changed during preflight')
-    if len(seed['boundaries']) != 12 or any(row['status'] != 'supported' or row['native_fields']['Frozen'] != 'NO'
+    if len(seed['boundaries']) != 2 * len(volume['face_ids']) or any(row['status'] != 'supported' or row['native_fields']['Frozen'] != 'NO'
             or row['native_fields']['Biasing'] != 'LINEAR' for row in seed['boundaries']):
-        raise ValueError('MapBlock requires twelve unfrozen, linear first-order CONS')
+        raise ValueError('MapBlock requires complete unfrozen, linear first-order CONS')
     boundary = _boundary(base, constants, deck, block, seed, topology, master, slave)
     before = cad_map._snapshot(state, base, deck); rows = native._scope_map(before)
     cad_map._reserve_budget(before, boundary['predicted_solids'], boundary['predicted_new_grids'])

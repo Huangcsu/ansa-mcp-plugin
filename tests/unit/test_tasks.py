@@ -47,6 +47,34 @@ class TaskStoreChecks(unittest.TestCase):
         return self.store.create(operation_id, request,
                                  identity or self.identity(), ttl)
 
+    def test_snapshot_reuses_only_current_read_scopes(self):
+        from ansa_mcp_plugin.backend.context_reuse import recover
+
+        target = self.request()["target"]
+        model = {"epoch": 7, "database": "a.ansa", "detection": "retained_model_lifetime"}
+        snapshot = {"model": model, "deck": 1}
+
+        def read(key, tool, **data):
+            request = dict(self.request(params={"deck": 1}), tool=tool, model={"epoch": 7})
+            task = self.create(key, request)
+            self.store.merge({"task_id": task["task_id"], "state": "succeeded",
+                              "result": dict(data, deck=1, model_after=model)})
+
+        read("parts", "entity_find", entities=[{"type": "ANSAPART", "id": 9}],
+             offset=0, limit=1, total=4)
+        page = recover(self.store, target, snapshot, ["parts"])[0]
+        self.assertEqual((page["total"], page["scopes"][0]["entity_ids"]), (4, [9]))
+        self.create("change", dict(self.request(), tool="mesh_freeze", model={"epoch": 7}))
+        selection = {"deck": 1, "entity_type": "FACE", "entity_ids": [3]}
+        read("faces", "mesh_scope_read", selection=selection, faces=[3, 4], scope_sha256="old")
+        old, current = recover(self.store, target, snapshot, ["parts", "faces"])
+        self.assertEqual(old, {"operation_id": "parts", "reason": "write_since_read"})
+        self.assertEqual(current["scopes"], [selection])
+        self.assertNotIn("scope_sha256", current)
+        changed = dict(snapshot, model=dict(model, epoch=8))
+        self.assertEqual(recover(self.store, target, changed, ["faces"])[0],
+                         {"operation_id": "faces", "reason": "context_changed"})
+
     def test_idempotency_survives_restart_and_rejects_changed_request(self):
         request = self.request(params={"name": "node", "coordinates": [1, 2, 3]})
         first = self.store.create("op-1", request, self.identity(), None)
@@ -174,8 +202,13 @@ class TaskStoreChecks(unittest.TestCase):
 
         running = self.store.merge({"task_id": record["task_id"], "state": "running"})
         self.assertEqual(running["state"], "running")
+        stage = {"stage": "batch_run", "entered_at_ms": 123}
+        self.store.merge({"task_id": record["task_id"], "state": "running", "progress": stage})
+        self.assertEqual(self.store.get(task_id=record["task_id"])["progress"], stage)
+        self.assertEqual(self.store.recent()[0]["progress"], stage)
         succeeded = self.store.merge({"task_id": record["task_id"], "state": "succeeded",
                                       "result": {"created": 1}})
+        self.assertNotIn("progress", succeeded)
         self.assertEqual(succeeded["result"], {"created": 1})
         later_failure = self.store.merge({"task_id": record["task_id"], "state": "failed",
                                           "error": "late contradictory record"})

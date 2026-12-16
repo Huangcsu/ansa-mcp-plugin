@@ -7,7 +7,8 @@ import threading
 import time
 from itertools import islice
 
-from ansa_mcp_shared import PROTOCOL_VERSION
+from ansa_mcp_shared import COMPONENT_REVISION, PROTOCOL_VERSION
+from ansa_mcp_shared.progress import STAGES, observed, valid
 
 
 _WINDOW_TITLE = "ANSA MCP Plugin"
@@ -15,7 +16,7 @@ _JOURNAL_LIMIT = 20
 _BACKEND_TASK_LIMIT = 50
 _OVERVIEW_STALE_SECONDS = 30
 _IDENTITY_FIELDS = ("pid", "process_start", "instance_id", "session_id")
-# 桥接执行器 Timer 的默认周期；只在设置页作为说明显示。
+# 桥接执行器 Timer 的默认周期；在诊断详情中显示。
 _TIMER_DEFAULT_MS = 100
 # 面板刷新只走窗口自己的 BCTimer：控件的 Python 句柄只在面板窗口的回调上下文里可用。
 _REFRESH_MS = 500
@@ -285,6 +286,22 @@ def _target_model_details(status, target):
     return target_model, deck, deck_name
 
 
+_PHASES = {"running": "执行中", "queued": "等待执行", "unknown": "结果待核查",
+           "succeeded": "已完成", "failed": "失败", "cancelled": "已取消", "expired": "已过期"}
+_OPERATION_NAMES = {
+    "model_import": "导入模型", "model_export": "导出模型", "model_save": "保存模型",
+    "model_open": "打开模型", "model_summary": "核对模型", "view_capture": "视图取证",
+    "model_new": "新建模型", "model_save_current": "保存当前模型", "instance_exit": "退出专用窗口",
+    "quality_report": "网格质量", "quality_locate": "定位失败单元", "quality_repair": "修复网格",
+    "mesh_scope_read": "核对关联范围", "panel_scope_locate": "定位原选区",
+    "mesh_surface": "生成表面网格", "mesh_surface_remesh": "重划表面网格",
+    "mesh_faces": "读取面网格", "mesh_freeze": "冻结网格", "mesh_map_block_fill_apply": "填充体块",
+    "mesh_interface_audit": "核对接口", "batchmesh_run": "执行批量网格划分",
+    "batchmesh_run_apply": "执行批量网格划分", "batchmesh_shell_apply": "批量壳网格",
+    "mesh_volume": "生成体网格", "mesh_hex_map": "映射六面体网格",
+}
+
+
 def _overview_data(bridge, snapshot):
     """Build user-facing overview values from bridge state and an existing snapshot."""
     state = bridge.state
@@ -418,10 +435,10 @@ def _overview_data(bridge, snapshot):
     probe_state = startup_probe.get("state") if isinstance(startup_probe, dict) else None
     if stopped:
         task_label = "已暂停"
-        next_step = "点击“恢复任务”重新开始任务接收"
+        next_step = "点击“恢复接收”以恢复任务接收和队列执行"
     elif not connected:
         task_label = "待连接"
-        next_step = "启动 MCP 后端，并在目标窗口点击“连接此窗口”"
+        next_step = "启动 MCP 服务，等待窗口自动识别"
     elif persistence_blocked or dispatch_blocked:
         task_label = "任务受阻"
         next_step = "查看诊断中的持久化或派发错误并排除后再提交任务"
@@ -437,15 +454,106 @@ def _overview_data(bridge, snapshot):
     elif target_label == "目标待确认":
         if target is None:
             task_label = "待连接"
-            next_step = "在目标窗口点击“连接此窗口”"
+            next_step = "在对话中选定目标，或在目标窗口点击“连接此窗口”"
         else:
             task_label = "等待目标确认"
-            next_step = "在目标窗口点击“连接此窗口”，并重新读取模型"
+            next_step = "在对话中选定目标，或在目标窗口点击“连接此窗口”，并重新读取模型"
     else:
         task_label = "待连接"
-        next_step = "在目标窗口点击“连接此窗口”"
+        next_step = "在对话中选定目标，或在目标窗口点击“连接此窗口”"
 
+    # The backend orders recent tasks newest first. Never show a different
+    # process or an earlier model's operation as this window's current work.
+    recent = []
+    tasks = status.get("tasks")
+    for item in tasks if isinstance(tasks, list) else ():
+        if not isinstance(item, dict):
+            continue
+        owner = item.get("target")
+        if (isinstance(owner, dict) and model and item.get("epoch") is not None
+                and item["epoch"] == model.get("epoch")
+                and all(owner.get(k) == current_identity.get(k) for k in ("instance_id", "session_id"))):
+            if item.get("state") == "running":
+                progress = observed(state, item.get("task_id")) or item.get("progress")
+                if valid(progress):
+                    item = {**item, "stage_label": STAGES[progress["stage"]],
+                            "stage_ms": progress["entered_at_ms"]}
+            recent.append(item)
+    active = next((r for phase in ("unknown", "running", "queued")
+                   for r in recent if r.get("state") == phase), None)
+    latest = active or (recent[0] if recent else None)
+    activity = "暂无本模型记录"
+
+    def describe(item):
+        phase = item.get("state")
+        tool = item.get("tool", "")
+        name = _OPERATION_NAMES.get(tool, tool)
+        state_text = _PHASES.get(phase, "待核查")
+        if phase == "running" and item.get("stage_label"):
+            state_text = item["stage_label"]
+        if phase == "succeeded" and item.get("unverified"):
+            state_text = "回读未通过"
+        elif phase == "succeeded" and tool == "instance_exit":
+            state_text = "已安排退出"
+        elif phase == "succeeded" and tool == "quality_report":
+            state_text = "检查结束"
+        if phase == "succeeded" and item.get("warning"):
+            state_text = item["warning"]
+        value = f"{name} · {state_text}"
+        if phase == "running" and item.get("stage_label"):
+            value += f" · 本阶段 {max(0, int(time.time()-item['stage_ms']/1000))} 秒"
+        elif isinstance(item.get("elapsed_ms"), int):
+            value += f" · {item['elapsed_ms']} ms"
+        elif phase == "running" and isinstance(item.get("dispatched_ms"), int):
+            value += f" · 已派发 {max(0, int(time.time()-item['dispatched_ms']/1000))} 秒"
+        return value
+
+    if latest:
+        phase = latest.get("state")
+        activity = describe(latest)
+        if active and task_label == "等待任务" and target_label == "此窗口":
+            task_label = _PHASES[phase]
+            next_step = ("先查询原任务并回读模型，请勿重复提交" if phase == "unknown"
+                         else "等待原任务完成，可展开记录查看详情")
+    rows = []
+    for item in recent:
+        if not item.get("task_id"):
+            continue
+        name, status_text, *duration = describe(item).split(" · ")
+        elapsed = duration[0] if duration else "—"
+        scope = item.get("scope") or "—"
+        access = item.get("access", "—")
+        details = [("操作", name + " / " + access), ("范围", scope), ("状态", status_text)]
+        if item.get("stage_label"):
+            details.append(("进度来源", "主线程最近报告，长调用期间可能暂停刷新"))
+        for fact in filter(None, item.get("facts", "").split(" · ")):
+            key, _, value = fact.partition(" ")
+            details.append((key, value) if value and not key.isdigit() else ("回读", fact))
+        details.append(("耗时", elapsed))
+        same_binding = target and all(item["target"].get(k) == target.get(k) for k in ("backend_id", "generation"))
+        command = None
+        if (same_binding and target_label == "此窗口" and connected and not stopped
+                and not dispatch_blocked and not persistence_blocked):
+            if item["state"] == "unknown":
+                command = "query"
+            elif not active and item.get("can_locate"):
+                command = "locate"
+        rows.append({"id": item["task_id"], "cells": (name, scope, status_text, elapsed),
+                     "details": details, "access": access, "action": command,
+                     "scope_location": item.get("tool") == "mesh_scope_read",
+                     "attention": item.get("attention") or item["state"] in ("failed", "unknown", "expired")})
+    history = []
+    for item in [row for row in recent if row is not latest][:3]:
+        line = describe(item)
+        if item.get("facts"):
+            line += "\n" + item["facts"].replace(" · 已保存备份", "\n已保存备份")
+        history.append(line)
     return {
+        "rows": rows,
+        "attention": bool(latest and (phase in ("failed", "unknown") or latest.get("attention"))),
+        "history": history, "current_id": latest.get("task_id") if latest else None,
+        "facts": latest.get("facts", "") if latest else "", "access": latest.get("access", "") if latest else "",
+        "activity": activity,
         "model_name": _model_name(model),
         "solver_name": str(snapshot.get("deck_name") or "未知"),
         "target_label": target_label,
@@ -482,6 +590,7 @@ def _render(bridge, widgets, snapshot=None):
     overview_data = _overview_data(bridge, snapshot)
     overview = [
         "任务状态：" + overview_data["task_label"],
+        "本模型操作：" + overview_data["activity"],
         "AI 操作目标：" + overview_data["target_label"],
         "当前模型：" + overview_data["model_name"],
         "求解器：" + overview_data["solver_name"],
@@ -504,7 +613,9 @@ def _render(bridge, widgets, snapshot=None):
     except Exception as exc:
         recent = []
         journal_error = str(exc)
-    commands = [_journal_text(recent, secret), "", _backend_tasks_text(status, secret)]
+    commands = ["本模型操作", overview_data["activity"], overview_data.get("facts", ""),
+                *overview_data.get("history", []), "", _journal_text(recent, secret), "",
+                _backend_tasks_text(status, secret)]
     _append_error(commands, "Journal 读取错误：", journal_error, secret)
     dispatch_blocked = status.get("dispatch_blocked")
     if dispatch_blocked is not None:
@@ -573,7 +684,8 @@ def _render(bridge, widgets, snapshot=None):
         "运行目录：只读；此面板不提供热切换",
         "协议版本：" + str(PROTOCOL_VERSION),
         "ANSA 版本：" + _redact(snapshot.get("version", "未知"), secret),
-        "桥接版本：" + _redact(getattr(bridge, "version", "运行时未声明"), secret),
+        "桥接修订号：" + COMPONENT_REVISION,
+        "后端修订号：" + _redact(status.get("backend_revision") or "未报告", secret),
         "面板刷新：窗口自身 BCTimer {0} ms；控件只在面板窗口回调上下文更新".format(_REFRESH_MS),
         "桥接执行器 Timer：约 {0} ms；面板不使用它触碰 GUI 控件".format(_TIMER_DEFAULT_MS),
     ]
@@ -610,12 +722,13 @@ def close_panel(bridge):
 
 
 def show_panel(bridge, persistent=False):
-    """显示四页面板；热开时复用现有窗口；周期刷新由窗口自己的 BCTimer 承担。"""
+    """交互实例使用原生操作管理器，保留旧脚本的非交互入口。"""
     from ansa import guitk
 
     state = bridge.state
     state.assert_main()
-    if getattr(bridge, "_native_panel_enabled", False) or getattr(bridge, "_native_panel_context", None) is not None:
+    if (getattr(state, "interactive", False) or getattr(bridge, "_native_panel_enabled", False)
+            or getattr(bridge, "_native_panel_context", None) is not None):
         from .native_panel import show_panel as show_native_panel
         return show_native_panel(bridge)
     existing = getattr(bridge, "_panel_context", None)

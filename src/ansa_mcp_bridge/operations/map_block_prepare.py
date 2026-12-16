@@ -1,4 +1,4 @@
-"""Backed-up native MapBlock preparation of a proved six-face CAD domain.
+"""Backed-up native MapBlock preparation of a proved straight CAD domain.
 
 This creates a surface mesh and an unmeshed Map Block, never a final solid mesh.
 The first contract deliberately excludes arbitrary industrial components.
@@ -20,16 +20,36 @@ _PARAMS = ('deck', 'face_ids', 'source_face_id', 'target_face_id', 'direction',
            'distance', 'target_length', 'property_id')
 
 
+_COMPOUND = ('deck', 'face_ids', 'master_face_ids', 'slave_face_ids', 'direction',
+             'distance', 'target_length', 'property_id')
+
+
+def _keys(params):
+    return _COMPOUND if 'master_face_ids' in params or 'slave_face_ids' in params else _PARAMS
+
+
 def normalize(params, applying=False):
-    inspection._params(params, _PARAMS+(('expected_plan_sha256', 'backup_path') if applying else ()))
-    clean = {k: params[k] for k in _PARAMS}
-    for key in ('deck', 'source_face_id', 'target_face_id', 'property_id'):
+    keys = _keys(params)
+    inspection._params(params, keys+(('expected_plan_sha256', 'backup_path') if applying else ()))
+    clean = {k: params[k] for k in keys}
+    for key in ('deck', 'property_id'):
         clean[key] = native._positive_int(clean[key], key)
-    clean['face_ids'] = sorted(native._id_list(clean['face_ids'], 'face_ids', 6))
-    if len(clean['face_ids']) != 6 or clean['source_face_id'] == clean['target_face_id']:
-        raise ValueError('MapBlock requires six distinct FACEs and distinct caps')
-    if not {clean['source_face_id'], clean['target_face_id']} <= set(clean['face_ids']):
-        raise ValueError('both caps must belong to face_ids')
+    if keys == _COMPOUND:
+        for key in ('face_ids', 'master_face_ids', 'slave_face_ids'):
+            ids = native._id_list(clean[key], key, 16)
+            clean[key] = sorted(ids)
+        master, slave = set(clean['master_face_ids']), set(clean['slave_face_ids'])
+        if (len(clean['face_ids']) < 10 or len(master) < 2 or len(master) != len(slave) or master & slave
+                or not (master | slave) < set(clean['face_ids'])):
+            raise ValueError('compound caps require equal disjoint groups of at least two FACEs and sides')
+    else:
+        for key in ('source_face_id', 'target_face_id'):
+            clean[key] = native._positive_int(clean[key], key)
+        clean['face_ids'] = sorted(native._id_list(clean['face_ids'], 'face_ids', 6))
+        if len(clean['face_ids']) != 6 or clean['source_face_id'] == clean['target_face_id']:
+            raise ValueError('MapBlock requires six distinct FACEs and distinct caps')
+        if not {clean['source_face_id'], clean['target_face_id']} <= set(clean['face_ids']):
+            raise ValueError('both caps must belong to face_ids')
     vector = native._point(clean['direction'], 'direction')
     clean['direction'] = vector if abs(math.hypot(*vector)-1.) <= 1e-14 else native._unit_vector(vector, 'direction')
     for key in ('distance', 'target_length'):
@@ -42,7 +62,7 @@ def normalize(params, applying=False):
 
 def preflight(state, base, mesh, constants, params):
     from . import meshing_context
-    state.assert_main(); clean = normalize({k: params[k] for k in _PARAMS})
+    state.assert_main(); clean = normalize({k: params[k] for k in _keys(params)})
     deck = inspection._deck(base, clean); native._check_structured_deck(constants, deck)
     context = guards._execution_context(state, deck)
     for module, names in ((base, ('CalcElementMass', 'DeleteEntity', 'SetEntityCardValues')),
@@ -51,7 +71,7 @@ def preflight(state, base, mesh, constants, params):
             if not callable(getattr(module, name, None)):
                 raise NotImplementedError('required native API unavailable: '+name)
     if sorted(e._id for e in seeds._collect(base, deck, None, 'FACE')) != clean['face_ids']:
-        raise ValueError('first MapBlock contract requires the complete six-FACE model')
+        raise ValueError('MapBlock requires the complete FACE model')
     fe_kinds = tuple(dict.fromkeys(
         (native._shell_kind(deck), native._solid_kind(deck), 'VOLUME', 'CURVE')
     ))
@@ -59,10 +79,20 @@ def preflight(state, base, mesh, constants, params):
         raise ValueError('MapBlock prepare requires an unmeshed model without shell/solid/VOLUME/CURVE')
     witness, _ = features._witness(state, base, deck, {'face_ids': clean['face_ids'], 'curve_ids': []},
                                    {'scoped_export_calls': 0}, all_active_decks=True)
-    topology = plan_translation(witness, clean['source_face_id'], clean['target_face_id'], clean['direction'], clean['distance'], cad_map.TOLERANCE)
+    compound = 'master_face_ids' in clean
+    if compound:
+        from . import compound_caps
+        if not callable(getattr(mesh, 'DefineCaps', None)):
+            raise NotImplementedError('native DefineCaps unavailable for compound preparation')
+        topology = compound_caps.plan(witness, clean, cad_map.TOLERANCE)
+    else:
+        topology = plan_translation(witness, clean['source_face_id'], clean['target_face_id'], clean['direction'], clean['distance'], cad_map.TOLERANCE)
     geometry = capture_geometry(state, base, deck, witness, topology)
     if geometry['status'] != 'verified_at_export_precision':
         raise ValueError('finite continuous CAD domain is unsupported')
+    if compound:
+        geometry['compound'] = topology
+        geometry['local_perimeter_policy'] = 'Absolute length resets Distort.Angle to zero'
     parts = {r['part_id'] for r in witness['parts']}
     if len(parts) != 1 or len(seeds._collect(base, deck, None, 'ANSAPART')) != 1:
         raise ValueError('first MapBlock contract requires one complete source Part')
@@ -75,7 +105,7 @@ def preflight(state, base, mesh, constants, params):
         face, row, shell_ids = meshing._face_snapshot(base, mesh, deck, ident)
         fields = seeds._card(base, deck, face)['fields']
         if row['macro_face_ids'] != [ident] or shell_ids or fields.get('Frozen') != 'NO' or native._volume_count(fields.get('Num. Volumes')) != 0:
-            raise ValueError('six independent unmeshed, unfrozen FACE macros are required')
+            raise ValueError('independent unmeshed, unfrozen FACE macros are required')
         properties.add(native._face_assignments(base, deck, face, ident)['property_id'])
     if len(properties) != 1:
         raise ValueError('first MapBlock contract requires one source shell property')
@@ -89,12 +119,16 @@ def preflight(state, base, mesh, constants, params):
     if seed['geometry_witness']['source_snapshot_sha256'] != witness['source_snapshot_sha256']:
         raise RuntimeError('CAD source changed during MapBlock preflight')
     lengths = [math.dist(r['hot_points'][0]['xyz'], r['hot_points'][1]['xyz']) for r in seed['boundaries'] if r['status'] == 'supported']
-    if len(lengths) != 12 or any(r['native_fields']['Frozen'] != 'NO' or r['native_fields']['Biasing'] != 'LINEAR' for r in seed['boundaries']):
-        raise ValueError('twelve unfrozen, first-order linear CONS boundaries required')
+    if len(lengths) != 2 * len(clean['face_ids']) or any(r['native_fields']['Frozen'] != 'NO' or r['native_fields']['Biasing'] != 'LINEAR' for r in seed['boundaries']):
+        raise ValueError('complete unfrozen, first-order linear CONS boundaries required')
     if min(lengths) < clean['target_length'] or max(lengths)/clean['target_length'] > 20:
         raise ValueError('target length must fit every edge, with at most 20 nominal segments per edge')
     before = cad_map._snapshot(state, base, deck)
-    if len(before['entities'])+6*21*21+6*20*20+3 > 10000:
+    # Reserve against the longest edge, rounding up and including both end nodes.
+    # The full post-write scope remains independently capped at 10000 entities.
+    segments = math.ceil(max(lengths) / clean['target_length']) if compound else 20
+    reserve = len(clean['face_ids']) * ((segments + 1)**2 + segments**2)
+    if len(before['entities']) + reserve + 3 > 10000:
         raise ValueError('MapBlock reservation exceeds the model protection budget')
     old = native._scope_map(before)
     shell_property_kind = native._shell_property_kind(deck)
@@ -380,11 +414,17 @@ def readback(state, base, mesh, constants, prepared, volume_id):
     guards._same_context(state, deck, prepared['context'])
     block = map_block_inspection.capture(state, base, mesh, constants, deck, [volume_id])
     v = block['volumes'][0]
+    if 'master_face_ids' in clean:
+        expected = {'master': clean['master_face_ids'], 'slave': clean['slave_face_ids'],
+                    'round': prepared['topology']['round_face_ids']}
+        if v['caps'] != expected:
+            raise RuntimeError('native compound caps differ from plan')
+    elif sorted(len(v['caps'][k]) for k in ('master', 'slave', 'round')) != [1, 1, 4]:
+        raise RuntimeError('native single-face caps mismatch')
     if (v['native_mapping_status'] != 'native_ready' or not v['caps_match_complete_boundary']
             or not v['face_mesh_membership_complete'] or v['face_ids'] != clean['face_ids']
             or v['part_id'] != prepared['part_id'] or v['card']['fields'].get('PID') != clean['property_id']
-            or v['card']['fields'].get('Status') != 'Unmeshed'
-            or sorted(len(v['caps'][k]) for k in ('master', 'slave', 'round')) != [1, 1, 4]):
+            or v['card']['fields'].get('Status') != 'Unmeshed'):
         raise RuntimeError('native Map Block state, caps, ownership or property mismatch')
     volume_fields = v['card']['fields']
     for name in ('Hexas', 'Pentas', 'Tetras', 'Pyramids', 'Polyhedrals', 'Grids', 'Internal grids'):
@@ -463,6 +503,10 @@ def readback(state, base, mesh, constants, prepared, volume_id):
             length = math.dist(r['hot_points'][0]['xyz'], r['hot_points'][1]['xyz'])/r['segments']
             if not math.isclose(features._number(b['fields'].get('Elem.Length'), 'CONS length', True), length, rel_tol=1e-9):
                 raise RuntimeError('CONS element length mismatch')
+            if 'master_face_ids' in clean:
+                features._number(a['fields'].pop('Distort.Angle'), 'old CONS angle')
+                if features._number(b['fields'].pop('Distort.Angle'), 'new CONS angle') != 0:
+                    raise RuntimeError('compound MapBlock requires absolute-length CONS with zero Distort.Angle')
             for field in ('Num. of Nodes', 'Elem.Length'):
                 a['fields'].pop(field); b['fields'].pop(field)
         if a != b:
@@ -484,7 +528,7 @@ def readback(state, base, mesh, constants, prepared, volume_id):
             'node_type': node_kind, 'new_node_ids': new_node_ids,
             'new_grid_ids': new_node_ids if node_kind == 'GRID' else [],
             'after_scope_sha256': features._hash(after), 'native_mapping_status': v['native_mapping_status'],
-            'face_lattices': lattice, 'native_part_aggregates': aggregates,
+            'verified_caps': v['caps'], 'face_lattices': lattice, 'native_part_aggregates': aggregates,
             'face_center_readback': face_centers,
             'cons_vector_roundoff': cons_vectors,
             'cons_bounds_roundoff': cons_bounds,
@@ -505,7 +549,7 @@ def apply_prepared(state, base, mesh, constants, params, prepared):
     try:
         if clean['expected_plan_sha256'] != prepared['plan_sha256']:
             raise ValueError('MapBlock plan changed')
-        if {k: clean[k] for k in _PARAMS} != prepared['clean']:
+        if {k: clean[k] for k in _keys(params)} != prepared['clean']:
             raise ValueError('MapBlock apply parameters differ from the prepared plan')
         backup_args = native._backup_preflight(base, clean)
         result['possible_effects'] = True
@@ -518,7 +562,20 @@ def apply_prepared(state, base, mesh, constants, params, prepared):
             guards._same_context(state, clean['deck'], prepared['context'])
             result['api_called'] = True
             returned = mesh.MapBlock([features._entity(base, clean['deck'], 'FACE', i) for i in clean['face_ids']])
-            return _bind_assets(base, clean['deck'], prepared, returned, result)
+            ident = _bind_assets(base, clean['deck'], prepared, returned, result)
+            if 'master_face_ids' in clean:
+                deck = clean['deck']
+                volume = features._entity(base, deck, 'VOLUME', ident)
+                caps = mesh.GetMapVolumeBoundaries(volume)
+                auto = {k: map_block_inspection._references(base, deck, caps[k], k, 100)
+                        for k in ('master', 'slave', 'round')}
+                result['automatic_caps'] = auto
+                if sorted(sum(auto.values(), [])) != clean['face_ids']:
+                    raise RuntimeError('native MapBlock boundary differs from compound scope')
+                if auto['master'] != clean['master_face_ids'] or auto['slave'] != clean['slave_face_ids']:
+                    mesh.DefineCaps(volume, *[[features._entity(base, deck, 'FACE', i) for i in clean[k]]
+                                              for k in ('master_face_ids', 'slave_face_ids')])
+            return ident
         volume_id = meshing_context.run_with_context(state, base, mesh, clean['target_length'], callback, result,
                             expected_snapshot_sha256=prepared['settings']['snapshot_sha256'])
         result.update(readback(state, base, mesh, constants, prepared, volume_id))

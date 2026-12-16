@@ -1,6 +1,7 @@
 """Bounded task-history pagination and MCP query behavior."""
 
 import json
+import math
 import sqlite3
 import tempfile
 import threading
@@ -236,9 +237,9 @@ class TaskHistoryMcpChecks(unittest.IsolatedAsyncioTestCase):
             "ttl_seconds": None,
         }
 
-    def create(self, operation_id, params=None):
+    def create(self, operation_id, params=None, *, tool="script_execute"):
         return self.store.create(
-            operation_id, self.request(params),
+            operation_id, dict(self.request(params), tool=tool),
             {"pid": 1234, "process_start": "start", "instance_id": "ansa-a",
              "session_id": "session-a"}, None,
         )
@@ -312,8 +313,45 @@ class TaskHistoryMcpChecks(unittest.IsolatedAsyncioTestCase):
         unknown = self.structured(await server.call_tool("ansa_task_query", {"task_id": first["task_id"]}))
         self.assertEqual(unknown["status"], "unknown")
         self.assertEqual(unknown["error"]["code"], "TASK_UNKNOWN")
+        self.assertEqual(unknown["recovery"]["action"], "stop_and_verify")
+        self.assertNotIn("next_call", unknown["recovery"])
         with self.assertRaises(TaskNotFoundError):
             scheduler.query_task("missing", None)
+
+    async def test_failed_read_and_write_do_not_share_recovery(self):
+        server, _ = self.make_server()
+        for tool, expected in (("entity_get", "resolve_entities"), ("script_execute", "verify_effects")):
+            record = self.create(tool, tool=tool)
+            self.store.merge({"task_id": record["task_id"], "state": "failed",
+                              "error": "FACE 42 does not exist in deck 1"})
+            result = self.structured(await server.call_tool("ansa_task_query", {"operation_id": tool}))
+            self.assertEqual(result["recovery"]["action"], expected)
+            self.assertFalse(result["recovery"]["replay_allowed"])
+
+    async def test_query_normalizes_signed_zero_in_both_reply_formats(self):
+        record = self.create("signed-zero")
+        task_id = record["task_id"]
+        result = {"faces": [{"unit_normal": [-0.0, 0.0, -1.0], "center": [1e-7, 1.0, 2.0]}]}
+        self.store.dispatch(task_id)
+        self.store.merge({"task_id": task_id, "state": "succeeded", "result": result})
+        self.store.ack(task_id)
+        server, _ = self.make_server()
+
+        response = await server.call_tool("ansa_task_query", {"task_id": task_id})
+
+        self.assertFalse(response.isError)
+        structured = response.structuredContent
+        text = json.loads(response.content[0].text)
+        self.assertEqual(text, structured)
+        self.assertEqual(structured["task_id"], task_id)
+        self.assertEqual(structured["status"], "succeeded")
+        for reply in (structured, text):
+            face = reply["data"]["result"]["faces"][0]
+            self.assertEqual(face["unit_normal"], [0.0, 0.0, -1.0])
+            self.assertEqual(math.copysign(1.0, face["unit_normal"][0]), 1.0)
+            self.assertEqual(face["center"], [1e-7, 1.0, 2.0])
+        stored_normal = self.store.get(task_id=task_id)["result"]["faces"][0]["unit_normal"]
+        self.assertEqual(math.copysign(1.0, stored_normal[0]), -1.0)
 
     async def test_query_wait_is_strict_and_zero_keeps_legacy_call(self):
         from mcp.server.fastmcp.exceptions import ToolError
@@ -343,6 +381,37 @@ class TaskHistoryMcpChecks(unittest.IsolatedAsyncioTestCase):
                     "task_id": record["task_id"], "wait_ms": wait_ms,
                 })
 
+    async def test_batch_reads_validate_before_admission_and_keep_partial_receipts(self):
+        from mcp.server.fastmcp.exceptions import ToolError
+        from ansa_mcp_plugin.__main__ import create_server
+
+        record = self.create("summary")
+        submit = Mock(side_effect=[record, RuntimeError("stale model")])
+        query = Mock(return_value=dict(record, state="succeeded", result={"entity_count": 42}))
+        server = create_server(SimpleNamespace(submit_task=submit, query_task=query),
+                               tool_profile="geometry", short_read_wait_ms=500)
+        args = dict(expected_target=record["task"]["target"], expected_model={"epoch": 1}, deck=1)
+        first = {"tool": "model_summary", "operation_id": "summary"}
+        for invalid in [first, {"tool": "entity_delete", "operation_id": "unsafe"}]:
+            with self.assertRaises(ToolError):
+                await server.call_tool("ansa_read_batch", dict(args, reads=[first, invalid]))
+        submit.assert_not_called()
+
+        reads = [first, {"tool": "entity_list", "operation_id": "faces", "entity_type": "FACE"},
+                 {"tool": "entity_find", "operation_id": "parts", "pattern": "Bracket"}]
+        result = self.structured(await server.call_tool("ansa_read_batch", dict(args, reads=reads)))
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual(result["error"]["code"], "BATCH_PARTIAL")
+        items = result["data"]["items"]
+        self.assertEqual([i["status"] for i in items], ["succeeded", "failed", "not_submitted"])
+        self.assertEqual(items[0]["task_id"], record["task_id"])
+        self.assertEqual(items[0]["data"]["result"]["entity_count"], 42)
+        self.assertEqual(items[1]["error"]["code"], "TASK_REJECTED")
+        self.assertEqual(items[1]["recovery"]["action"], "check_preconditions")
+        self.assertEqual(submit.call_count, 2)
+        self.assertEqual(submit.call_args.args[1], {"deck": 1, "entity_type": "FACE",
+                                                   "fields": None, "offset": 0, "limit": 100})
+
     async def test_short_read_wait_error_keeps_admitted_task_receipt(self):
         from ansa_mcp_plugin.__main__ import create_server
 
@@ -361,6 +430,8 @@ class TaskHistoryMcpChecks(unittest.IsolatedAsyncioTestCase):
 
         self.assertTrue(reply["ok"])
         self.assertEqual(reply["status"], "queued")
+        self.assertEqual(reply["recovery"]["next_call"]["arguments"],
+                         {"task_id": record["task_id"], "wait_ms": 3000})
         self.assertEqual(reply["task_id"], record["task_id"])
         self.assertEqual(reply["operation_id"], record["operation_id"])
         self.assertTrue(reply["warnings"])

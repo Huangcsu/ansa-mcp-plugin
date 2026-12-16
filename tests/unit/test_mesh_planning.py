@@ -246,6 +246,13 @@ class AuditSourceTests(unittest.TestCase):
         self.assertIn("short_source_edges", {item["code"] for item in report["warnings"]})
         self.assertGreater(report["metrics"]["short_edge_count"], 0)
 
+    def test_reflex_corner_is_detected_even_with_valid_unsigned_angles(self):
+        source = _snapshot()
+        source["nodes"]["3"]["position"] = [0.3, 0.3, 0]
+        report = audit_source(source, source_ids=[101], direction=[0,0,1], layers=2, target_length=1.)
+        self.assertEqual(report["status"], "failed")
+        self.assertIn("folded_source_quad", {item["code"] for item in report["issues"]})
+
     def test_source_only_audit_checks_face_angles_and_returns_incomplete(self):
         report = audit_source(_snapshot(), source_ids=[101], target_ids=[],
                               direction=[0, 0, 1], layers=4, target_length=20.0)

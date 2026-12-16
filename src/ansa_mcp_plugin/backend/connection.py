@@ -72,6 +72,17 @@ class BridgeConnection:
                 message = validate(recv_frame(self.sock))
                 if message["kind"] == "bind_requested":
                     threading.Thread(target=self.on_bind, args=(self.registration["instance_id"],), daemon=True).start()
+                elif message["kind"] == "panel_action":
+                    action, task_id = message.get("action"), message.get("task_id")
+                    if (message.get("instance_id") == self.registration["instance_id"]
+                            and action in ("query", "locate") and isinstance(task_id, str) and len(task_id) == 36):
+                        threading.Thread(target=self.on_panel_action, args=(self, action, task_id), daemon=True).start()
+                elif message["kind"] == "hex_review_approved":
+                    callback = getattr(self, "on_hex_review", None)
+                    review_id = message.get("review_id")
+                    if (callback and message.get("instance_id") == self.registration["instance_id"]
+                            and isinstance(review_id, str) and len(review_id) == 36):
+                        threading.Thread(target=callback, args=(self, review_id), daemon=True).start()
                 elif message["kind"] == "reply":
                     with self.lock:
                         receiver = self.pending.get(message["request_id"])

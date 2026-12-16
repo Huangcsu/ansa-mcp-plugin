@@ -2,13 +2,13 @@
 
 **让 AI 调用 ANSA 原生功能，完成有限元前处理，并回读实际结果。**
 
-[![GitHub Release v0.2.0](https://img.shields.io/badge/release-v0.2.0-315e66?style=flat-square)](https://github.com/Huangcsu/ansa-mcp-plugin/releases/tag/v0.2.0) [![项目源码许可证为 MIT](https://img.shields.io/badge/项目源码-MIT-315e66?style=flat-square)](LICENSE)
+[![GitHub Release v0.3.1](https://img.shields.io/badge/release-v0.3.1-315e66?style=flat-square)](https://github.com/Huangcsu/ansa-mcp-plugin/releases/tag/v0.3.1) [![Apache License 2.0](https://img.shields.io/badge/license-Apache--2.0-315e66?style=flat-square)](LICENSE)
 
 [演示视频](#演示视频) · [核心能力](#核心能力) · [快速开始](#快速开始) · [复杂六面体工作流](#复杂六面体工作流) · [许可证](#许可证)
 
 ANSA MCP Plugin 通过 [Model Context Protocol（MCP）](https://modelcontextprotocol.io/) 将 AI 客户端连接到本机 ANSA。你可以用自然语言指定模型范围、网格尺寸和质量准则。AI 选择并串联工具，ANSA 执行原生操作，插件核对目标模型并返回任务状态和模型数据。仓库也提供可选的 STEP 分块工具和面向复杂六面体网格的 Agent Skills。
 
-> **v0.2.0** 的下载见 [GitHub Release](https://github.com/Huangcsu/ansa-mcp-plugin/releases/tag/v0.2.0)。下方提供源码安装步骤，支持范围见[验收记录](docs/acceptance.md)，版本变化见[更新记录](CHANGELOG.md#0202026-12-09)。
+> **v0.3.1** 的下载见 [GitHub Release](https://github.com/Huangcsu/ansa-mcp-plugin/releases/tag/v0.3.1)。下方提供源码安装步骤，支持范围见[验收记录](docs/acceptance.md)，版本变化见[更新记录](CHANGELOG.md#0312026-12-16)。
 
 ## 演示视频
 
@@ -36,9 +36,9 @@ ANSA MCP Plugin 通过 [Model Context Protocol（MCP）](https://modelcontextpro
 
 ### ANSA 原生控制面板
 
-在面板中绑定要操作的 ANSA 窗口，核对模型与 deck，查看命令记录、诊断日志和任务状态。模型操作由所属 ANSA 主线程串行执行。暂停控制后续任务，已经开始的调用会继续完成。遇到超时或断线，先用原 ID 查任务状态和结果。
+在 ANSA 里打开**控制面板**，同一页即可看到操作目标、当前任务和本模型最近记录。点选列表中的任务核对范围与结果。「记录」查看执行历史，「诊断」查看版本、路径和异常。暂停接收不会打断已经开始的原生调用。具体行为见[操作管理器](docs/installation.md#操作管理器)。
 
-<p><img src="docs/assets/ansa-control-panel.png" alt="ANSA 控制面板的目标绑定、任务控制和诊断页签" width="760"></p>
+<p><img src="docs/assets/ansa-control-panel.png" alt="ANSA 操作管理器的任务列表与属性详情" width="420"></p>
 
 ## 快速开始
 
@@ -76,7 +76,7 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe scripts/install_dev_plugin.py --enable
 ```
 
-记录安装器输出的 `runtime_home`。面板从当前源码目录加载，移动目录后需重新运行安装器。
+首次安装默认使用 `%USERPROFILE%/ANSA-MCP-Plugin-Runtime/development`，升级时沿用已配置的运行目录。记录安装器输出的 `runtime_home`。移动源码目录后需重新运行安装器。使用 `.\.venv\Scripts\python.exe -B scripts/install_dev_plugin.py --check` 可只读核对安装状态。
 
 ### 3. 配置客户端并绑定模型
 
@@ -96,11 +96,11 @@ py -3.12 -m venv .venv
 }
 ```
 
-重新加载 MCP 服务。用 **default profile** 启动 ANSA 并打开模型，从 **Custom → Plugins → ANSA MCP Plugin → 控制面板** 点击 **连接此窗口**。
+重新加载 MCP 服务。当前源码支持直接告诉 Agent「新开 ANSA，导入指定的 IGES 文件」。自行启动 ANSA 时，可以[配置后台注册](docs/installation.md#启动与选择窗口)，也可以从 **Custom → Plugins → ANSA MCP Plugin → 控制面板** 启动桥接。首次只有一个合格窗口时自动选定，多窗口时在对话中选择。旧发行版仍按其面板提示连接。
 
 首次验证可直接交给 AI。
 
-> 请调用 `ansa_connection_status`，再使用最新目标上下文调用 `ansa_model_snapshot`。只读取当前目标进程、模型路径和 deck，并与 ANSA 控制面板核对。
+> 请调用 `ansa_connection_status`，核对工具组和前端、后端、目标桥接的修订号，再使用最新目标上下文调用 `ansa_model_snapshot`。只读取当前目标进程、模型路径和 deck，并与 ANSA 控制面板核对。
 
 默认公开 `full` 工具组。可用 `--tool-profile` 选择 `geometry`、`surface-mesh` 或 `volume-mesh`。连接排查、升级与回退见[安装说明](docs/installation.md)，工具组范围见[工具参考](docs/tools.md#工具组配置)。
 
@@ -114,23 +114,29 @@ py -3.12 -m venv .venv
 
 ## 复杂六面体工作流
 
-仓库的 `skills/` 提供 [ANSA 前处理导览](skills/ansa-best-practices/SKILL.md)、[实景取证与几何切分](skills/ansa-view-and-partition/SKILL.md)和[复杂六面体网格](skills/complex-hex-meshing/SKILL.md)。将 `skills/` 加入宿主的 Agent Skills 搜索路径，并保留各技能的配套文件。复杂几何可按以下顺序推进。
+仓库的 `skills/` 提供 [ANSA 前处理导览](skills/ansa-best-practices/SKILL.md)、[实景取证与几何切分](skills/ansa-view-and-partition/SKILL.md)、[几何分块评审图](skills/ansa-partition-review/SKILL.md)、[复杂六面体网格](skills/complex-hex-meshing/SKILL.md)和[网格工程案例库](skills/mesh-case-library/SKILL.md)。将 `skills/` 加入宿主的 Agent Skills 搜索路径，并保留各技能的配套文件。复杂几何可按以下顺序推进。
 
-1. **设计分块**。从有效的单实体 STEP 出发，用 `ansa_cad_partition` 核对对称候选、试切指定切面，回读闭合体块和共享面。选定方案后按试切指纹导出新 STEP，工具会重读导出文件并校验共享拓扑。[STEP 分块契约](docs/reference/cad-partition.md)
-2. **按需试划**。用独立安装的 Gmsh 对关键块和共享面的邻块试划低密度网格，比较流向、分段和接口连接。方案明确时可直接去 ANSA 试划。[Gmsh 试划指南](skills/complex-hex-meshing/references/gmsh-trial.md)
-3. **在 ANSA 中划分和验收**。导入所选 STEP，核对公共面、源面和目标面、接口分段以及局部可映射性，再准备和填充 MapBlock。以 ANSA 回读的节点、单元面连接和项目质量准则验收。[结构化网格工具](docs/reference/structured-meshing.md)
+**离线查案例**　[按几何选案](skills/mesh-case-library/features.md) · [全部方法、诊断和案例](skills/mesh-case-library/index/README.md) · [安装与检索](skills/mesh-case-library/README.md)。可单独复制 `skills/mesh-case-library/`，不依赖知识库服务。例：`python skills/mesh-case-library/scripts/search_cases.py --features 双孔 孔间桥 --stage 分块`。
 
-使用 STEP 分块时，给独立 Python 环境安装 CadQuery（含 OCP 依赖），并在 MCP 的 `args` 中追加 `"--cad-python", "<CAD_PYTHON_ABSOLUTE_PATH>"`。也可通过 `ANSA_MCP_CAD_PYTHON` 指定解释器，未配置时使用 MCP 自身的 Python。该工具在 `full` 和 `geometry` 工具组提供，执行 STEP 文件操作时无需启动 ANSA。[CAD 环境配置](docs/reference/cad-partition.md#配置)
+1. **设计分块**。未划网格时准备可核对的源 STEP。几何仅在 ANSA 中时，用 `ansa_model_export` 导出目标，再用 `ansa_cad_partition` 核对对称性、真试切和回读。已有部分网格或受保护接口时，在当前 ANSA 模型备份后受控试切。[源 STEP 准备步骤](skills/ansa-view-and-partition/SKILL.md#准备未划网格几何的源-step) · [STEP 分块契约](docs/reference/cad-partition.md)
+2. **出图评审**。切面、扫掠、保护范围或相邻块接续存在实质取舍时，输出实际分块评审 PNG 和同修订计划。需要同窗口换模时随图确认备份、新建及导入范围。[复杂分块判据](skills/complex-hex-meshing/SKILL.md#复杂分块判据) · [绘制与导出教程](skills/ansa-partition-review/references/drawing-and-export.md)
+3. **在已连接的 ANSA 窗口划分和验收**。需要导入分块 STEP 时，在同一窗口备份当前模型、新建空模型并用 `ansa_model_import` 导入。回读分块、端盖和接口后，按正式目标尺寸验证首验块组，再扩展并验收。最终 `.ansa` 在同一窗口保存、重开和回读。[同窗口导入步骤](skills/ansa-view-and-partition/SKILL.md#3-在同一窗口导入试切-step)
+
+使用 STEP 分块时，给独立 Python 环境安装 CadQuery（含 OCP 依赖），并在 MCP 的 `args` 中追加 `"--cad-python", "<CAD_PYTHON_ABSOLUTE_PATH>"`。也可通过 `ANSA_MCP_CAD_PYTHON` 指定解释器，未配置时使用 MCP 自身的 Python。该工具在 `full`、`geometry` 和 `volume-mesh` 工具组提供，执行 STEP 文件操作时无需启动 ANSA。[CAD 环境配置](docs/reference/cad-partition.md#配置)
 
 ## 许可证
 
-本项目自有源码采用 [MIT License](LICENSE)。常规安装无需安装 CadQuery、OCP 或 Gmsh，当前 wheel 和 `.bpkg` 的打包范围也不包含这些第三方库的代码或二进制。[发布范围](docs/releasing.md#配套产物)
+Copyright 2026 Huangcsu
+
+自 v0.3.1 起，本项目自有代码、文档和案例库采用 [Apache License 2.0](LICENSE)，允许商业使用、修改和分发。再分发时请附上许可证，标明修改过的文件并保留适用的归属声明。此前已按 MIT 发布的版本仍适用其原许可。第三方材料遵循各自的许可。
+
+常规安装无需安装 CadQuery、OCP 或 Gmsh，当前 wheel 和 `.bpkg` 的打包范围也不包含这些第三方库的代码或二进制。[发布范围](docs/releasing.md#配套产物)
 
 | 组件 | 本项目中的用途 | 上游许可 |
 | --- | --- | --- |
 | CadQuery / OCP | 独立 Python 子进程中的可选 STEP 分块与对称性预检。 | Apache 2.0。[CadQuery](https://raw.githubusercontent.com/CadQuery/cadquery/master/LICENSE) · [OCP](https://raw.githubusercontent.com/CadQuery/OCP/master/LICENSE) |
 | Open CASCADE Technology（OCCT） | 通过 OCP 调用的 CAD 内核。 | LGPL 2.1，附 OCCT 特别例外。[LGPL 2.1](https://github.com/Open-Cascade-SAS/OCCT/blob/master/LICENSE_LGPL_21.txt) · [特别例外](https://github.com/Open-Cascade-SAS/OCCT/blob/master/OCCT_LGPL_EXCEPTION.txt) |
-| Gmsh | Skill 中的可选小块组试划，以及离线 CAD 审计测试。 | GPL v2 或更高版本，附上游列明的特别例外。[Gmsh 许可](https://gmsh.info/doc/texinfo/gmsh.html#License) |
+| Gmsh | 明确要求的独立网格对比及离线 CAD 审计测试。 | GPL v2 或更高版本，附上游列明的特别例外。[Gmsh 许可](https://gmsh.info/doc/texinfo/gmsh.html#License) |
 | ANSA | 原生操作和质量验收的宿主，由用户独立安装并授权。 | ANSA 的商业许可适用于 ANSA 软件。 |
 
 如果以后随安装器分发上述第三方组件，或将 Gmsh 接入并随整合版本发行，应按实际文件和集成方式核对许可文本、版权通知、对应源码及适用的分发条件。[发布说明](docs/releasing.md)

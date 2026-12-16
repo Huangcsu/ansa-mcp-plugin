@@ -68,7 +68,8 @@ def register(server, submit):
         """对 NASTRAN、ABAQUS 或 LS-DYNA 的已有未网格 VOLUME 调用一次 TETRA RAPID。
 
         接受由六个一阶四边形围成的轴对齐封闭盒体。需要既有实体属性、已定义材料、
-        明确正密度和新的绝对 .ansa 备份路径。已有 MapBlock 使用 ansa_mesh_map_block_fill。
+        明确正密度和新的绝对 .ansa 备份路径。已有 MapBlock 先用 ansa_mesh_map_block_inspect
+        核对端盖、侧面和流向，确认后再用 ansa_mesh_map_block_fill。
         """
         params = {
             "deck": deck,

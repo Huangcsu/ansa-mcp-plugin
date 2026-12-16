@@ -1,4 +1,4 @@
-"""MCP schema for four narrowly scoped ABAQUS mesh operations."""
+"""MCP schema for ABAQUS mesh operations and NASTRAN GRID merging."""
 
 from pathlib import Path
 import json
@@ -111,6 +111,24 @@ class NodeCondition(_StrictModel):
         return self
 
 
+class GridCondition(_StrictModel):
+    type: Literal["GRID"]
+    id: EntityId
+    expected_fields: ExpectedFields
+
+    @model_validator(mode="after")
+    def _required(self):
+        _required_fields(
+            self.expected_fields, ("CP", "X1", "X2", "X3"), "GRID"
+        )
+        return self
+
+
+MergeNodeCondition = Annotated[
+    Union[NodeCondition, GridCondition], Field(discriminator="type")
+]
+
+
 class PartCondition(_StrictModel):
     deck: Deck
     type: Literal["ANSAPART"]
@@ -187,13 +205,15 @@ class MirrorCopyRequest(_StrictModel):
 
 
 class NodePair(_StrictModel):
-    source: NodeCondition
-    target: NodeCondition
+    source: MergeNodeCondition
+    target: MergeNodeCondition
 
     @model_validator(mode="after")
     def _distinct(self):
         if self.source.id == self.target.id:
             raise ValueError("node pair source and target IDs must differ")
+        if self.source.type != self.target.type:
+            raise ValueError("node pair source and target must use the same card type")
         return self
 
 
@@ -249,6 +269,13 @@ class MergeNodesRequest(_StrictModel):
 
     @model_validator(mode="after")
     def _disjoint(self):
+        node_types = {
+            condition.type
+            for pair in self.pairs
+            for condition in (pair.source, pair.target)
+        }
+        if len(node_types) != 1:
+            raise ValueError("all merge pairs must use one node card type")
         sources = [pair.source.id for pair in self.pairs]
         targets = [pair.target.id for pair in self.pairs]
         if len(sources) != len(set(sources)) or len(targets) != len(set(targets)):
@@ -280,7 +307,10 @@ def register(server, submit):
         request: ActionRequest,
         ttl_seconds: TTL = 300,
     ) -> Annotated[CallToolResult, ToolResult]:
-        """执行一个ABAQUS显式范围网格操作；原生写入失败后不自动重放。"""
+        """仅限 ABAQUS 局部操作；NASTRAN 仅支持 merge_nodes（GRID 成对合并）。
+        ABAQUS 使用 NODE 的 X/Y/Z，NASTRAN 使用基本坐标系 GRID 的 CP/X1/X2/X3。
+        每次执行一个显式范围操作，原生写入失败后不自动重放。
+        """
         params = request.model_dump(mode="json")
         encoded = json.dumps(
             params, ensure_ascii=False, separators=(",", ":"), allow_nan=False

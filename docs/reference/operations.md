@@ -22,14 +22,41 @@
 | `ansa_model_save` | 绝对 `path`、`overwrite` | 另存副本；返回保存成功和路径 |
 | `ansa_model_save_current` | `expected_path`、严格 `overwrite=true` | 当前 `DataBaseName()` 必须与路径一致；返回文件大小、SHA-256 和实际当前路径 |
 | `ansa_model_autosave` | 已存在的绝对 `directory` | 生成唯一 `.ansa` 副本，保持当前数据库路径，返回文件指纹 |
-| `ansa_model_export` | `NASTRAN`/`ABAQUS`/`LSDYNA`/`STEP`、绝对 `path`、`overwrite`、`scope` | 求解器只支持 `scope="all"`；STEP 只支持显式 `scope="visible"`，并在所属窗口确认参数 |
-| `ansa_model_import` | solver 或 STEP 文件、`merge`/`replace`、备份模式和 `backup_path` | 求解器文件只支持 `merge` 并固定 ID 偏移；STEP 只支持显式 `replace`；返回备份、导入数量、`model_after` 和文件指纹 |
+| `ansa_model_export` | `format`、绝对 `path`、`overwrite`、`scope` | NASTRAN、ABAQUS、LSDYNA 仅限 `all`。STEP、IGES、CGR 仅限 `visible`。ACIS、JT 支持 `all` 或 `visible`。JT 请求几何与离散数据。核对输出文件指纹 |
+| `ansa_model_import` | `format`、绝对 `path`、`mode`、`preservation`、`backup_path` | 求解器文件只支持 `merge` 并固定 ID 偏移。CAD 必须显式 `replace`，默认备份，可指定 `expected_source_sha256`。仅确认空模型且允许丢弃时使用 `require_empty=true` 和 `preservation="discard"` |
+
+CAD 导入调用 `base.Open`，核对源文件、模型路径、面数、面积和 `model_after`。支持 STEP（.step/.stp）、IGES（.igs/.iges）、ACIS（.sat）、JT（.jt）。另有仅导入的 PARASOLID（.x_t/.x_b）、CATIA（.catpart/.catproduct）、NX（.prt）、SOLIDWORKS（.sldprt/.sldasm）入口，受本机转换器、许可和装配依赖限制。CGR（.cgr）仅导出。文件生成和几何回读均不能证明无损转换。
+
+受控 STEP 导入使用 `require_empty=true` 时，若模型内仍有默认实体，须提供匹配的 `expected_source_sha256`，且这些实体必须是本次备份并执行 `ansa_model_new` 后记录的原生工作平面和空 Part。模型、授权、实体身份和卡片值均须保持一致，另行检查几何拓扑为空。不能仅凭面数为零丢弃模型。
 
 路径必须是绝对路径，父目录须存在，已有目标必须显式覆盖。备份不能覆盖源文件或当前模型。导入失败可能有模型副作用；先查询原任务并重新读取模型。
 
+供外部 CAD 试切使用的源 STEP 按三态处理：
+
+1. 有可与当前目标核对的同版 STEP 时复用，记录绝对路径与 SHA-256。
+2. 没有同版 STEP 但绑定窗口可交互时，显示并回读完整可见 CAD，再调用 `ansa_model_export(format="STEP", scope="visible")`。原生弹窗由用户在绑定窗口确认，这条现有交互路径不由 `ansa_view_capture` 自动化。任务排队、超时或结果未知时，沿原 `operation_id` / `task_id` 查询。`SaveFileAsStep` 返回 0 只表示调用结束，成功还要求存在有效 ISO-10303-21 文件、文件指纹与任务回执一致。
+3. 无人值守且没有可核对的源 STEP 时，说明阻塞及所需输入，不用截图、估算或未核验文件替代源几何。
+
+`ansa_hex_workflow` 是复杂六面体任务的受控入口，开放于 `full` 和 `volume-mesh`。`begin` 对当前绑定会话启用保护，`propose` 提交 `switch`、`partition`、`mesh` 或 `finish` 阶段，`status` 查询确认状态及 `review_id`。确认来自已绑定 ANSA 插件面板的「确认当前阶段」。工具请求只提交提议。
+
+- 已有效绑定的同一进程、会话和授权再次点击「连接此窗口」时刷新状态，保留绑定代次。窗口切换、授权丢失或进程重启仍须重新核对。重复连接不能批准方案。
+- `status` 返回 `pending` 时，`review_delivered=true` 表示当前桥接端已回执接收该 `review_id`，不证明按钮可见或已经批准。为 false 时先核对连接和原提议的送达状态，避免重复提交。原绑定或模型变化后按 `stale` 原因核对并重新提议。
+- `switch` 附图时使用模板原始 PNG，核对修订号、YAML 文件、CAD 计划和分块 STEP 指纹。有源 STEP 指纹时也须匹配。缺失元数据或错版须重新出图。
+- `status` 在目标或模型代次失配时返回 `stale` 和 `requires_new_review=true`。已批准的换模按成功回执依次进入 `awaiting_import`、`awaiting_mesh_review`。
+- 直扫的 `mesh` 提议使用完整主 Macro 的 `face_ids`、一组预检的 `shell_ids`、`freeze_source` 及预检、分组分页、FACE 范围和必要的 Macro 分页操作 ID。预估 CPENTA 时须显式允许。批准提交一次后状态为 `consumed`，按任务 ID 查询执行结果，下一组重新取证。
+
+保护范围内的模型替换、切分和网格写入按当前批准的阶段与实体范围提交，通用脚本写入被拒绝。系统保留会话保护；后端重启、换绑定或模型代次与既有批准不匹配时，需按当前阶段重新核对。备份恢复和最终重开前，先处理待查写入并完成面板的 `finish` 确认。[受控同窗导入](../../skills/ansa-view-and-partition/SKILL.md#3-在同一窗口导入试切-step) · [首验写入检查](../../skills/complex-hex-meshing/references/block-group-handoff.md#首验写入检查)
+
+## 窗口选择与退出
+
+1. 查询 `ansa_connection_status`。候选仅覆盖已注册实例。需要新开时调用 `ansa_instance_launch(action="launch", operation_id="open_01")`。启动编号限 1–80 位英文字母、数字、下划线或短横线。同编号只启动一次。用同编号和 `action="status"` 查询，等到 `ready` 后按 `launch_id` 匹配。许可失败、等待注册或结果未知时检查原启动记录，不换号重试。
+2. 已有明确目标时核对并沿用。目标不明确时列出模型路径、PID、deck 和绑定状态供用户选择。用最新 `selection_token` 和所选 `instance_id` 调用 `ansa_target_select`，仅选 `selectable=true` 的实例。令牌失效时重新列出。原授权待恢复且原进程仍在时从原窗口面板恢复，未决任务先按原编号核查。
+3. 从最新 `active_target` 取 `backend_id`、`instance_id`、`session_id`、`generation`，调用 `ansa_model_snapshot`。核对目标、模型代次和 deck 后才打开 .ansa 或导入 CAD。启动本身不加载用户文件。
+4. 仅在需要关闭本次 MCP 启动的专用窗口时，用独立操作编号、`expected_target`、`expected_model`、原 `launch_id` 和全新绝对 .ansa 备份路径 `backup_path` 调用 `ansa_instance_exit`。任务成功只表示已安排退出。主线程在回执确认和未决任务检查后保存并核对备份，再调用 `session.Quit(0)`。用**启动编号**查启动状态，核对 `exited` 和 `exit.backup` 指纹。未确认时保留现场，禁止模拟关闭、强杀或自动丢弃。
+
 ## 模型信息
 
-`ansa_connection_status` 列出注册实例和面板绑定目标。`ansa_model_snapshot` 返回目标、模型代次、版本、deck、路径和写入保护状态；`ansa_panel_show` 返回 `queued` 只表示请求已受理，可见性需另行检查。`ansa_model_summary` 读取当前模型的原生总数、八类计数、deck 名称和节点类型。
+`ansa_model_snapshot` 返回目标、模型代次、版本、deck、路径和写入保护状态。`ansa_panel_show` 返回 `queued` 只表示请求已受理，可见性需另行检查。`ansa_model_summary` 读取当前模型的原生总数、八类计数、deck 名称和节点类型。
 
 | 工具 | 回包重点 |
 | --- | --- |
@@ -42,6 +69,43 @@
 `entity_count` 是原生全实体集合大小，包含内部对象，不能当作分类计数之和或“模型已加载”标志。分类不可读取时计数为 `null` 且 `counts_complete=false`；不得把未知数量解释为零。
 
 FACE 方向来自 `GetFaceOrientation`，不是曲面局部法向；长度和面积/体积沿用当前模型单位。质量查询可能忽略不支持或未网格实体，零值不能单独证明计算完整。
+
+## 原生视图取证
+
+网格流程通过绑定窗口内的 MCP 原生入口取得画布证据。Computer Use、桌面截图和 GUI 自动化不参与标准视角切换、原生弹窗确认、失败处理或任务恢复。
+
+`ansa_view_capture` 的正式契约为：
+
+| 参数 | 契约 |
+| --- | --- |
+| `operation_id` | 本次视图任务的唯一幂等键；每个阶段或视角使用新键 |
+| `expected_target` | 最近读取的绑定实例与会话上下文 |
+| `expected_model` | 最近读取的模型代次 |
+| `view` | `current`（当前，默认）、`front`（正视）、`left`（左视）、`top`（俯视）或 `isometric`（等轴测） |
+| `focus` | 可选局部取景对象，包含当前 `deck`、`entity_type`（FACE、SHELL 或 SOLID）及 1–200 个不重复的正整数 `entity_ids` |
+| `ttl_seconds` | 可选任务领取时限，默认 300 秒，范围 0–86400 |
+
+当前实现范围为 ANSA 2026.1.0 GUI 的单一绑定图形窗口和单一模型。工具在所属 ANSA 主线程取得原生画布。省略 `focus` 时，`current` 保持当前相机和显隐，标准预设通过原生 Zoom All 取景。
+
+局部取景示例（仅列出视角与范围参数，编号须来自当前模型）
+
+```json
+{"view":"isometric","focus":{"deck":1,"entity_type":"FACE","entity_ids":[1]}}
+```
+
+提供 `focus` 时，按当前或预设方向用原生 `ZoomInEnt` 取景。执行前核对 deck、原生类型、ID 和显示状态，目标隐藏时拒绝取景。工具不切换显隐或网格显示模式。标准视角或局部取景在拍摄后恢复并核验相机，失败时也尝试恢复。恢复失败时先核对当前视图。
+
+局部成功回执包含 `scope="entity_focus"`、`camera_restored=true` 和 `focus`。其中 `native_type` 为 deck 对应类型，`bounds.min/max` 为目标联合包围盒，`visible_before_and_after` 仅核对指定实体的原生显隐。相邻实体仍可能遮挡目标，原生缩放也可能裁切边界。检查图片是否覆盖待判区域，必要时换视角或补全景。网格质量与连接仍要独立回读。
+
+成功任务只在 MCP `content` 中增加 `image/png`，JSON 元数据提供视图、目标、模型、宽高、PNG 字节数、SHA-256 及预设恢复状态。回包没有 ANSA 图像文件路径，调用方应直接处理或展示 MCP 像素。回执为 `queued`、尚无终态或传输结果未知时，沿原任务调用 `ansa_task_query`；该查询成功时同样返回原 PNG。任务失败或结果未知时不附带图片，不能用单独元数据、哈希或任务状态替代像素。
+
+单张 PNG 上限为 393216 字节（384 KiB），最长边上限为 4096 像素。先捕获原生画布比例，超预算时按相同比例缩小，最长边分别限制在 1280 和 960 像素。仍超预算时任务失败。1 MiB 桥接帧中留出的空间用于 base64 扩展和任务封装。
+
+`ansa_model_inspect(action="visibility_snapshot")` 与 `ansa_model_inspect(action="entity_visibility")` 仍是 FACE/SHELL 显隐的入口。显隐写入使用刚回读的 `expected_visible`，随后再请求对应视图。
+
+需要剖面时，把经核验的同版 STEP 交给外部 CAD，记录 STEP SHA-256、剖切原点和法向。外部 CAD 剖面只证明 CAD 几何；已划 FE 的网格流、单元形状或接口判断缺少绑定窗口画布像素时，相关证据和结论保持 `incomplete`。
+
+旧部署没有 `ansa_view_capture` 时，仅可通过 [capture_current_view.py](../../skills/ansa-view-and-partition/scripts/capture_current_view.py) 配合 `ansa_script_execute` 取得当前画布。该兼容路径返回 ANSA 机器上的 PNG 文件路径，不切换标准视图、不确认弹窗，也不授权任何 GUI 自动化；当前视角不足以完成判断时说明阻塞。
 
 ## 通用实体
 

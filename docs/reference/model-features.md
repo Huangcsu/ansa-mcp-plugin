@@ -112,7 +112,7 @@
 
 ### 前置范围与计划
 
-在 NASTRAN、ABAQUS 或 LS-DYNA 中使用显式 Part。默认 `cad` 要求所选 Part 含 CAD FACE 且无 FE 单元。`shell_mesh` 要求所选 Part 无 CAD FACE，至少有一个壳单元且所有单元均为壳单元。组外既有模型实体始终纳入保护。对于依赖正确法向的三维孔、三维翻边和凹凸判定，输入应使用已正确定向的几何。识别操作验证现有 Feature 的卡片、归属和原生成员。ANSA 2026.1.0 的 Python 识别会清除目标 Part 中未启用的类别，因此计划、写入以及备份后的前置条件检查会拒绝遗漏已有类别的请求。
+在 NASTRAN、ABAQUS、LS-DYNA、ANSYS 或 OPTISTRUCT 中使用显式 Part，写入遵循当前模型许可。调用范围与实际验收分别见[工具 Deck 支持](../tools.md#deck-支持)和[验收记录](../acceptance.md)。默认 `cad` 要求所选 Part 含 CAD FACE 且无 FE 单元。`shell_mesh` 要求所选 Part 无 CAD FACE，至少有一个壳单元且所有单元均为壳单元。组外既有模型实体始终纳入保护。对于依赖正确法向的三维孔、三维翻边和凹凸判定，输入应使用已正确定向的几何。识别操作验证现有 Feature 的卡片、归属和原生成员。ANSA 2026.1.0 的 Python 识别会清除目标 Part 中未启用的类别，因此计划、写入以及备份后的前置条件检查会拒绝遗漏已有类别的请求。
 
 [Ribs 2D 与 Fasteners 真机补验](../acceptance.md#2026-11-18-ribs-2d-与-fasteners-真机补验)记录了不同输入的原生行为。独立紧固件可以在提供 DM `common` 条目的情况下得到原生 `FASTENER FEATURE`，该夹具的公开 apply 在原生识别后的面域回读失败，模型可能已有变化。Fasteners 的公开 MCP 修复和验收暂缓。
 

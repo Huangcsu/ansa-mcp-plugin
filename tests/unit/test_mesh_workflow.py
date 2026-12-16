@@ -17,8 +17,8 @@ def _ref(entity_type, entity_id):
 def _node_row(entity_id, x, y=0.0, z=0.0):
     return {
         "entity": {"type": "NODE", "id": entity_id},
-        "card_fields": ["X", "Y", "Z"],
-        "fields": {"X": x, "Y": y, "Z": z},
+        "card_fields": ["ID", "SYSTEM", "TRANSFORM", "X", "Y", "Z"],
+        "fields": {"ID": entity_id, "SYSTEM": None, "TRANSFORM": None, "X": x, "Y": y, "Z": z},
     }
 
 
@@ -136,6 +136,13 @@ class MeshWorkflowContractTests(unittest.TestCase):
             "type": "NODE",
             "id": entity_id,
             "expected_fields": {"X": x, "Y": 0.0, "Z": 0.0},
+        }
+
+    def _grid(self, entity_id, x, *, cp=0):
+        return {
+            "type": "GRID",
+            "id": entity_id,
+            "expected_fields": {"CP": cp, "X1": x, "X2": 0.0, "X3": 0.0},
         }
 
     def _requests(self):
@@ -300,6 +307,134 @@ class MeshWorkflowContractTests(unittest.TestCase):
         extrude["vector"] = [0.0, 0.0, 0.0]
         with self.assertRaisesRegex(ValueError, "positive finite length"):
             mesh_workflow._normalise_inputs(extrude)
+
+    def test_nastran_grid_merge_requires_explicit_basic_coordinates_and_one_card_type(self):
+        request = {
+            "action": "merge_nodes", "deck": 1, "backup_path": self.backup,
+            "pairs": [{"source": self._grid(1, 0.0), "target": self._grid(2, 0.0)}],
+        }
+        self.assertEqual(mesh_workflow._normalise_inputs(request)["pairs"][0]["source"]["type"], "GRID")
+
+        missing_cp = copy.deepcopy(request)
+        del missing_cp["pairs"][0]["source"]["expected_fields"]["CP"]
+        with self.assertRaisesRegex(ValueError, "CP"):
+            mesh_workflow._normalise_inputs(missing_cp)
+
+        mixed = copy.deepcopy(request)
+        mixed["pairs"][0]["target"] = self._node(2, 0.0)
+        with self.assertRaisesRegex(ValueError, r"must be one of \['GRID'\]"):
+            mesh_workflow._normalise_inputs(mixed)
+
+    def test_nastran_grid_merge_resolves_exact_basic_coordinate_pairs(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        request = self._requests()[2]
+        request["deck"] = 1
+        request["pairs"] = [{"source": self._grid(1, 0.0), "target": self._grid(2, 0.0)}]
+        source = object()
+        target = object()
+        source_ref = {"type": "GRID", "id": 1}
+        target_ref = {"type": "GRID", "id": 2}
+        source_row = {"fields": {"NID": 1, "CP": 0, "X1": 0.0, "X2": 0.0, "X3": 0.0}}
+        target_row = {"fields": {"NID": 2, "CP": 0, "X1": 0.0, "X2": 0.0, "X3": 0.0}}
+        shell = _shell_row((1, 3, 4, 5))
+        resolved_conditions = {
+            1: (source, source_ref, source_row),
+            2: (target, target_ref, target_row),
+        }
+        with patch.object(
+            mesh_workflow, "_resolve_condition",
+            side_effect=lambda _base, _deck, _snapshot, item, _category: resolved_conditions[item["id"]],
+        ) as resolve:
+            resolved = mesh_workflow._resolve_action(
+                SimpleNamespace(), 1,
+                {"model": {}, "element_cards": [shell]}, request,
+            )
+        self.assertEqual(resolved["mapping"], {1: 2})
+        self.assertEqual(resolve.call_count, 2)
+
+        source_row["fields"]["X2"] = 12.000000000000004
+        target_row["fields"]["X2"] = 11.999999999999996
+        with patch.object(
+            mesh_workflow, "_resolve_condition",
+            side_effect=lambda _base, _deck, _snapshot, item, _category: resolved_conditions[item["id"]],
+        ):
+            result = mesh_workflow._resolve_action(
+                SimpleNamespace(), 1, {"model": {}, "element_cards": [shell]}, request)
+            self.assertEqual(result["mapping"], {1: 2})
+        target_row["fields"]["X2"] = 11.999999999999995
+        with patch.object(
+            mesh_workflow, "_resolve_condition",
+            side_effect=lambda _base, _deck, _snapshot, item, _category: resolved_conditions[item["id"]],
+        ):
+            with self.assertRaisesRegex(ValueError, "exactly coincident"):
+                mesh_workflow._resolve_action(
+                    SimpleNamespace(), 1,
+                    {"model": {}, "element_cards": [shell]}, request,
+                )
+
+        target_row["fields"].update({"CP": 9, "X2": 0.0})
+        with patch.object(
+            mesh_workflow, "_resolve_condition",
+            side_effect=lambda _base, _deck, _snapshot, item, _category: resolved_conditions[item["id"]],
+        ):
+            with self.assertRaisesRegex(ValueError, "CP=0"):
+                mesh_workflow._resolve_action(
+                    SimpleNamespace(), 1,
+                    {"model": {}, "element_cards": [shell]}, request,
+                )
+
+    def test_merge_native_call_keeps_collapse_protection_and_deletes_sources(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        base = SimpleNamespace(PasteNodes=Mock(return_value=1))
+        source, target = object(), object()
+        resolved = {"pairs": [{"source": source, "target": target}]}
+        self.assertEqual(
+            mesh_workflow._invoke(base, None, "merge_nodes", {}, resolved), 1
+        )
+        base.PasteNodes.assert_called_once_with(
+            source_nodes=[source], target_nodes=[target], allow_collapse=False,
+            move_target="fe_position", delete_remaining_nodes=True,
+        )
+
+    def test_nastran_merge_is_the_only_non_abaqus_deck_action(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+
+        request = self._requests()[2]
+        request["deck"] = 2
+        request["pairs"] = [{"source": self._grid(1, 0.0), "target": self._grid(2, 0.0)}]
+        fake_base = SimpleNamespace(SaveAs=Mock(), PasteNodes=Mock())
+        fake_ansa = SimpleNamespace(
+            base=fake_base, constants=SimpleNamespace(ABAQUS=1, NASTRAN=2),
+            mesh=SimpleNamespace(),
+        )
+        with (
+            patch.dict("sys.modules", {"ansa": fake_ansa}),
+            patch.object(mesh_workflow.catalog, "_deck", return_value=2),
+            patch.object(mesh_workflow.volume_meshing, "_execution_context", return_value=object()),
+            patch.object(mesh_workflow.element_types, "_save_path", return_value=(Path(self.backup), None)),
+            patch.object(mesh_workflow.element_types, "_database_name", return_value=""),
+            patch.object(mesh_workflow, "_capture", return_value={"model": {}, "element_cards": []}),
+            patch.object(mesh_workflow, "_resolve_action", return_value={"mapping": {1: 2}}),
+            patch.object(mesh_workflow, "_merge_reference_evidence", side_effect=NotImplementedError("ReferenceEntities")),
+            patch.object(mesh_workflow.element_types, "_verify_backup") as verify_backup,
+        ):
+            with self.assertRaisesRegex(NotImplementedError, "ReferenceEntities"):
+                mesh_workflow.execute(SimpleNamespace(assert_main=Mock()), "mesh_workflow", request)
+            verify_backup.assert_not_called()
+            fake_base.PasteNodes.assert_not_called()
+
+        request["action"] = "release_mesh"
+        request["entities"] = [self._shell()]
+        request.pop("pairs")
+        with patch.dict("sys.modules", {"ansa": fake_ansa}), \
+             patch.object(mesh_workflow.catalog, "_deck", return_value=2):
+            with self.assertRaisesRegex(ValueError, "NASTRAN is supported only for merge_nodes"):
+                mesh_workflow.execute(SimpleNamespace(assert_main=Mock()), "mesh_workflow", request)
 
     def test_release_verification_requires_orphan_nodes_to_remain(self):
         nodes = [_node_row(entity_id, float(entity_id)) for entity_id in (1, 2, 3, 4)]
@@ -535,6 +670,8 @@ class MeshWorkflowContractTests(unittest.TestCase):
         def verify(candidate_after, members=solid_entities):
             base = SimpleNamespace(CollectEntities=Mock(return_value=members))
             with (
+                patch.object(mesh_workflow, "mesh_cards",
+                             return_value=mesh_workflow.mesh_cards(1, SimpleNamespace(ABAQUS=1))),
                 patch.object(
                     mesh_workflow.catalog,
                     "_get_entity",

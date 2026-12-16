@@ -5,7 +5,7 @@ stage: fill
 plan_revision: 1
 status: passed
 checkpoint:
-  model_file: runtime/verification/i10o-weknora-20261203-01a239ee/i10o_simp-optimized.ansa
+  model_file: <i10-evidence-dir>/i10o_simp-optimized.ansa
   sha256: '8bbc635bc3a5e83db60e0aa5a23165ca051a69a9835d66ae882682560d89abaa'
 evidence:
   execution_context:
@@ -20,34 +20,34 @@ evidence:
       role: 原生面网格与端盖准备
       operation_id: i10o-opt-native-surface-01a239ee
       task_id: 2f71c7f0-f5bc-427d-a951-c2ef187f6a56
-      receipt: runtime/verification/i10o-weknora-20261203-01a239ee/opt-native-surface-receipt.json
+      receipt: <i10-evidence-dir>/opt-native-surface-receipt.json
     - tool: ansa_script_execute
       role: 历史原生 VolumesRemesh 联合填充
       operation_id: i10o-opt-native-fill-01a239ee
       task_id: ec2ab459-cb3f-4572-9b22-1bfda72a0d7f
-      receipt: runtime/verification/i10o-weknora-20261203-01a239ee/opt-native-fill-receipt.json
+      receipt: <i10-evidence-dir>/opt-native-fill-receipt.json
     - tool: ansa_mesh_quality_report
       role: 检查新实体全集
       operation_id: i10o-opt-native-quality-01a239ee
       task_id: 95c08c1c-cc05-4471-894a-9648f90c306c
-      receipt: runtime/verification/i10o-weknora-20261203-01a239ee/opt-native-quality-receipt.json
+      receipt: <i10-evidence-dir>/opt-native-quality-receipt.json
     - tool: ansa_model_open
       role: 重开最终检查点
       operation_id: i10o-opt-open-final-01a239ee
       task_id: f850cd9c-ddb0-4526-9aae-c4db37ea27f2
-      receipt: runtime/verification/i10o-weknora-20261203-01a239ee/opt-native-final-open.json
+      receipt: <i10-evidence-dir>/opt-native-final-open.json
     - tool: ansa_script_execute
       role: 重开后独立核对实体归属、连接、节点和接口
       operation_id: i10o-opt-final-audit-01a239ee
       task_id: 1485192f-78b3-4ca6-92e0-3117152221e5
-      receipt: runtime/verification/i10o-weknora-20261203-01a239ee/opt-native-audit-reopened-receipt.json
+      receipt: <i10-evidence-dir>/opt-native-audit-reopened-receipt.json
   reports:
-    surface_readback: runtime/verification/i10o-weknora-20261203-01a239ee/opt-native-surface-result.json
-    fill_receipt: runtime/verification/i10o-weknora-20261203-01a239ee/opt-native-fill-receipt.json
-    native_quality: runtime/verification/i10o-weknora-20261203-01a239ee/opt-native-quality-receipt.json
-    reopen_receipt: runtime/verification/i10o-weknora-20261203-01a239ee/opt-native-final-open.json
-    reopened_audit: runtime/verification/i10o-weknora-20261203-01a239ee/opt-native-audit-reopened.json
-    comparison: runtime/verification/i10o-weknora-20261203-01a239ee/opt-comparison.json
+    surface_readback: <i10-evidence-dir>/opt-native-surface-result.json
+    fill_receipt: <i10-evidence-dir>/opt-native-fill-receipt.json
+    native_quality: <i10-evidence-dir>/opt-native-quality-receipt.json
+    reopen_receipt: <i10-evidence-dir>/opt-native-final-open.json
+    reopened_audit: <i10-evidence-dir>/opt-native-audit-reopened.json
+    comparison: <i10-evidence-dir>/opt-comparison.json
 checks:
   - check_id: caps_and_seeds
     status: passed

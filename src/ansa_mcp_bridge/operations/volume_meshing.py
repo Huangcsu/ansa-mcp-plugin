@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+from ansa_mcp_shared.progress import mark
 import os
 from pathlib import Path
 
@@ -1443,6 +1444,7 @@ def execute(state, tool, params):
 
     backup = None
     try:
+        mark(state, "backup")
         backup = _verify_backup(
             base, constants, backup_path, current_path, current_fingerprint
         )
@@ -1515,11 +1517,13 @@ def execute(state, tool, params):
     api_status = None
     api_error = None
     try:
+        mark(state, "volume_mesh")
         api_status = mesh.VolumesMeshV(volume_entity, "TETRA RAPID")
     except Exception as exc:
         api_error = _error(exc)
 
     try:
+        mark(state, "readback")
         after, _ = _capture_snapshot(
             base, deck, params["volume_id"], params["expected_shell_ids"], cards
         )

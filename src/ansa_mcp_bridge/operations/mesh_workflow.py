@@ -1,4 +1,4 @@
-"""Narrow, explicitly conditioned ABAQUS mesh operations."""
+"""Explicitly conditioned ABAQUS operations and NASTRAN GRID merging."""
 
 from __future__ import annotations
 
@@ -9,6 +9,8 @@ import re
 from pathlib import Path
 
 from ansa_mcp_shared.framing import MAX_FRAME_BYTES
+from ansa_mcp_shared.grid_merge import coincident_grid
+from ..deck_adapter import mesh_cards
 
 from . import (
     element_types,
@@ -199,11 +201,26 @@ def _normalise_inputs(params):
             raise ValueError(f"pairs must contain 1 to {_MAX_ITEMS} node pairs")
         normalised_pairs = []
         sources, targets = set(), set()
+        node_type = None
         for index, pair in enumerate(pairs):
             label = f"pairs[{index}]"
             catalog._object(pair, ("source", "target"), label=label)
-            source = _condition(pair["source"], label + ".source", {"NODE"}, ("X", "Y", "Z"))
-            target = _condition(pair["target"], label + ".target", {"NODE"}, ("X", "Y", "Z"))
+            source_type = pair["source"].get("type") if type(pair["source"]) is dict else None
+            if source_type == "NODE":
+                required_fields = ("X", "Y", "Z")
+            elif source_type == "GRID":
+                required_fields = ("CP", "X1", "X2", "X3")
+            else:
+                raise ValueError(f"{label}.source.type must be NODE or GRID")
+            source = _condition(
+                pair["source"], label + ".source", {source_type}, required_fields
+            )
+            target = _condition(
+                pair["target"], label + ".target", {source_type}, required_fields
+            )
+            if node_type is not None and node_type != source_type:
+                raise ValueError("all merge pairs must use one node card type")
+            node_type = source_type
             if source["id"] == target["id"]:
                 raise ValueError(f"{label} source and target IDs must differ")
             if source["id"] in sources or target["id"] in targets:
@@ -321,7 +338,9 @@ def _resolve_property(base, deck, snapshot, item):
 
 
 def _node_coordinates(snapshot):
-    return hexa_meshing._node_coordinates(snapshot)
+    return hexa_meshing._node_coordinates(
+        snapshot, mesh_cards(snapshot["deck"]), set(_row_map(snapshot["nodes"]))
+    )
 
 
 def _cross(left, right):
@@ -372,6 +391,66 @@ def _resolve_action(base, deck, snapshot, params):
     element_cards = snapshot.get("element_cards") if "model" in snapshot else None
     if "model" in snapshot:
         snapshot = snapshot["model"]
+    if action == "merge_nodes":
+        pairs = []
+        mapping = {}
+        for index, pair in enumerate(params["pairs"]):
+            source, source_ref, source_row = _resolve_condition(
+                base, deck, snapshot, pair["source"], "nodes"
+            )
+            target, target_ref, target_row = _resolve_condition(
+                base, deck, snapshot, pair["target"], "nodes"
+            )
+            if source_ref["type"] != target_ref["type"]:
+                raise ValueError(f"node pair {index} source and target types must match")
+            if source_ref["type"] == "GRID":
+                for reference, row in ((source_ref, source_row), (target_ref, target_row)):
+                    if not _empty(row["fields"].get("CP")):
+                        raise ValueError(
+                            f"GRID {reference['id']} must use the basic coordinate system (CP=0)"
+                        )
+                coordinate_fields = ("X1", "X2", "X3")
+                label = "GRID"
+            else:
+                coordinate_fields = ("X", "Y", "Z")
+                label = "NODE"
+            source_coords = tuple(
+                _number(source_row["fields"][name], f"{label} {source_ref['id']} {name}")
+                for name in coordinate_fields
+            )
+            target_coords = tuple(
+                _number(target_row["fields"][name], f"{label} {target_ref['id']} {name}")
+                for name in coordinate_fields
+            )
+            # Native sweep coordinates can differ by a few representable steps.
+            # This bound is per component, never based on model size or mesh pitch.
+            if source_coords != target_coords and not (
+                label == "GRID" and coincident_grid(source_coords, target_coords)
+            ):
+                raise ValueError(
+                    f"node pair {index} must have exactly coincident coordinates"
+                    + (" within 4 ULP per GRID component" if label == "GRID" else "")
+                )
+            mapping[source_ref["id"]] = target_ref["id"]
+            pairs.append({"source": source, "target": target, "source_id": source_ref["id"], "target_id": target_ref["id"]})
+        cards = element_cards
+        if cards is None:
+            raise RuntimeError("node merge requires a complete FE connectivity snapshot")
+        touched = set()
+        for row in cards:
+            fields = _node_connections(row)
+            before_ids = [node_id for _name, node_id in fields]
+            after_ids = [mapping.get(node_id, node_id) for node_id in before_ids]
+            if len(after_ids) != len(set(after_ids)):
+                raise ValueError(
+                    f"node merge would collapse element {row['entity']['type']} {row['entity']['id']}"
+                )
+            touched.update(set(before_ids) & set(mapping))
+        if touched != set(mapping):
+            missing = sorted(set(mapping) - touched)
+            raise ValueError(f"merge source nodes have no explicit FE element connections: {missing}")
+        return {"pairs": pairs, "mapping": mapping}
+
     coordinates = _node_coordinates(snapshot)
     if action == "extrude_quad":
         part = _resolve_part(base, deck, snapshot, params["part"])
@@ -511,40 +590,6 @@ def _resolve_action(base, deck, snapshot, params):
             "normal": normal,
             "tolerance": tolerance,
         }
-
-    if action == "merge_nodes":
-        pairs = []
-        mapping = {}
-        for index, pair in enumerate(params["pairs"]):
-            source, source_ref, source_row = _resolve_condition(
-                base, deck, snapshot, pair["source"], "nodes"
-            )
-            target, target_ref, target_row = _resolve_condition(
-                base, deck, snapshot, pair["target"], "nodes"
-            )
-            source_coords = tuple(_number(source_row["fields"][name], f"NODE {source_ref['id']} {name}") for name in ("X", "Y", "Z"))
-            target_coords = tuple(_number(target_row["fields"][name], f"NODE {target_ref['id']} {name}") for name in ("X", "Y", "Z"))
-            if source_coords != target_coords:
-                raise ValueError(f"node pair {index} must have exactly coincident XYZ coordinates")
-            mapping[source_ref["id"]] = target_ref["id"]
-            pairs.append({"source": source, "target": target, "source_id": source_ref["id"], "target_id": target_ref["id"]})
-        cards = element_cards
-        if cards is None:
-            raise RuntimeError("node merge requires a complete FE connectivity snapshot")
-        touched = set()
-        for row in cards:
-            fields = _node_connections(row)
-            before_ids = [node_id for _name, node_id in fields]
-            after_ids = [mapping.get(node_id, node_id) for node_id in before_ids]
-            if len(after_ids) != len(set(after_ids)):
-                raise ValueError(
-                    f"node merge would collapse element {row['entity']['type']} {row['entity']['id']}"
-                )
-            touched.update(set(before_ids) & set(mapping))
-        if touched != set(mapping):
-            missing = sorted(set(mapping) - touched)
-            raise ValueError(f"merge source NODEs have no explicit FE element connections: {missing}")
-        return {"pairs": pairs, "mapping": mapping}
 
     entities = []
     for item in params["entities"]:
@@ -730,12 +775,13 @@ def _reject_volume_membership(base, deck, snapshot, entities, *, action="release
 def _node_connections(row):
     result = []
     for name, value in row["fields"].items():
-        is_node_reference = type(value) is dict and value.get("type") == "NODE"
+        is_node_reference = type(value) is dict and value.get("type") in ("NODE", "GRID")
         if not _NODE_FIELD.fullmatch(name) and not is_node_reference:
             continue
         if _empty(value):
             continue
-        result.append((name, _field_id(value, f"{row['entity']['type']} {row['entity']['id']} {name}", "NODE")))
+        kind = "GRID" if is_node_reference and value["type"] == "GRID" else "NODE"
+        result.append((name, _field_id(value, f"{row['entity']['type']} {row['entity']['id']} {name}", kind)))
     return result
 
 
@@ -761,11 +807,13 @@ def _capture_element_cards(base, deck):
 
 
 def _capture(base, deck, *, include_element_cards=False):
-    model = hexa_meshing._capture_snapshot(base, deck)
+    cards = mesh_cards(deck)
+    model = hexa_meshing._capture_snapshot(base, deck, cards)
+    budget = _INTERNAL_ELEMENT_BUDGET if cards.node_type == "GRID" else _SNAPSHOT_BUDGET
     if model.get("complete") is not True:
         raise RuntimeError("whole-model snapshot is incomplete")
-    if len(_encoded(model)) > _SNAPSHOT_BUDGET:
-        raise ValueError("whole-model snapshot exceeds the 256 KiB evidence budget")
+    if len(_encoded(model)) > budget:
+        raise ValueError("whole-model snapshot exceeds the internal evidence budget")
     result = {"model": model}
     memberships = {}
     reference_count = 0
@@ -777,8 +825,8 @@ def _capture(base, deck, *, include_element_cards=False):
             raise ValueError("VOLUME membership snapshot exceeds 10000 SOLID references")
         memberships[str(volume_id)] = ids
     result["volume_solid_memberships"] = memberships
-    if len(_encoded(result)) > _SNAPSHOT_BUDGET:
-        raise ValueError("model and VOLUME membership snapshot exceeds the 256 KiB evidence budget")
+    if len(_encoded(result)) > budget:
+        raise ValueError("model and VOLUME membership snapshot exceeds the internal evidence budget")
     if include_element_cards:
         result["element_cards"] = _capture_element_cards(base, deck)
     return result
@@ -812,10 +860,8 @@ def _map_row_node_refs(row, mapping):
         "card_fields": list(row["card_fields"]),
         "fields": dict(row["fields"]),
     }
-    connections = {name for name, _node_id in _node_connections(row)}
-    for name in connections:
+    for name, node_id in _node_connections(row):
         value = result["fields"][name]
-        node_id = _field_id(value, f"{row['entity']['type']} {row['entity']['id']} {name}", "NODE")
         target_id = mapping.get(node_id)
         if target_id is None:
             continue
@@ -833,7 +879,7 @@ def _category_errors(before, after, *, added=None, removed=None, node_mapping=No
     removed = removed or set()
     node_mapping = node_mapping or {}
     errors = []
-    for category in hexa_meshing._CATEGORY_TYPES:
+    for category in ("nodes", "shells", "solids", "volumes", "faces", "parts", "sections", "materials"):
         old_rows, new_rows = _row_map(before[category]), _row_map(after[category])
         for entity_id, old in old_rows.items():
             key = (category, entity_id)
@@ -1371,7 +1417,8 @@ def _verify_merge(base, deck, params, before, after, resolved):
     errors = _volume_membership_errors(before, after)
     old, new = before["model"], after["model"]
     mapping = resolved["mapping"]
-    removed_refs = {("NODE", node_id) for node_id in mapping}
+    removed_refs = {(row["entity"]["type"], row["entity"]["id"]) for row in old["nodes"]
+                    if row["entity"]["id"] in mapping}
     errors.extend(_identity_errors(old, new, allowed_removed=removed_refs))
     errors.extend(_category_errors(old, new, removed={("nodes", node_id) for node_id in mapping}, node_mapping=mapping))
     errors.extend(_element_card_errors(before["element_cards"], after["element_cards"], node_mapping=mapping))
@@ -1442,8 +1489,29 @@ def execute(state, tool, params):
 
     deck = catalog._deck(base, params)
     abaqus = getattr(constants, "ABAQUS", None)
-    if type(abaqus) is not int or deck != abaqus:
-        raise ValueError("mesh_workflow supports only the ABAQUS deck")
+    nastran = getattr(constants, "NASTRAN", None)
+    nastran_merge = (
+        params["action"] == "merge_nodes"
+        and type(nastran) is int
+        and deck == nastran
+    )
+    if not (
+        type(abaqus) is int and deck == abaqus
+        or nastran_merge
+    ):
+        raise ValueError(
+            "mesh_workflow supports ABAQUS; NASTRAN is supported only for merge_nodes"
+        )
+    if params["action"] == "merge_nodes":
+        expected_node_type = "GRID" if nastran_merge else "NODE"
+        if any(
+            pair[side]["type"] != expected_node_type
+            for pair in params["pairs"]
+            for side in ("source", "target")
+        ):
+            raise ValueError(
+                f"merge_nodes requires {expected_node_type} conditions for the active deck"
+            )
     if not callable(getattr(base, "SaveAs", None)):
         raise NotImplementedError("ANSA base.SaveAs is unavailable")
     if params["action"] == "extrude_quad":

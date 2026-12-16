@@ -4,10 +4,14 @@ import queue
 import socket
 import threading
 import unittest
+from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from ansa_mcp_plugin.backend.connection import BridgeConnection
+from ansa_mcp_plugin.backend.instances import launch_status
 from ansa_mcp_plugin.backend.service import Service
 
 
@@ -129,6 +133,122 @@ class BridgeConnectionTimeoutTests(unittest.TestCase):
 
 
 class ServiceConnectionRecoveryTests(unittest.TestCase):
+    @patch("ansa_mcp_plugin.backend.tasks.same_process_alive")
+    def test_only_verified_exit_allows_handoff_without_replaying_unknown(self, alive):
+        service = make_service()
+        service.backend_id = "new"
+        service.dispatch_blocked = False
+        service.last_error = None
+        service.store = Mock()
+        old = dict(registration("old"), state="active", generation=1, backend_id="old")
+        service.store.current.return_value = old
+        service.tasks = Mock()
+        record = {"task_id": "prior", "state": "unknown", "dispatch": "sent", "cancel_pending": True,
+                  "task": {"identity": dict(registration("earlier"), pid=42), "target": {"instance_id": "earlier"}}}
+        service.tasks.pending.return_value = [record]
+        candidate = dict(registration("fresh"), pid=777, purpose="interactive")
+        service.discover = Mock(return_value=[candidate])
+        service._connect = Mock()
+        service._connect.return_value.call.return_value = {
+            **candidate, "deck": 1, "model": {"epoch": 1}, "model_counts": [1], "main_thread": True}
+        service.bind = Mock()
+        alive.side_effect = PermissionError()
+        service._auto_select(candidate)
+        self.assertTrue(service.status()["recovery_required"])
+        alive.side_effect = lambda pid, start: pid == 42
+        service._auto_select(candidate)
+        service.bind.assert_not_called()
+        self.assertEqual(service.status()["tasks"][0]["task_id"], "prior")
+        alive.side_effect = None
+        alive.return_value = False
+        status = service.status()
+        self.assertFalse(status["recovery_required"])
+        self.assertTrue(status["previous_target_exited"])
+        self.assertEqual(status["tasks"], [])
+        self.assertTrue(status["historical_unknown"][0]["cancel_pending"])
+        service._task_connection = Mock()
+        service._sync_task(record)
+        service._task_connection.assert_not_called()
+        service.tasks.unknown.assert_not_called()
+        service._auto_select(candidate)
+        service.bind.assert_called_once_with("fresh", automatic=True)
+
+    def test_panel_locates_only_the_bound_original_quality_scope(self):
+        service = make_service()
+        service.backend_id = "back"
+        service.closed = False
+        conn = SimpleNamespace(registration=registration())
+        service.connections["instance"] = conn
+        target = dict(instance_id="instance", session_id="session", generation=2, backend_id="back")
+        service.store = Mock()
+        service.store.current.return_value = {**registration(), **target, "state": "active"}
+        params = {"deck": 1, "entity_ids": [11, 12], "profile": {"element_family": "shell"}}
+        report = {"summary": {"checked_count": 2, "failed_count": 1}, "complete": True,
+                  "scope_sha256": "f" * 64, "entity_ids": [11, 12]}
+        task = {"target": target, "tool": "quality_report", "params": params, "model": {"epoch": 9}}
+        service.tasks = Mock()
+        service.tasks.get.return_value = {"task": task, "state": "succeeded", "result": report}
+        service.tasks.busy.return_value = []
+        service._notify_panels = Mock()
+        service.submit_task = Mock()
+        service._panel_action(conn, "locate", "report")
+        service.submit_task.assert_called_once_with(
+            "quality_locate", {**params, "expected_scope_sha256": "f" * 64},
+            "panel-locate-report", target, {"epoch": 9})
+        report["complete"] = False
+        service._panel_action(conn, "locate", "report")
+        self.assertEqual(service.submit_task.call_count, 1)
+        service.query_task = Mock(return_value={"state": "unknown"})
+        service._panel_action(conn, "query", "report")
+        service.query_task.assert_called_once_with(task_id="report")
+        self.assertEqual(service.submit_task.call_count, 1)
+
+    @patch("ansa_mcp_plugin.backend.instances.time.time")
+    def test_license_retry_before_bridge_registration(self, clock):
+        with TemporaryDirectory() as home:
+            root = Path(home)
+            folder = root / "launches" / sha256(b"retry").hexdigest()
+            folder.mkdir(parents=True)
+            (folder / "intent.json").write_text('{"launch_id":"test","created_at":0}')
+            log = folder / "startup.log"
+            failure = b"Feature ANSA: failed to register after 33 seconds\n"
+            log.write_bytes(failure)
+            clock.return_value = 34
+            self.assertEqual(launch_status(root, "retry", [])["state"], "waiting_registration")
+            clock.return_value = 121
+            self.assertEqual(launch_status(root, "retry", [])["state"], "license_failed")
+            log.write_bytes(failure + b"Feature ANSA: successfully registered in 0 seconds\n")
+            self.assertEqual(launch_status(root, "retry", [])["state"], "unknown")
+
+    def test_multiple_windows_require_fresh_selection_and_never_follow_list_order(self):
+        service = make_service()
+        service.backend_id = "backend"
+        service.dispatch_blocked = False
+        service.last_error = None
+        service.store = Mock()
+        service.store.current.return_value = None
+        service.tasks = Mock()
+        service.tasks.pending.return_value = []
+        a = dict(registration("a"), purpose="interactive")
+        b = dict(registration("b", "second"), purpose="interactive", pid=777)
+        service.discover = Mock(return_value=[a, b])
+        service.bind = Mock()
+        epochs = {"a": 1, "b": 1}
+        service._connect = lambda row: SimpleNamespace(call=lambda kind: {
+            **row, "deck": 1, "main_thread": True, "model_counts": [1],
+            "model": {"epoch": epochs[row["instance_id"]]}})
+        service._auto_select(a)
+        service.bind.assert_not_called()
+        key = service.status()["selection_token"]
+        service.discover.return_value = [b, a]
+        self.assertEqual(service.status()["selection_token"], key)
+        epochs["b"] += 1
+        with self.assertRaisesRegex(ValueError, "expired"):
+            service.target_select("b", key)
+        service.bind.assert_not_called()
+        service.target_select("b", service.status()["selection_token"])
+        self.assertEqual(service.bind.call_args.args, ("b",))
+
     def test_discovery_and_status_do_not_start_two_handshakes(self):
         service = make_service()
         service.token = 'a' * 64

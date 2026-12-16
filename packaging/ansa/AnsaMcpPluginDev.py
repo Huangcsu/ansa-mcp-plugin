@@ -152,7 +152,7 @@ def _start_or_show():
     config = _read_config()
     _use_source(config)
     bootstrap = importlib.import_module("ansa_mcp_bridge.bootstrap")
-    bridge = bootstrap.start(str(config["runtime_home"]), show=False)
+    bridge = bootstrap.start(str(config["runtime_home"]), show=False, interactive=True)
     # Ribbon 本身就是原生 GUI 回调。保持其 BCShow 生命周期，避免脚本返回时
     # ANSA 清理异步创建的 GUI 资源；MCP 的排队显示入口仍独立使用。
     from ansa_mcp_bridge.ui.native_panel import show_panel
@@ -164,7 +164,7 @@ def _reload_after_close():
     _use_source(config)
     _clear_dev_modules()
     bootstrap = importlib.import_module("ansa_mcp_bridge.bootstrap")
-    bridge = bootstrap.start(str(config["runtime_home"]), show=False)
+    bridge = bootstrap.start(str(config["runtime_home"]), show=False, interactive=True)
     bridge._native_panel_enabled = True
     return bridge
 

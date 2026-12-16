@@ -99,7 +99,48 @@ def _derive_protection(body):
             "origin": "topology_and_macro_flags; not_a_change_to_CONS_Frozen"}
 
 
-def capture(state, base, mesh, constants, params):
+def _seam_candidate(base, deck, members, keys):
+    """A periodic wall traverses one rail twice between disjoint closed rims."""
+    from collections import Counter, defaultdict
+    from .sweep_hints import _ring
+
+    repeated = [key for key, count in Counter(keys).items() if count > 1]
+    if (len(members) != 1 or len(repeated) != 1 or keys.count(repeated[0]) != 2
+            or any(kind != "CONS" for kind, _ in keys)):
+        return None
+    seam = repeated[0][1]
+    edges = _collect(base, deck, next(iter(members.values())), "CONS")
+    if set(edges) != {i for _, i in keys}:
+        return None
+    owners = _entities(base, deck, base.GetFacesOfCons(edges[seam]), "FACE", "GetFacesOfCons")
+    if owners.keys() != members.keys():
+        return None
+    ends = {i: set(_collect(base, deck, e, "HOT POINT")) for i, e in edges.items()}
+    rail = ends.pop(seam)
+    if len(rail) != 2:
+        return None
+    incident = defaultdict(set)
+    for i, points in ends.items():
+        for point in points:
+            incident[point].add(i)
+    rims = []
+    for point in sorted(rail):
+        pending = set(incident[point])
+        rim = set()
+        while pending:
+            i = pending.pop()
+            rim.add(i)
+            for vertex in ends[i]:
+                pending.update(incident[vertex] - rim)
+        if not _ring(rim, ends):
+            return None
+        rims.append(rim)
+    if rims[0] & rims[1] or rims[0] | rims[1] != set(ends):
+        return None
+    return {"cons_id": seam, "rim_cons_ids": [sorted(rim) for rim in rims]}
+
+
+def capture(state, base, mesh, constants, params, *, allow_seam_read=False):
     """Read root macros, their one-hop CONS neighbors, FE nodes and volume membership."""
     state.assert_main()
     clean = normalize(params)
@@ -132,14 +173,24 @@ def capture(state, base, mesh, constants, params):
                 raise RuntimeError("Macro perimeters are unavailable")
             refs = [catalog._entity_reference(base, deck, entity) for entity in raw]
             keys = [(ref["type"], ref["id"]) for ref in refs]
-            if len(keys) != len(set(keys)) or len(keys) > _LIMITS["CONS"]:
-                raise ValueError("Macro perimeters are duplicate or exceed the budget")
+            if len(keys) > _LIMITS["CONS"]:
+                raise ValueError(f"Macro {ident} has {len(keys)} perimeters, limit {_LIMITS['CONS']}")
+            seam = None
+            if len(keys) != len(set(keys)):
+                if allow_seam_read:
+                    seam = _seam_candidate(base, deck, members, keys)
+            if len(keys) != len(set(keys)) and seam is None:
+                from collections import Counter
+                repeated = [key for key, count in Counter(keys).items() if count > 1]
+                raise ValueError(f"Macro {ident} has duplicate native perimeter references: {repeated[:8]}")
             for entity, ref in zip(raw, refs):
                 if ref["type"] not in {"CONS", "FE PERIMETER"}:
                     raise NotImplementedError("unsupported native Macro perimeter type: " + ref["type"])
                 perimeters[(ref["type"], ref["id"])] = entity
             macros[ident] = {"macro_id": ident, "face_ids": sorted(members),
                              "shell_ids": sorted(attached), "perimeters": sorted(refs, key=lambda r: (r["type"], r["id"]))}
+            if seam is not None:
+                macros[ident]["possible_periodic_seam"] = seam
             faces.update(members)
             shells.update(attached)
         if face._id not in macros[ident]["face_ids"]:
@@ -301,6 +352,9 @@ def capture(state, base, mesh, constants, params):
             "freeze_targets": {"FACE": target_faces, "CONS": [],
                                "SHELL": clean["entity_ids"] if kind == "SHELL" else [],
                                "SOLID": clean["entity_ids"] if kind == "SOLID" else []}}
+    seams = [mid for mid, row in macros.items() if "possible_periodic_seam" in row]
+    if seams:
+        body.update(periodic_review_macro_ids=sorted(seams), usable_for_mutation=False)
     _derive_protection(body)
     if native._context_for_preview(state, deck) != context:
         raise RuntimeError("model or target changed during relationship readback")
@@ -525,21 +579,40 @@ def freeze(state, base, mesh, constants, params):
 
 
 def validate_report(state, base, mesh, constants, deck, result):
-    current = capture(state, base, mesh, constants, result["selection"])
+    current = capture(state, base, mesh, constants, result["selection"], allow_seam_read=True)
     if deck != result["selection"]["deck"] or current["scope_sha256"] != result.get("scope_sha256"):
         raise ValueError("mesh scope evidence is stale")
+
+
+def _locate(state, base, mesh, constants, params):
+    from . import visibility
+    inspection._params(params, _REQUEST + ("expected_scope_sha256",))
+    selection = normalize({key: params[key] for key in _REQUEST})
+    if selection["entity_type"] not in ("FACE", "SHELL"):
+        raise ValueError("Only explicit FACE or SHELL scopes can be displayed")
+    deck = selection["deck"]
+    validate_report(state, base, mesh, constants, deck, {
+        "selection": selection, "scope_sha256": params["expected_scope_sha256"]})
+    snapshot = visibility.snapshot_base(base, deck, {"deck": deck})
+    return visibility.execute_base(base, deck, {
+        **selection, "action": "show_only", "apply_on_contents": False,
+        "expected_visible": snapshot["visible_ids"]})
 
 
 def execute(state, tool, params):
     state.assert_main()
     from ansa import base, mesh, constants
+    if tool == "panel_scope_locate":
+        return _locate(state, base, mesh, constants, params)
     if tool == "mesh_scope_read":
-        result = capture(state, base, mesh, constants, params)
+        result = capture(state, base, mesh, constants, params, allow_seam_read=True)
         if len(evidence._encoded(result)) <= 192 * 1024:
             return result
         descriptor = evidence.store_report(state, params["deck"], tool, result)
         descriptor.update(read_only=True, scope_sha256=result["scope_sha256"], selection=result["selection"],
                           freeze_targets=result["freeze_targets"], freeze_effects=result["freeze_effects"])
+        if "periodic_review_macro_ids" in result:
+            descriptor["periodic_review_macro_ids"] = result["periodic_review_macro_ids"]
         return descriptor
     if tool != "mesh_freeze":
         raise ValueError("unsupported mesh scope operation")

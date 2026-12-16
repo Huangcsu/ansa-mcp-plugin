@@ -16,6 +16,12 @@
 
 拒绝隐式`all/visible`、布尔或重复ID和额外参数。不以取消门禁代替其他deck适配。
 
+## 周期缝的只读证据
+
+单 FACE Macro 仅一条 CONS 出现两次时，读取器检查原生 FACE 归属、边界集合与 HOT POINT 连接。只有该边独属当前面，且其两端分别连接两个互不相交的闭环时，才保留两次原始引用，并在 Macro 上返回 `possible_periodic_seam`。单顶点闭边也可以组成一个环。该结果只说明拓扑符合周期缝特征，不能证明曲面是圆柱。
+
+`periodic_review_macro_ids` 列出需复核的 Macro，`usable_for_mutation=false`。其他异常重复仍会报错。原有冻结、分段编辑和重铺路径仍按严格规则重新取证；不能将只读回执当作修改授权，不自动去重或删除缝边。
+
 ## 关联回读
 
 结果包含`selection/context/scope_sha256/summary`及以下关系；未网格Macro也可读取，不通过`CONS → GRID`查询实例化种子。

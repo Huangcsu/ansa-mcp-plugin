@@ -121,7 +121,7 @@ def register(server, original_submit, submit_short_read):
                         expected_model: ExpectedModel, face_ids: FaceIds,
                         deck: int | None = None,
                         ttl_seconds: TTL = 300) -> Annotated[CallToolResult, ToolResult]:
-        """Read FACE macro membership and SHELL conditions for mapping or remeshing."""
+        """只读检查 FACE 所属 Macro 和已有 SHELL，取得映射初划或重划所需的 faces 条件。"""
         return submit("mesh_faces", {"face_ids": face_ids, "deck": deck}, operation_id,
                       expected_target, expected_model, ttl_seconds)
 
@@ -139,11 +139,11 @@ def register(server, original_submit, submit_short_read):
         backup_path: BackupPath | None = None,
         ttl_seconds: TTL = 300,
     ) -> Annotated[CallToolResult, ToolResult]:
-        """Remesh explicit FACE macros that already have first-order shells with two guarded modes.
+        """已有一阶壳网格重划。改尺寸用 remesh_by_length，保留周界用 remesh_existing。
 
         Read complete conditions using ansa_mesh_faces. For initial whole-Part
-        surface meshing, call ansa_batchmesh_shell(action="plan"/"apply"). Use the
-        segmented ansa_batchmesh_* entries for an existing Session or custom rules.
+        surface meshing, call ansa_batchmesh_shell(action="plan"/"apply"). Use
+        ansa_batchmesh_run for an existing Session or ansa_batchmesh_session for its rules.
 
         remesh_existing preserves native perimeters on 1..4 planar single-FACE
         macros. Supply the complete remesh object, fresh scope and seed hashes,
@@ -153,7 +153,9 @@ def register(server, original_submit, submit_short_read):
         including on curved macros. Include all faces sharing the selected CONS
         and supply target_length, element_type and a new absolute .ansa backup_path.
 
-        Accepts saved NASTRAN, ABAQUS and LS-DYNA millimeter models.
+        remesh_existing accepts saved NASTRAN, ABAQUS and LS-DYNA millimeter
+        models. remesh_by_length also accepts ANSYS and OPTISTRUCT, plus NX
+        Nastran with a verified model lifetime supporting length remesh.
         """
         face_conditions = [face.model_dump(mode="json") for face in faces]
         if any(not face.expected_shell_ids for face in faces):

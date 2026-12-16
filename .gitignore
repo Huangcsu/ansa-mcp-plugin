@@ -3,6 +3,10 @@
 # 个人智能体配置与开发辅助资料保留在本机。
 /.agents/
 AGENTS.md
+# 本机 MCP 客户端配置和 ANSA 开发连接配置。
+/.codex/config.toml
+/.mcp.json
+development.json
 runtime/
 __pycache__/
 *.py[cod]
@@ -12,6 +16,7 @@ dist/
 /PLAN.md
 /internal/
 /research/
+/ANSA_MCP_复杂几何网格智能划分方案.md
 # 已由当前模拟入口替代的历史探针保留在本机。
 /tests/integration/simulated_bridge.py
 *.egg-info/

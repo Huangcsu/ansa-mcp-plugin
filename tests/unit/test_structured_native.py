@@ -728,6 +728,39 @@ class StructuredNativeChecks(unittest.TestCase):
                 self.assertEqual(auxiliary["native_auxiliary_properties"], [13])
                 self.assertEqual(auxiliary["native_auxiliary_materials"], [2])
 
+    def test_sweep_group_requires_consistent_mass_and_centroid_and_preserves_definition(self):
+        def fields(mass, z):
+            return {"Mass": mass, "COG x": 0., "COG y": 0., "COG z": z}
+        group, part, solid = ("ANSAGROUP", 1), ("ANSAPART", 2), ("SOLID", 3)
+        def scope(mass, z):
+            return {group: {"fields": dict(fields(mass,z), Name="Body", Hierarchy="", Ixx=mass)},
+                    part: {"fields": dict(fields(mass,z), Hierarchy="Body/")}}
+        before, after = scope(1.,0.), scope(2.,1.)
+        after[solid] = {"part_id":2}
+        from unittest.mock import patch
+        def check():
+            return structured_native._sweep_group_rollup(before, after, group, {solid}, "SOLID")
+        self.assertTrue(check())
+        for field, value in (("Mass",3.), ("COG z",2.), ("Name","Other")):
+            with patch.dict(after[group]["fields"], {field:value}):
+                self.assertFalse(check())
+
+    def test_existing_extruded_volume_roundoff_preserves_members_and_definition(self):
+        old = {"entities": [{"entity": {"type": "VOLUME", "id": 4}, "solid_ids": [8],
+                "fields": {"Volume": 32639.999999999956, "Mass": 0.00025459199999999967,
+                           "PID": 2, "Type": "Extrude"}}]}
+        new = copy.deepcopy(old)
+        row = new["entities"][0]
+        row["fields"].update(Volume=32640.00000000003, Mass=0.00025459200000000026)
+        diff = lambda: structured_native._sweep_scope_diff(old, new, {"deck": 1})
+        self.assertTrue(diff()["scope_verified"])
+        self.assertEqual(diff()["recalculated_volume_ids"], [4])
+        for field, value in (("Volume", 32640.1), ("PID", 3), ("Mass", 0.0)):
+            with patch.dict(row["fields"], {field: value}):
+                self.assertFalse(diff()["scope_verified"])
+        row["solid_ids"] = [9]
+        self.assertFalse(diff()["scope_verified"])
+
     def test_sweep_diff_allows_only_evidenced_face_volume_count_increment(self):
         def row(kind, eid, fields, **extra):
             return {"entity":{"type":kind,"id":eid},"fields":fields,**extra}

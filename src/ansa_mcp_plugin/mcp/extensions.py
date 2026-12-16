@@ -70,7 +70,7 @@ def register(server, service, submit, submit_short_read):
                          pattern: str, match: Literal["regex", "exact", "substring", "substring_ignorecase"] = "substring_ignorecase",
                          deck: int | None = None, offset: Annotated[int, Field(ge=0)] = 0, limit: PageSize = 100,
                          ttl_seconds: TTL = 300) -> Annotated[CallToolResult, ToolResult]:
-        """Find entities by name within a bounded result page."""
+        """按名称查实体 ID，分页返回。重名时核对类型和归属后再选定操作范围。"""
         return submit("entity_find", {"pattern": pattern, "match": match, "deck": deck, "offset": offset, "limit": limit}, operation_id, expected_target, expected_model, ttl_seconds)
 
     @server.tool(structured_output=True)
@@ -114,9 +114,14 @@ def register(server, service, submit, submit_short_read):
     @server.tool(structured_output=True)
     def ansa_model_open(operation_id: OperationId, expected_target: ExpectedTarget, expected_model: ExpectedModel,
                         path: str, preservation: Literal["backup", "discard"] = "backup", backup_path: str | None = None,
-                        ttl_seconds: TTL = 300) -> Annotated[CallToolResult, ToolResult]:
+                        ttl_seconds: TTL = 300,
+                        expected_source_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")] | None = None
+                        ) -> Annotated[CallToolResult, ToolResult]:
         """Open an existing .ansa file after preserving the current model; always reacquire model_after."""
-        return submit("model_open", {"path": path, "preservation": preservation, "backup_path": backup_path}, operation_id, expected_target, expected_model, ttl_seconds)
+        params = {"path": path, "preservation": preservation, "backup_path": backup_path}
+        if expected_source_sha256 is not None:
+            params["expected_source_sha256"] = expected_source_sha256
+        return submit("model_open", params, operation_id, expected_target, expected_model, ttl_seconds)
 
     @server.tool(structured_output=True)
     def ansa_script_validate(operation_id: OperationId, expected_target: ExpectedTarget, expected_model: ExpectedModel,
@@ -131,7 +136,10 @@ def register(server, service, submit, submit_short_read):
                             function_name: Annotated[str, Field(strict=True, min_length=1, max_length=128)] | None = None,
                             allow_model_change: Annotated[bool, Field(strict=True)] = False,
                             ttl_seconds: TTL = 300) -> Annotated[CallToolResult, ToolResult]:
-        """Execute Python as a write task, optionally calling one synchronous no-argument global entrypoint. RESULT overrides its JSON return; top-level effects can precede call failures."""
+        """专用工具无法覆盖时执行 Python 脚本，按写任务处理。调用前用 ansa_api_reference 核对接口。
+        Optionally call one synchronous no-argument global entrypoint. RESULT overrides its JSON return;
+        top-level effects can precede call failures.
+        """
         return submit("script_execute", {"script": script, "validate": validate, "function_name": function_name,
                                           "allow_model_change": allow_model_change}, operation_id, expected_target, expected_model, ttl_seconds)
     _forbid_extra_arguments(server, "ansa_script_execute")
@@ -150,7 +158,8 @@ def register(server, service, submit, submit_short_read):
                                  action: Literal["geometry_inventory", "face_properties", "entity_metrics", "mass_properties", "surface_members", "mesh_quality", "geometry_check", "entity_visibility", "visibility_snapshot"],
                                  deck: Annotated[int, Field(strict=True)], options: dict[str, Any] | None = None,
                                  ttl_seconds: TTL = 300) -> Annotated[CallToolResult, ToolResult]:
-        """Queue bounded inspection or a display change; options are checked for each action and no auto_fix is accepted.
+        """几何统计用 geometry_inventory，面面积、中心和方向用 face_properties，单实体测量用 entity_metrics。
+        entity_visibility 会修改显示，先用 visibility_snapshot 回读范围。各 action 单独校验 options，禁止 auto_fix。
 
         face_properties requires face_ids (1-100). Optional include_geometry is a strict bool (default False);
         True adds native FACE orientation, unit_normal, six-coordinate bounds and completeness flags.

@@ -127,6 +127,49 @@ class MeshScopeTests(unittest.TestCase):
                 patch.object(scope.native, "_verify_backup", side_effect=backup or (lambda *_: {"verified": True})):
             return scope.freeze(self.state, self.base, self.base, self.constants, args)
 
+    def test_panel_location_uses_only_original_roots_and_rechecks_digest(self):
+        from ansa_mcp_bridge.operations import visibility
+        from ansa_mcp_plugin.backend.panel_tasks import locate_params
+        record = {"task": {"tool": "mesh_scope_read", "params": self.args},
+                  "state": "succeeded", "result": self.capture()}
+        params = locate_params(record)
+        visible = {"FACE": [1, 2], "SHELL": []}
+        with patch.object(visibility, "snapshot_base", return_value={"visible_ids": visible}), \
+                patch.object(visibility, "execute_base") as display:
+            scope._locate(self.state, self.base, self.base, self.constants, params)
+            display.assert_called_once_with(self.base, 1, {
+                **self.args, "expected_visible": visible, "apply_on_contents": False, "action": "show_only"})
+            with self.assertRaisesRegex(ValueError, "stale"):
+                scope._locate(self.state, self.base, self.base, self.constants, {**params, "entity_ids": [2]})
+            self.assertEqual(display.call_count, 1)
+
+    def test_periodic_read_preserves_both_uses_but_write_capture_stays_strict(self):
+        model = self.base
+        model.face_cons[1] = [1, 2, 4]
+        model.face_cons[3] = [15]
+        ends = {1: [31], 2: [32], 4: [31, 32]}
+        for i in (31, 32):
+            model.add("HOT POINT", i, ID=i)
+        collect = model.CollectEntities
+        perimeters = model.PerimetersOfMacro
+
+        def membership(deck, owner, kind, **kwargs):
+            if kind == "HOT POINT":
+                return [model.entities[(kind, i)] for i in ends[owner._id]]
+            return collect(deck, owner, kind, **kwargs)
+
+        model.CollectEntities = membership
+        model.PerimetersOfMacro = lambda macros: perimeters(macros) + [model.entities["CONS", 4]]
+        with self.assertRaisesRegex(ValueError, "duplicate native perimeter"):
+            self.capture()
+        result = scope.capture(self.state, model, model, self.constants, self.args, allow_seam_read=True)
+        self.assertEqual(result["periodic_review_macro_ids"], [1])
+        self.assertFalse(result["usable_for_mutation"])
+        self.assertEqual([r["id"] for r in result["macros"][0]["perimeters"]], [1, 2, 4, 4])
+        ends[4] = [31]
+        with self.assertRaisesRegex(ValueError, "duplicate native perimeter"):
+            scope.capture(self.state, model, model, self.constants, self.args, allow_seam_read=True)
+
     def test_relationships_share_cons_without_recursive_geometry_flood_or_seed_materialization(self):
         before = copy.deepcopy([e.fields for e in self.base.entities.values()])
         result = self.capture()

@@ -1,7 +1,9 @@
 """One control or durably claimed model task per owning-thread timer tick."""
 
 import queue
+import time
 from ansa_mcp_shared.operations import MODEL_CHANGE_TOOLS
+from ansa_mcp_shared.progress import mark
 
 
 class MainThreadExecutor:
@@ -12,6 +14,7 @@ class MainThreadExecutor:
         self.ticks = 0
         self.shutdown = False
         self._in_tick = False
+        self._exit_request = None
 
     def submit(self, kind, fields, done):
         if self.shutdown:
@@ -36,16 +39,40 @@ class MainThreadExecutor:
         finally:
             self._in_tick = False
 
+    def _finish_exit(self):
+        task, deadline = self._exit_request
+        try:
+            record = self.state.journal.get(task["task_id"])
+            if time.monotonic() > deadline or not record or record["state"] != "succeeded":
+                raise RuntimeError("Native exit expired or unconfirmed")
+            if not record["acked"]:
+                return
+            self._exit_request = None
+            self.state.validate_task(task)
+            if self.state.journal.busy() or self.state.journal.blocked:
+                raise RuntimeError("Pending tasks prevent exit")
+            from .operations.model_files import quit_owned_instance
+            quit_owned_instance(self.state, task)
+        except Exception as exc:
+            self.state.last_error = f"Native exit stopped: {exc}"
+            self.state.exit_pending = False
+            self._exit_request = None
+
     def _tick_once(self):
         if self.shutdown:
             return
         self.ticks += 1
+        if self._exit_request is not None:
+            self._finish_exit()
+            if self._exit_request is None:
+                return
         # 面板刷新由面板窗口自己的 BCTimer 负责：这个 tick 运行在 ctypes Win32
         # 定时器回调里，没有 GUI 窗口上下文，触碰控件句柄会被 ANSA 拒绝。
         try:
             kind, fields, done = self.pending.get_nowait()
         except queue.Empty:
-            self._task_tick()
+            if self._exit_request is None:
+                self._task_tick()
             return
         try:
             if kind == "panel_show":
@@ -118,12 +145,14 @@ class MainThreadExecutor:
             from .operations import execute
             result = None
             error = None
+            self.state.task_progress = (task["task_id"], "execute", time.time_ns() // 1_000_000)
             try:
                 witness_id = None
                 if task["tool"] == "grid_delete" and self.state._witness is not None:
                     from ansa import base
                     witness_id = base.GetEntityCardValues(task["params"]["deck"], self.state._witness, ("__id__",))["__id__"]
                 result = execute(self.state, task["tool"], task["params"])
+                mark(self.state, "verify_model")
                 if result.get("ok") is False:
                     raise RuntimeError(str(result.get("error") or "ANSA rejected the operation"))
                 model_after = self.state.probe()["model"]
@@ -148,8 +177,13 @@ class MainThreadExecutor:
                     result["model_after"] = None
                     result["model_probe_error"] = str(probe_error)
                 error = str(exc)
+            finally:
+                self.state.task_progress = None
             try:
                 journal.finish(task["task_id"], result=result, error=error)
+                if task["tool"] == "instance_exit" and error is None:
+                    self.state.exit_pending = True
+                    self._exit_request = (task, time.monotonic() + 10)
             except (TypeError, ValueError) as serialization_error:
                 # finish validates JSON before changing the row. A completed
                 # native call must not remain falsely running because a tool

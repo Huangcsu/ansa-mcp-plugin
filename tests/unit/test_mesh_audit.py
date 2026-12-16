@@ -128,6 +128,21 @@ class MeshAuditTests(unittest.TestCase):
         self.assertTrue(result["sections"]["expected_boundary"]["unexpected_facets"])
         self.assertIn("boundary_set_mismatch", {item["code"] for item in result["diagnostics"]})
 
+    def test_native_interface_crack_identifies_both_owners(self):
+        from ansa_mcp_bridge.operations import block_coordination as bc
+        report = {"volumes": [dict(volume_id=i, face_ids=[3,i], caps_match_complete_boundary=True,
+                                   face_mesh_membership_complete=True) for i in (1,2)],
+                  "face_membership": [dict(face_id=i, shells=[{"nodes": f} for f in facets])
+                                      for i, facets in enumerate((TWO_HEX_BOUNDARY[:5], TWO_HEX_BOUNDARY[5:],
+                                                                 [[2,3,7,6]]), 1)]}
+        boundary, interfaces = bc.expected_skin(report)
+        snapshot = _two_hex_snapshot(cracked=True, second_block="VOLUME:2")
+        snapshot["elements"][0]["block_id"] = "VOLUME:1"
+        result = mesh_audit.audit_snapshot(snapshot, interfaces=interfaces, expected_boundary=boundary)
+        bc._summarize(result, interfaces)
+        self.assertEqual(result["summary"]["interface_status"], "fail")
+        self.assertEqual(result["summary"]["inspect_volume_ids"], [1,2])
+
     def test_unknown_interface_side_owner_is_incomplete(self):
         result = mesh_audit.audit_snapshot(
             _two_hex_snapshot(second_block=None),

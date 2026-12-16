@@ -1,18 +1,18 @@
 # 根据 2026-12-03 i10o_simp 真机记录回填的交接样例。
-# 所有 runtime/ 路径相对于项目根目录。历史实体 ID 需在当前模型重新解析。
+# <i10-evidence-dir> 使用原任务取证目录。样例中的历史实体 ID 需按当前模型重新解析。
 schema_version: 1
 group_id: i10-bore-upper-v3-v4
 stage: fill
 plan_revision: 1
 baseline:
-  model_file: runtime/verification/i10o-weknora-20261203-01a239ee/i10o_simp-opt-surface.ansa
+  model_file: <i10-evidence-dir>/i10o_simp-opt-surface.ansa
   sha256: bf59e8589c1c8a7b357124f0a15336e78230094ea19e8b7eaa5412ac1f06a773
   description: 面网格和端盖已准备并保存的输入检查点。历史填充使用同一会话中已准备的活动模型。
 requires:
   - stage: surface
     state: prepared
     interfaces: [F47, F52, F61, F65, F78, F83]
-    evidence: runtime/verification/i10o-weknora-20261203-01a239ee/opt-native-surface-result.json
+    evidence: <i10-evidence-dir>/opt-native-surface-result.json
     verify: 回读六张面的边链和实网格、30 个块的端盖组与原生状态，填充前再次比对全部种子。
 scope:
   geometry: i10o_simp 上部孔座，核对 V3、V4 及六张共享面。
@@ -23,7 +23,7 @@ scope:
     - 保护 FACE 27、30、122、125 的既有三角端盖网格。
     - 填充过程中保持全部面网格连接、节点和端盖分组，结束后恢复临时壳网格冻结状态。
   rework_if_needed: 若固定公共面与映射方向或分段冲突，回到端盖和源面设计，明确需要联合返工的邻块后再试。
-  scope_evidence: runtime/verification/i10o-weknora-20261203-01a239ee/opt-native-plan.json
+  scope_evidence: <i10-evidence-dir>/opt-native-plan.json
 blocks:
   - block_id: bore-upper-V3
     historical_volume_id: 3

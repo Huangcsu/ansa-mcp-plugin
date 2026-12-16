@@ -4,11 +4,11 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ansa-mcp-plugin"
-version = "0.2.0"
+version = "0.3.1"
 description = "ANSA MCP bridge with durable tasks, controlled model operations and a native panel"
 readme = "README.md"
 authors = [{ name = "Huangcsu" }]
-license = "MIT"
+license = "Apache-2.0"
 license-files = ["LICENSE"]
 requires-python = ">=3.12"
 dependencies = ["mcp>=1.30,<2", "pydantic>=2.11,<3"]

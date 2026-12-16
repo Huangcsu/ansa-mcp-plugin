@@ -21,6 +21,16 @@ def fixture():
 
 
 class BatchTests(unittest.TestCase):
+    def test_mixed_macro_and_free_shell_group_is_blocked(self):
+        base, constants, blocks = fixture()
+        face = base.add("FACE", 7)
+        mesh = SimpleNamespace(GetShellMacro=lambda shells: [face] if shells[0]._id == 10 else 0)
+        with patch.object(batch.map_block_inspection, "property_preflight"):
+            result = batch.prepare(base, constants, 1, blocks, mesh=mesh)
+        self.assertEqual(result["status"], "blocked")
+        self.assertIn("Mixed sweep source", result["issues"][0]["error"])
+        self.assertNotIn("sweep_params", result["groups"][0])
+
     def test_shared_edge_coalesces_with_one_capture_and_fresh_hash_compatible_with_write(self):
         base,constants,blocks=fixture()
         with patch.object(native,"capture_source",wraps=native.capture_source) as capture, \

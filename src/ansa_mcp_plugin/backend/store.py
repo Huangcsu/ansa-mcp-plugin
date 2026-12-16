@@ -21,6 +21,10 @@ class BindingStore:
                 source_instance TEXT, target_instance TEXT, generation INTEGER,
                 state TEXT NOT NULL, detail TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS hex_workflow_targets (
+                instance_id TEXT NOT NULL, session_id TEXT NOT NULL,
+                PRIMARY KEY (instance_id, session_id)
+            );
         """)
         columns = {row[1] for row in self.db.execute("PRAGMA table_info(binding)")}
         for name, kind in (("pid", "INTEGER"), ("process_start", "TEXT")):
@@ -42,6 +46,19 @@ class BindingStore:
 
     def close(self):
         self.db.close()
+
+    def hex_workflow_enabled(self, key):
+        return self.db.execute(
+            "SELECT 1 FROM hex_workflow_targets WHERE instance_id=? AND session_id=?", key
+        ).fetchone() is not None
+
+    def set_hex_workflow(self, key, enabled):
+        with self.db:
+            if enabled:
+                self.db.execute("INSERT OR IGNORE INTO hex_workflow_targets VALUES (?, ?)", key)
+            else:
+                self.db.execute(
+                    "DELETE FROM hex_workflow_targets WHERE instance_id=? AND session_id=?", key)
 
     def audit_failure(self, target_instance, detail):
         old = self.current()

@@ -27,7 +27,7 @@ def _bounded_operation_result(state, deck, result):
     for key in ('ok', 'mode', 'scope_verified', 'api_called', 'possible_effects', 'recovery_required',
                 'error', 'observation_error', 'new_solid_ids', 'new_grid_ids', 'new_node_ids',
                 'node_type', 'created_shell_ids', 'removed_solid_ids', 'removed_node_ids',
-                'new_volume_ids', 'filled_volume_id', 'filled_volume_ids', 'all_blocks_filled',
+                'new_volume_ids', 'recalculated_volume_ids', 'filled_volume_id', 'filled_volume_ids', 'all_blocks_filled',
                 'solid_mesh_generated', 'solid_count', 'solid_type_counts', 'continuous_export_domain_verified',
                 'exact_native_CAD_equivalence_proven', 'continuous_CAD_coverage_proven', 'project_quality_acceptance',
                 'provenance_mapping_complete', 'provenance_stage',
@@ -302,6 +302,13 @@ def execute(state, tool, params):
     state.assert_main()
     from ansa import base, constants
     deck = catalog._deck(base, params)
+    if tool == "mesh_interface_faces":
+        from ansa import mesh
+        from . import interface_faces
+        return interface_faces.inspect(state, base, mesh, deck, params)
+    if tool in {"mesh_solid_property_plan", "mesh_solid_property_apply"}:
+        from . import solid_property
+        return solid_property.execute(state, base, constants, params, tool == "mesh_solid_property_apply")
     if tool == "mesh_evidence_page":
         inspection._params(params, ("deck", "report_id", "section", "offset", "limit"))
         from . import cons_seed, cad_map
@@ -420,9 +427,10 @@ def execute(state, tool, params):
         result["plan_sha256"]=_digest(params["plan"])
         return structured_evidence.store_report(state,deck,tool,result)
     if tool == "mesh_sweep_prepare":
+        from ansa import mesh
         from .structured_batch import prepare
         inspection._params(params,("deck","blocks","max_penta_fraction"))
-        result=prepare(base,constants,deck,params["blocks"],max_penta_fraction=params["max_penta_fraction"])
+        result=prepare(base,constants,deck,params["blocks"],max_penta_fraction=params["max_penta_fraction"],mesh=mesh)
         return structured_evidence.store_report(state,deck,tool,result)
     if tool == "mesh_block_plan":
         from .mesh_planning import plan_blocks
@@ -464,10 +472,23 @@ def execute(state, tool, params):
                       source_snapshot_sha256=source_snapshot["snapshot_sha256"], input_origin="ANSA_main_thread")
         return structured_evidence.store_report(state, deck, tool, result)
     if tool == "mesh_interface_audit":
+        if "volume_ids" in params:
+            from ansa import mesh
+            from . import block_coordination
+            inspection._params(params, ("deck", "volume_ids", "expected_components"))
+            result = block_coordination.audit_volumes(state, base, mesh, constants, deck,
+                                                      params["volume_ids"], params["expected_components"])
+            return structured_evidence.store_report(state, deck, tool, result)
         from .mesh_audit import audit_snapshot, _combine
         inspection._params(params, ("deck", "entity_ids", "interfaces", "protected_cylinders",
                                     "expected_boundary", "expected_components"), ("cad_boundary",))
         snapshot = structured_native.capture_mesh(base, constants, deck, params["entity_ids"], allow_structured_decks=True)
+        if params["interfaces"] and snapshot["ownership"]["complete"]:
+            available = {row["block_id"] for row in snapshot["elements"]}
+            for group in params["interfaces"]:
+                if not set(group["blocks"]) <= available:
+                    raise ValueError("interfaces.blocks requires native VOLUME:<id> owners from the "
+                                     f"selected solids. Available: {sorted(available)}")
         boundary, cylinders, cad = params["expected_boundary"], params["protected_cylinders"], None
         audit_input = snapshot
         if params.get("cad_boundary") is not None:

@@ -18,7 +18,7 @@ from pathlib import Path, PurePosixPath
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 PROJECT_NAME = "ansa-mcp-plugin"
-EXPECTED_VERSION = "0.2.0"
+EXPECTED_VERSION = "0.3.1"
 DEFAULT_OUTPUT_RELATIVE = Path("dist") / f"v{EXPECTED_VERSION}"
 DEFAULT_OUTPUT_DIR = PROJECT_ROOT / DEFAULT_OUTPUT_RELATIVE
 PACKAGE_ROOTS = frozenset({"ansa_mcp_plugin", "ansa_mcp_shared"})

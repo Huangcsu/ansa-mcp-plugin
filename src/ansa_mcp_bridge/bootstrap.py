@@ -18,7 +18,7 @@ from ansa_mcp_shared.security import verify_runtime
 
 
 class Bridge:
-    def __init__(self, runtime_home):
+    def __init__(self, runtime_home, *, interactive=False):
         if threading.current_thread() is not threading.main_thread():
             raise RuntimeError("Start the bridge on ANSA's main thread")
         old_plugin = sys.modules.get("ansa_mcp_sum.plugin")
@@ -43,6 +43,7 @@ class Bridge:
         self._panel_close_context = None
         try:
             self.state = BridgeState(self.runtime_home)
+            self.state.interactive = interactive
             self.state.journal = Journal(self.state.session_dir, self.state.identity())
             self.executor = MainThreadExecutor(self.state, modal_guard=foreground_modal_busy)
             self.timer = MainThreadTimer(self.executor.tick)
@@ -325,7 +326,7 @@ class Bridge:
             raise first
 
 
-def start(runtime_home=None, show=True):
+def start(runtime_home=None, show=True, *, interactive=False):
     existing = getattr(builtins, "_ansa_mcp_plugin_bridge", None)
     if existing is not None and getattr(existing, "_panel_close_retry_required", False):
         raise RuntimeError("A prior ANSA panel is not confirmed closed; call its close() to retry before starting a bridge")
@@ -340,7 +341,7 @@ def start(runtime_home=None, show=True):
         if show:
             existing.show_panel()
         return existing
-    bridge = Bridge(home)
+    bridge = Bridge(home, interactive=interactive) if interactive else Bridge(home)
     builtins._ansa_mcp_plugin_bridge = bridge
     if show:
         bridge.show_panel()

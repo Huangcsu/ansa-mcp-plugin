@@ -35,7 +35,12 @@ EXPECTED_TOOLS = frozenset({
     "ansa_model_features_list",
     "ansa_model_features_recognize",
     "ansa_connection_status",
+    "ansa_target_select",
+    "ansa_instance_launch",
+    "ansa_instance_exit",
     "ansa_model_snapshot",
+    "ansa_view_capture",
+    "ansa_hex_workflow",
     "ansa_grid_create",
     "ansa_grid_read",
     "ansa_grid_update",
@@ -119,6 +124,13 @@ EXPECTED_TOOLS = frozenset({
     "ansa_mesh_quality_page",
     "ansa_mesh_quality_locate",
     "ansa_mesh_quality_repair",
+    "ansa_geometry_remove_double",
+    "ansa_mesh_circular",
+    "ansa_read_batch",
+    "ansa_mesh_solid_property",
+    "ansa_mesh_interface_faces",
+    "ansa_mesh_map_block_compound",
+    "ansa_mesh_regions",
 })
 TERMINAL_TASK_STATES = frozenset({"succeeded", "failed", "cancelled", "expired", "unknown"})
 PANEL_WAIT_SECONDS = 900

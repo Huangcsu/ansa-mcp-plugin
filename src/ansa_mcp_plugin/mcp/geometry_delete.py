@@ -33,6 +33,14 @@ def register(server, submit):
     def ansa_geometry_delete(operation_id: OperationId, expected_target: ExpectedTarget,
                              expected_model: ExpectedModel, deck: Deck, faces: FaceConditions,
                              ttl_seconds: TTL = 300) -> Annotated[CallToolResult, ToolResult]:
-        """Delete 1-100 explicitly supplied isolated, unfrozen, unmeshed FACEs in NASTRAN, ABAQUS or LS-DYNA. Obtain fresh conditions with ansa_geometry_preview(include_delete_conditions=True). Uses force=False/compress=False and verifies outside FACEs, boundary CONS and protected native entities. Save a recoverable model copy before deletion. Inspect the original task after any failure."""
+        """Delete 1-100 explicitly supplied isolated, unfrozen, unmeshed FACEs.
+
+        Uses the active NASTRAN, ABAQUS, LS-DYNA, ANSYS or OPTISTRUCT deck
+        subject to model write authorization. Obtain fresh conditions with
+        ansa_geometry_preview(include_delete_conditions=True) and save a
+        recoverable model copy before deletion. Uses force=False/compress=False
+        and verifies outside FACEs, boundary CONS and protected native entities.
+        Inspect the original task after any failure.
+        """
         return submit("geometry_delete", {"deck": deck, "faces": [face.model_dump(mode="json") for face in faces]},
                       operation_id, expected_target, expected_model, ttl_seconds)

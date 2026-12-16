@@ -284,7 +284,7 @@ def _start_or_show():
         return existing
 
     bootstrap = importlib.import_module("ansa_mcp_bridge.bootstrap")
-    bridge = bootstrap.start(str(config["runtime_home"]), show=False)
+    bridge = bootstrap.start(str(config["runtime_home"]), show=False, interactive=True)
     bridge._native_panel_enabled = True
     native_panel = importlib.import_module("ansa_mcp_bridge.ui.native_panel")
     native_panel.show_panel(bridge)

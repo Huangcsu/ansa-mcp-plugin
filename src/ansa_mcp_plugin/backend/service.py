@@ -8,12 +8,16 @@ import threading
 import time
 import uuid
 
-from ansa_mcp_shared.identity import process_start_filetime, same_process_alive
+from ansa_mcp_shared.identity import same_process_alive
+from ansa_mcp_shared import COMPONENT_REVISION
 
 from .connection import BridgeConnection
+from .panel_tasks import panel_task, locate_params
+from .instances import launch, launch_status, selection_key
 from .lock import BackendLock
 from .security import ensure_private_directory, ensure_safe_parent, verify_private_path
 from .store import BindingStore
+from .tasks import executor_exited, historical_unknown
 from .memory import MemoryStore
 from .log_reader import TaskLogReader
 from .scheduler import TaskScheduler, ContextMismatchError
@@ -29,7 +33,7 @@ class Service(TaskScheduler):
         ensure_safe_parent(runtime_home)
         self.runtime_home = Path(runtime_home).resolve()
         ensure_private_directory(self.runtime_home)
-        for name in ("config", "instances"):
+        for name in ("config", "instances", "launches"):
             ensure_private_directory(self.runtime_home / name)
         for name in ("config/token.txt", "state.sqlite3", "state.sqlite3-wal", "state.sqlite3-shm", "backend.lock"):
             path = self.runtime_home / name
@@ -97,7 +101,8 @@ class Service(TaskScheduler):
                     continue
                 if data.get("host") != "127.0.0.1" or data.get("instance_id") != path.parent.name:
                     continue
-                if not (1 <= data["port"] <= 65535) or process_start_filetime(data["pid"]) != data["process_start"]:
+                # Windows can retain creation times for exited processes while handles remain open.
+                if not (1 <= data["port"] <= 65535) or not same_process_alive(data["pid"], data["process_start"]):
                     continue
                 registrations.append(data)
             except (OSError, ValueError, KeyError, TypeError):
@@ -105,7 +110,7 @@ class Service(TaskScheduler):
         return registrations
 
     def _discover_loop(self):
-        """认证连接在调度锁外完成；目标授权仍只响应面板请求。"""
+        """Connect outside the scheduler lock; auto-select only an unambiguous interactive GUI."""
         while not self._stop_scheduler.wait(.5):
             registrations = self.discover()
             self._prune_connection_state(registrations)
@@ -117,6 +122,54 @@ class Service(TaskScheduler):
                     # and backoff are not new failures and must not extend it.
                     if self.closed:
                         return
+
+            if len(registrations) == 1 and registrations[0].get("purpose") == "interactive":
+                try:
+                    self._auto_select(registrations[0])
+                except (LookupError, OSError, RuntimeError, ValueError) as exc:
+                    self.last_error = str(exc)
+
+    def _automatic_handoff_allowed(self, current):
+        if current is not None and not executor_exited(current):
+            return False
+        return all(historical_unknown(record) for record in self.tasks.pending())
+
+    def _auto_select(self, registration):
+        if os.environ.get("ANSA_MCP_AUTO_SELECT", "1") != "1":
+            return
+        with self._lock:
+            if self.closed or self.dispatch_blocked or not self._automatic_handoff_allowed(self.store.current()):
+                return
+            if self.discover() != [registration]:
+                return
+            self.bind(registration["instance_id"], automatic=True)
+            self.last_error = None
+
+    def target_select(self, instance_id, selection_token):
+        with self._lock:
+            status = self.status()
+            if status["recovery_required"] and not status["previous_target_exited"]:
+                raise ValueError("Recover the previous binding from the native panel before switching")
+            if self.dispatch_blocked or status["selection_token"] != selection_token:
+                raise ValueError("Selection expired or blocked; list ANSA instances again")
+            if not status["active_target"] and status["tasks"]:
+                raise ValueError("Reconcile original tasks before selecting a new instance")
+            candidate = next((row for row in status["instances"] if row["instance_id"] == instance_id), None)
+            if not candidate or not candidate.get("selectable"):
+                raise ValueError("Choose a ready interactive single-model instance")
+            if (status["active_target"] or {}).get("instance_id") == instance_id:
+                return status
+            self.bind(instance_id, selection=candidate)
+            self.last_error = None
+            return self.status()
+
+    def instance_launch(self, operation_id, query_only):
+        with self._lock:
+            if not query_only:
+                if self.closed or self.dispatch_blocked:
+                    raise RuntimeError("Backend unavailable for launch")
+                launch(self.runtime_home, operation_id)
+            return launch_status(self.runtime_home, operation_id, self.status()["instances"])
 
     def _connect(self, registration):
         instance_id = registration["instance_id"]
@@ -148,6 +201,8 @@ class Service(TaskScheduler):
                 registration, self.token, self._panel_bind, backend_id=self.backend_id,
                 connect_timeout=_CONNECTION_TIMEOUT, auth_timeout=_AUTHENTICATION_TIMEOUT, start_reader=False,
             )
+            connection.on_panel_action = self._panel_action
+            connection.on_hex_review = self._receive_hex_review
             with self._lock:
                 if self.closed:
                     raise RuntimeError("Backend is stopping")
@@ -249,13 +304,44 @@ class Service(TaskScheduler):
                     self.store.audit_failure(instance_id, str(exc))
                     self._notify_panels()
 
+    def _panel_action(self, connection, action, task_id):
+        # Only accept a reference. Rebuild the entire request from the durable report.
+        with self._lock:
+            current = self.store.current()
+            instance = connection.registration["instance_id"]
+            if (self.closed or self.connections.get(instance) is not connection or not current
+                    or current["state"] != "active" or current["backend_id"] != self.backend_id
+                    or any(current[k] != connection.registration[k]
+                           for k in ("instance_id", "session_id", "pid", "process_start"))):
+                return
+            target = {k: current[k] for k in ("backend_id", "generation", "instance_id", "session_id")}
+            try:
+                row = self.tasks.get(task_id=task_id)
+                if not row or row["task"]["target"] != target:
+                    raise ValueError("任务不属于此绑定")
+                if action == "query":
+                    state = self.query_task(task_id=task_id)["state"]
+                    message = "原任务状态 · " + state
+                elif action == "locate":
+                    params = locate_params(row)
+                    if not params or self.tasks.busy(instance, current["session_id"]):
+                        raise ValueError("报告不可定位或有未决操作")
+                    tool = "panel_scope_locate" if row["task"]["tool"] == "mesh_scope_read" else "quality_locate"
+                    self.submit_task(tool, params, "panel-locate-" + task_id,
+                                     target, row["task"]["model"])
+                    message = "定位请求已受理，请核对定位结果"
+                else:
+                    return
+            except Exception:
+                message = "请求未确认，请核对原任务、绑定和报告范围"
+            connection.panel_feedback = (task_id, message)
+            self._notify_panels()
+
     def _notify_panels(self):
         current = self.store.current()
         active = current if current and current["state"] == "active" and current["backend_id"] == self.backend_id else None
         try:
-            tasks = [{"task_id": r["task_id"], "operation_id": r["operation_id"], "state": r["state"],
-                      "tool": r["task"]["tool"], "cancel_pending": r["cancel_pending"], "target": r["task"]["target"]}
-                     for r in self.tasks.recent(30)]
+            tasks = [panel_task(r) for r in self.tasks.recent(30)]
         except Exception as exc:
             self.dispatch_blocked = True
             self.last_error = "Panel task history persistence failed: " + str(exc)
@@ -270,19 +356,48 @@ class Service(TaskScheduler):
                           "deck": snapshot.get("deck"), "deck_name": snapshot.get("deck_name"),
                           "authorization": expected_auth, "model_snapshot_cached": True}
         value = {"active_target": active, "active_model": model, "tasks": tasks,
+                 "backend_revision": COMPONENT_REVISION,
                  "dispatch_blocked": self.dispatch_blocked, "error": self.last_error}
-        signature = json.dumps(value, sort_keys=True, allow_nan=False)
-        for connection in list(self.connections.values()):
+        if active:
+            workflow = self._hex_workflow(active)
+            if workflow and workflow.pending and model:
+                target = {k: active[k] for k in ("backend_id", "generation", "instance_id", "session_id")}
+                review = workflow.status(self.tasks, {"epoch": model["epoch"]}, target)
+                if review["state"] == "pending":
+                    if workflow.pending.get("review_image"):
+                        review.update({key: workflow.pending[key] for key in
+                                       ("review_image", "review_image_sha256")})
+                    value["hex_review"] = review
+                else:
+                    value["hex_review_stale"] = review["reason"]
+        for instance_id, connection in list(self.connections.items()):
+            panel = {**value, "tasks": [r for r in tasks if r["target"]["instance_id"] == instance_id]}
+            feedback = getattr(connection, "panel_feedback", None)
+            if isinstance(feedback, tuple):
+                panel["panel_feedback"] = feedback
+            if not active or instance_id != active["instance_id"]:
+                panel.pop("hex_review", None)
+                panel.pop("hex_review_stale", None)
+            signature = json.dumps(panel, sort_keys=True, allow_nan=False)
             if getattr(connection, "panel_state_signature", None) == signature:
                 continue
             try:
-                connection.call("backend_status", state=value)
+                if connection.call("backend_status", state=panel) is not True:
+                    continue
+                connection.panel_review_id = panel.get("hex_review", {}).get("review_id")
                 connection.panel_state_signature = signature
             except (OSError, RuntimeError):
                 pass
 
-    def bind(self, instance_id):
-        """Only the ANSA panel invokes this through an authenticated event."""
+    def _receive_hex_review(self, connection, review_id):
+        try:
+            self._panel_hex_review(connection, review_id)
+            self.last_error = None
+        except (OSError, RuntimeError, ValueError, LookupError) as exc:
+            self.last_error = str(exc)
+
+    def bind(self, instance_id, *, automatic=False, selection=None):
+        """All selection paths share live identity and authorization checks."""
         with self._lock:
             if self.closed:
                 raise RuntimeError("Backend is stopping")
@@ -293,6 +408,17 @@ class Service(TaskScheduler):
             snapshot = candidate.call("probe")
             self._check_identity(snapshot, registrations[instance_id])
             current = self.store.current()
+            if automatic or selection is not None:
+                if (registrations[instance_id].get("purpose") != "interactive"
+                        or snapshot.get("model_counts") != [1] or snapshot.get("multiple_models_seen")
+                        or snapshot.get("stopped") or snapshot.get("persistence_blocked")):
+                    raise ValueError("ANSA instance is not eligible for interactive selection")
+                if automatic and (len(registrations) != 1 or not self._automatic_handoff_allowed(current)):
+                    raise ValueError("Window selection is ambiguous")
+                if selection and (any(snapshot[k] != selection[k] for k in
+                                      ("session_id", "process_start", "pid", "instance_id"))
+                                  or snapshot["model"]["epoch"] != selection["model"]["epoch"]):
+                    raise ValueError("Window or model changed during selection")
             if current:
                 self._reconcile_target(current["instance_id"], current["session_id"])
                 busy = self.tasks.busy(current["instance_id"], current["session_id"])
@@ -318,6 +444,16 @@ class Service(TaskScheduler):
                     if old_auth and old_auth.get("active"):
                         if (old_auth.get("backend_id"), old_auth.get("generation")) != (current["backend_id"], current["generation"]):
                             raise RuntimeError("Residual authorization differs from the database")
+                        # A repeated panel click may refresh a live grant, never recover a lost one.
+                        if (alive and current["state"] == "active" and current["backend_id"] == self.backend_id
+                                and all(current[k] == snapshot[k] for k in
+                                        ("instance_id", "session_id", "pid", "process_start"))
+                                and snapshot.get("authorization") == old_auth
+                                and old_connection is candidate):
+                            self._panel_model = (instance_id, snapshot["model"])
+                            self._panel_snapshot = snapshot
+                            candidate.panel_state_signature = None
+                            return snapshot
                         try:
                             old_connection.call("revoke", backend_id=current["backend_id"])
                         except (RuntimeError, OSError):
@@ -373,14 +509,21 @@ class Service(TaskScheduler):
             self._prune_connection_state(registrations)
             for registration in registrations:
                 entry = {k: registration[k] for k in ("instance_id", "session_id", "pid", "process_start")}
+                entry.update(purpose=registration.get("purpose", "manual"),
+                             launch_id=registration.get("launch_id"), selectable=False)
                 stage = "connect"
                 try:
                     connection = self._connect(registration)
                     stage = "main_thread_probe"
                     snapshot = connection.call("probe")
                     self._check_identity(snapshot, registration)
+                    entry["selectable"] = bool(entry["purpose"] == "interactive"
+                                               and snapshot.get("model_counts") == [1]
+                                               and not snapshot.get("multiple_models_seen")
+                                               and not snapshot.get("stopped") and not snapshot.get("persistence_blocked"))
                     entry.update(ready=True, connection_state="unbound", deck=snapshot["deck"], deck_name=snapshot.get("deck_name"),
-                                 version=snapshot.get("version"), model=snapshot["model"])
+                                 version=snapshot.get("version"), model=snapshot["model"],
+                                 bridge_revision=snapshot.get("bridge_revision"))
                     if (current and current["state"] == "active" and current["backend_id"] == self.backend_id
                             and all(snapshot[k] == current[k] for k in ("instance_id", "session_id", "pid", "process_start"))
                             and snapshot["authorization"] == {"backend_id": self.backend_id, "generation": current["generation"], "active": True}):
@@ -389,16 +532,25 @@ class Service(TaskScheduler):
                 except Exception as exc:
                     entry.update(ready=False, connection_state="unavailable", failure_stage=stage, error=str(exc))
                 available.append(entry)
+            pending, historical = [], []
+            for record in self.tasks.pending():
+                group = historical if historical_unknown(record) else pending
+                group.append({"task_id": record["task_id"], "state": record["state"],
+                              "cancel_pending": record["cancel_pending"], "target": record["task"]["target"]})
+            stale = bool(current and current["state"] in ("intent", "active") and not active)
+            exited = stale and executor_exited(current)
             return {"backend_id": self.backend_id, "active_target": active,
+                    "backend_revision": COMPONENT_REVISION,
                     "active_model": active_model,
-                    "recovery_required": bool(current and current["state"] in ("intent", "active") and not active),
+                    "recovery_required": stale and (not exited or bool(pending)),
+                    "previous_target_exited": exited, "historical_unknown": historical,
+                    "selection_token": selection_key(self.backend_id, current, available),
                     "instances": available, "last_error": self.last_error,
                     "dispatch_blocked": self.dispatch_blocked,
                     "connection_diagnostics": self._connection_diagnostics_snapshot(),
-                    "tasks": [{"task_id": r["task_id"], "state": r["state"], "cancel_pending": r["cancel_pending"],
-                               "target": r["task"]["target"]} for r in self.tasks.pending()]}
+                    "tasks": pending}
 
-    def model_snapshot(self, expected_target):
+    def model_snapshot(self, expected_target, reuse_operation_ids=None):
         with self._lock:
             current = self.store.current()
             if not current or current["state"] != "active" or current["backend_id"] != self.backend_id:
@@ -416,6 +568,9 @@ class Service(TaskScheduler):
             self._check_identity(snapshot, registration)
             self._panel_model = (snapshot["instance_id"], snapshot["model"])
             self._panel_snapshot = snapshot
+            if reuse_operation_ids is not None:
+                from .context_reuse import recover
+                return {**snapshot, "reuse": recover(self.tasks, expected_target, snapshot, reuse_operation_ids)}
             return snapshot
 
     def panel_show(self, expected_target):

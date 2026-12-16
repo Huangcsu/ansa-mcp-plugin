@@ -68,6 +68,8 @@ def preflight(state, base, mesh, constants, params):
     if any(not set(r["face_ids"]) <= set(scope["face_ids"]) for r in witness["boundaries"]):
         raise ValueError("seed_scope must include all adjacent FACE; only source FACE will be meshed")
     topology = {r["face_id"]: r["cons_ids"] for r in witness["geometry_witness"]["face_boundaries"]}
+    from . import interface_faces
+    interface_faces.guard(base, mesh, deck, selected, witness["geometry_witness"]["face_boundaries"])
     wanted_cons = {c for f in selected for c in topology[f]}
     if wanted_cons != set(scope["cons_ids"]):
         raise ValueError("seed_scope.cons_ids must exactly cover all source FACE boundaries")

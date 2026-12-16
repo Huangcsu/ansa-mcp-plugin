@@ -239,6 +239,11 @@ def _fill_diagnosis(volumes):
                 else "ansa_mesh_map_block_fill:volume_ids"
             ]
             route_reasons = []
+        elif (shape == "composite_caps_candidate" and selected_count == 1
+              and len(master) == len(slave) and 10 <= len(flattened) <= 16):
+            status = "candidate"
+            routes = ["ansa_mesh_map_block_fill:volume_id"]
+            route_reasons = ["COMPOSITE_TRANSLATION_AND_LATTICE_PREFLIGHT_REQUIRED"]
         elif shape == "composite_caps_candidate" and selected_count == 4:
             status = "specialized_route_candidate"
             routes = [
@@ -248,7 +253,7 @@ def _fill_diagnosis(volumes):
         elif shape == "composite_caps_candidate":
             status = "specialized_route_out_of_scope"
             routes = []
-            route_reasons = ["COMPOSITE_ROUTE_REQUIRES_EXACTLY_FOUR_VOLUMES"]
+            route_reasons = ["OUTSIDE_SINGLE_TILED_OR_FOUR_VOLUME_ANNULAR_SCOPE"]
         else:
             status = "unsupported_shape"
             routes = []
